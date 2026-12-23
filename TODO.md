@@ -40,7 +40,7 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146 and 151 list;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151 and 159 list;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
 
    Finished when they pass and the three test trips are deleted.
@@ -147,14 +147,13 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: a missed step breaks main until the next CI run on main shows it.
 
    Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
-6. **Write `trips/index.json` with a condition** · Claude. The publishers' upsert and takedown in services/publisher/src/core.ts, and `removeFromTripsIndex` in services/api/src/trips.ts, read the trips index and write it back with no condition, so a publish of one trip that reads it just before another trip's takedown can write the hidden or deleted trip back. The atlas is already written with `If-Match`. Finished when every write of the index is conditional on the ETag it read and retries on a 412, with a test.
-7. **Check a whole batch before any ledger write** · Claude. `POST /v1/produce` writes each event's ledger rows as it goes, so a batch refused at a later event leaves the earlier events' rows behind. A `trip_delete` among them leaves its tombstone, which hides the trip before the delete is accepted. The app then sends the batch's events one at a time, and the ledger tracks which events reached Kafka, so nothing is lost. Finished when services/api/src/produce.ts validates every event of a batch before it writes anything, with a test.
-8. **`just publish --atlas` can list a trip before its `trip_start`** · Claude. `rebuildAtlas` in services/publisher/src/atlas.ts lists every trip in the graph and skips only withheld ones. A trip whose note reached the graph before its `trip_start` has no withheld reason yet, so a rebuild in that moment puts it on the atlas under its id, even when its `trip_start` holds it until it ends. The live-publisher waits for the `trip_start` instead. Finished when the rebuild leaves out a trip that has neither a stored `trip_start` nor a final-pass publish, with a test.
-9. **MCP reads the ledger with its own scan** · Claude. services/mcp/src/ledgerScan.ts reads the trips and the deleted events in one pass over the ledger, and `readTripStates` in services/shared, which the trips API uses, reads the trips. Finished when one reader serves both without a second scan for MCP, or the item is dropped.
-10. **An id in upper case keeps a deleted event's files public** · Claude. `revisionOf` in services/shared/src/revisions.ts lowers the case of the id an `event_delete` names, and the envelope keeps the case of an event's own id. A photo sent with an upper-case id stays public after its delete. The app and the import tools send lower case. Finished when the envelope lowers the id too, with a test.
+6. **MCP reads the ledger with its own scan** · Claude. services/mcp/src/ledgerScan.ts reads the trips and the deleted events in one pass over the ledger, and `readTripStates` in services/shared, which the trips API uses, reads the trips. Finished when one reader serves both without a second scan for MCP, or the item is dropped.
 
 ## Done recently
 
+- 2026-12-23 · A trip taken down while another trip, its own page or the homepage map is being written stays down. Before, a write that had read the list earlier could put it back
+- 2026-12-23 · The API checks every event of a request before it stores any of them, so a refused batch leaves nothing behind, and it stores event ids in lower case, so the file of a deleted photo leaves the site however its id was written
+- 2026-12-23 · `just publish --atlas` leaves out a trip whose start has not arrived, which may still hold the trip until it ends
 - 2026-12-23 · MCP leaves out a deleted event, the bot's reply to it and the stays around it within about a minute of the delete, also while the graph is paused
 - 2026-12-23 · The type checks and tests run on TypeScript 7, Vitest 5 and jsdom 31. The type check of all workspaces takes three seconds, where it took half a minute
 - 2026-12-23 · In owner mode the website deletes a whole trip that has ended, after a question that names it, and the homepage edits and deletes stray captures
