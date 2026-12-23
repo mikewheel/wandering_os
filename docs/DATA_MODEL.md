@@ -35,7 +35,7 @@ A DynamoDB table, the ledger, tracks how far each event has got.
 
 | Field | Set by | Meaning |
 |---|---|---|
-| `eventId` | client | UUID. Sending the same id again is safe |
+| `eventId` | client | UUID, which the API stores in lower case. Sending the same id again is safe |
 | `createdAt` | client | Time of capture. Every ordering uses it, so late uploads sort correctly |
 | `tzOffsetMin` | client | Offset from UTC, used to assign local days |
 | `streamSessionId` | client | Groups the fixes of one tracking session |

@@ -196,7 +196,7 @@ The `type` property is retained verbatim for exactness; labels exist for query e
 
 ### 3.4 Identifiers, ordering, bot trigger
 
-Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at receipt (Inbox cursors, tie-breaking). Ordering and graph placement use device `createdAt` (tenet 6), or the time an `event_edit` gave the event (§3.2). **Bot trigger:** any inbound event whose `text` starts with `@bot` (case-insensitive), never fired by `type = bot_reply`.
+Client `eventId` = UUIDv4 (dedupe only). The produce λ stores it, `meta.targetEventId` and `meta.replyTo` in lower case, the spelling under which an edit or delete looks for an event's ledger row, graph node and files. Server assigns a **ULID** `seq` at receipt (Inbox cursors, tie-breaking). Ordering and graph placement use device `createdAt` (tenet 6), or the time an `event_edit` gave the event (§3.2). **Bot trigger:** any inbound event whose `text` starts with `@bot` (case-insensitive), never fired by `type = bot_reply`.
 
 ---
 

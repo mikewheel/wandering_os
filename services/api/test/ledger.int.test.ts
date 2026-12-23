@@ -275,6 +275,20 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       expect(await store.get('t-rev', uuid(40))).toEqual({ deleted: false, text: 'fixed' })
     })
 
+    it('finds a photo that was sent under an upper-case id, whose repeat in either case is a duplicate', async () => {
+      const photo = { type: 'photo' as const, tripId: 't-case', text: 'pier' }
+      const first = await post({ ...photo, eventId: uuid(48).toUpperCase() })
+      expect(parseBody(first)).toMatchObject({ eventId: uuid(48), duplicate: false })
+      for (const eventId of [uuid(48), uuid(48).toUpperCase()]) {
+        expect(parseBody(await post({ ...photo, eventId }))).toMatchObject({ eventId: uuid(48), duplicate: true })
+      }
+
+      const removed = await revise('event_delete', 47, uuid(48), { tripId: 'wrong' })
+      expect(removed.statusCode).toBe(202)
+      expect(sent[0]).toMatchObject({ type: 'event_delete', tripId: 't-case' })
+      expect(await createDdbRevisionStore(ddb, TABLE).get('t-case', uuid(48))).toEqual({ deleted: true })
+    })
+
     it('keeps the newest edit when an older one arrives late', async () => {
       await post({ eventId: uuid(42), tripId: 't-rev', text: 'a' })
       await revise('event_edit', 43, uuid(42), { text: 'new', createdAt: '2026-12-02T00:00:00.000Z' })
@@ -726,18 +740,22 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     })
 
     it('reads an event whose client sent its id in capitals, before and after an edit', async () => {
-      const id = 'ABCDEF01-2345-4789-8BCD-EF0123456789'
-      await post({ eventId: id, text: 'sent in capitals' })
+      const sentId = 'ABCDEF01-2345-4789-8BCD-EF0123456789'
+      const eventId = sentId.toLowerCase()
+      const expectBoth = async (event: object) => {
+        for (const id of [sentId, eventId]) expect(parseBody(await read(id))).toMatchObject({ eventId, ...event })
+      }
+      await post({ eventId: sentId, text: 'sent in capitals' })
       await archiveSent()
-      expect(parseBody(await read(id))).toMatchObject({ eventId: id, text: 'sent in capitals', edited: false })
+      await expectBoth({ text: 'sent in capitals', edited: false })
       await post({
         eventId: uuid(146),
         type: 'event_edit',
         createdAt: '2026-12-01T00:00:00.000Z',
         text: 'edited since',
-        meta: { targetEventId: id },
+        meta: { targetEventId: sentId },
       })
-      expect(parseBody(await read(id))).toMatchObject({ eventId: id, text: 'edited since', edited: true })
+      await expectBoth({ text: 'edited since', edited: true })
     })
 
     it('410s an event of a deleted trip', async () => {

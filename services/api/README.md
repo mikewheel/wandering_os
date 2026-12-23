@@ -44,6 +44,8 @@ Browsers may call the API from the site's own domain, which owner mode on the ho
 | `event` | One JSON event, plus at most one file part under any name | `202 {eventId, duplicate, seq}` |
 | `events` | A JSON array, without file parts | `202 {accepted, duplicates}` |
 
+An event id in upper case and the same id in lower case name one event. The API stores it in [lower case](../shared/README.md#event-ids), which is also how the answer spells `eventId`.
+
 Send the JSON as a plain field. A part with a file name counts as the file, and `FormData` gives a `Blob` one, so an event sent as a `Blob` gets `400`.
 
 ```bash
@@ -112,7 +114,7 @@ The handler checks that the target's type allows each change, files the event un
 { "eventId": "7c1d2e3f-…", "tripId": null, "type": "note", "text": "The whole note, as last edited", "edited": true, "deleted": false }
 ```
 
-The text is the newest edit's, from the event's revision row in the ledger, else the archived envelope's, read from the key in `s3EventKey` on the `EV#` row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id is the one the client sent; one in capitals is also looked up in lowercase. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, and a delete of a type that can be deleted.
+The text is the newest edit's, from the event's revision row in the ledger, else the archived envelope's, read from the key in `s3EventKey` on the `EV#` row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id in the path may be in upper or lower case. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, and a delete of a type that can be deleted.
 
 | Case | Response |
 |---|---|
@@ -206,7 +208,7 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/uploads \
 - `PUT` the file to `url` with every header in `headers`. S3 answers `200`.
 - The link is signed for exactly `bytes` and the content type. S3 answers `403` to a body of another size or type, and to a request that starts after `expiresAt`, one hour on.
 - A link can stop working before `expiresAt`, when the function's own credentials expire. After any refusal from S3, ask for a new link. The route keeps no state, and a second upload overwrites the first.
-- `eventId` is used as given, so the event posted afterwards must carry the same string.
+- The key holds `eventId` in lower case. Send `uploadKey` back as it is; the event may spell its own id in either case.
 
 | Status | When |
 |---|---|

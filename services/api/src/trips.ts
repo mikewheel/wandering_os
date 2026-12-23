@@ -445,20 +445,15 @@ export function createTripsHandler(deps: TripsDeps) {
 
   /**
    * The event's receipt row, its trip's STATE row and its merged revision,
-   * all strongly consistent, so an edit saved a moment ago shows. A receipt
-   * keeps the id as its client sent it, so an id in capitals is read as given
-   * and then in lowercase. A revision counts only where `reviseEnvelope`
-   * would apply it: a delete of a type that can be deleted, and a text edit
-   * of a type that takes text, other than a blank trip name. Otherwise the
-   * text comes from the archived envelope.
+   * all strongly consistent, so an edit saved a moment ago shows. The ledger
+   * holds every id in lower case. A revision counts only where
+   * `reviseEnvelope` would apply it: a delete of a type that can be deleted,
+   * and a text edit of a type that takes text, other than a blank trip name.
+   * Otherwise the text comes from the archived envelope.
    */
   const readEvent = async (askedId: string): Promise<ApiResult> => {
-    let eventId = askedId
-    let receipt = await getReceipt(eventId)
-    if (!receipt && askedId !== askedId.toLowerCase()) {
-      eventId = askedId.toLowerCase()
-      receipt = await getReceipt(eventId)
-    }
+    const eventId = askedId.toLowerCase()
+    const receipt = await getReceipt(eventId)
     if (!receipt) return error(404, `no event ${eventId}`)
     const type = receipt.type as CanonicalType
     const tripId = textOf(receipt.tripId)

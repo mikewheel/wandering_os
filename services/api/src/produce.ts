@@ -75,14 +75,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * The event id a payload will be accepted under, read before validation: the
- * canonical `eventId`, or a v0.1.0 `id` lowercased as normalizeEnvelope does.
+ * canonical `eventId` or a v0.1.0 `id`, lowercased as normalizeEnvelope does.
  * Undefined when the payload names no UUID.
  */
 const claimedEventId = (payload: unknown): string | undefined => {
   if (typeof payload !== 'object' || payload === null) return undefined
   const { eventId, id } = payload as Record<string, unknown>
-  if (typeof eventId === 'string') return UUID_RE.test(eventId) ? eventId : undefined
-  return typeof id === 'string' && UUID_RE.test(id.trim()) ? id.trim().toLowerCase() : undefined
+  const claimed = typeof eventId === 'string' ? eventId : typeof id === 'string' ? id.trim() : ''
+  return UUID_RE.test(claimed) ? claimed.toLowerCase() : undefined
 }
 
 /** The event ids in the `events` or `event` part, for a request refused before the part is read. */

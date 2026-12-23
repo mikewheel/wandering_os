@@ -43,12 +43,30 @@ export interface NormalizedEnvelope {
 /** The `attachment` member of a canonical payload, which `envelopeSchema` drops. */
 const attachmentMemberSchema = z.object({ attachment: uploadedAttachmentSchema.nullish() })
 
+/** The `meta` keys that name another event: the target of a change, and a reply's question. */
+const EVENT_ID_KEYS = ['targetEventId', 'replyTo']
+
+/**
+ * The envelope with every event id in lower case. An id names the event's
+ * ledger row, archive object, graph node and files, and an edit or delete
+ * looks for them in lower case.
+ */
+function withLowerCaseIds(env: Envelope): Envelope {
+  const meta = { ...env.meta }
+  for (const key of EVENT_ID_KEYS) {
+    const id = meta[key]
+    if (typeof id === 'string' && UUID_RE.test(id)) meta[key] = id.toLowerCase()
+  }
+  return { ...env, eventId: env.eventId.toLowerCase(), meta }
+}
+
 /**
  * Accept either the canonical envelope (PRD §3.2) or the shipped v0.1.0 shape,
- * and return the canonical form. Back-compat synthesis for legacy payloads:
- * `eventId` = client UUID (lowercased) or a sha256-derived UUID of the raw
- * body; `createdAt` = envelope value, else `metadata.timestamp`, else receipt
- * time; `tripId` = the ledger's active trip; `tzOffsetMin` = null.
+ * and return the canonical form, with event ids in lower case. Back-compat
+ * synthesis for legacy payloads: `eventId` = client UUID or a sha256-derived
+ * UUID of the raw body; `createdAt` = envelope value, else
+ * `metadata.timestamp`, else receipt time; `tripId` = the ledger's active
+ * trip; `tzOffsetMin` = null.
  */
 export function normalizeEnvelope(input: unknown, ctx: NormalizeContext): NormalizedEnvelope {
   if (typeof input === 'object' && input !== null && 'schema' in input) {
@@ -60,7 +78,11 @@ export function normalizeEnvelope(input: unknown, ctx: NormalizeContext): Normal
     if (!member.success) {
       throw new EnvelopeError(`invalid envelope: ${summarize(member.error)}`)
     }
-    return { envelope: parsed.data, upload: member.data.attachment ?? undefined, legacy: false }
+    return {
+      envelope: withLowerCaseIds(parsed.data),
+      upload: member.data.attachment ?? undefined,
+      legacy: false,
+    }
   }
 
   const parsed = legacyEnvelopeSchema.safeParse(input)

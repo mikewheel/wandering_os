@@ -244,6 +244,22 @@ describe('canonical envelopes and attachments', () => {
     meta: { width: 100, height: 100 },
   }
 
+  it('stores, sends and answers an event sent under an upper-case id in lower case', async () => {
+    const { deps, sent } = makeDeps()
+    const { eventId } = canonical
+    const body = multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify({ ...canonical, eventId: eventId.toUpperCase() }) },
+      { name: 'attachment', data: Buffer.alloc(64, 1), filename: 'x.jpg', contentType: 'image/jpeg' },
+    ])
+    const result = await createProduceHandler(deps)(post(body))
+
+    expect(parseBody(result)).toMatchObject({ eventId, duplicate: false })
+    const s3Key = `assets/${eventId}/attachment.jpg`
+    expect(s3Mock.commandCalls(PutObjectCommand)[0]!.args[0].input.Key).toBe(s3Key)
+    expect(ddbMock.commandCalls(PutCommand)[0]!.args[0].input.Item).toMatchObject({ pk: `EV#${eventId}`, eventId, s3Key })
+    expect(sent[0]![0]).toMatchObject({ eventId, meta: { s3Key } })
+  })
+
   it('accepts an `attachment` part for canonical envelopes', async () => {
     const { deps, sent } = makeDeps()
     const handler = createProduceHandler(deps)
@@ -754,17 +770,16 @@ describe('attachments uploaded ahead through /v1/uploads (`attachment.uploadKey`
     expect(sent).toHaveLength(0)
   })
 
-  it('compares the key with the event id exactly as the event spells it', async () => {
-    const upper = EVENT_ID.toUpperCase()
-    const stagedUpper = `uploads/${upper}/attachment.mp4`
-    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: stagedUpper }).resolves(stored)
+  it('attaches the file of an event that spells its id in upper case', async () => {
     const { deps, sent } = makeDeps()
     const result = await createProduceHandler(deps)(
-      post(referenced(stagedUpper, { ...video, eventId: upper })),
+      post(referenced(STAGED, { ...video, eventId: EVENT_ID.toUpperCase() })),
     )
 
     expect(result.statusCode).toBe(202)
-    expect(sent[0]![0]!.meta.s3Key).toBe(`assets/${upper}/attachment.mp4`)
+    expect(parseBody(result).eventId).toBe(EVENT_ID)
+    expect(sent[0]![0]).toMatchObject({ eventId: EVENT_ID, meta: { s3Key: FINAL } })
+    expect(eventPuts()).toMatchObject([{ pk: `EV#${EVENT_ID}`, s3Key: FINAL }])
   })
 
   it('reads an object stored without a content type as application/octet-stream', async () => {
@@ -1846,6 +1861,25 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
     expect(lines.find((line) => line.msg === 'accepted')).toMatchObject({
       eventId: 'e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c',
     })
+  })
+
+  it('names events, targets and questions in lower case, as `just trace` looks for them', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const upper = (envelope: Envelope, key: string): Envelope => ({
+      ...envelope,
+      eventId: envelope.eventId.toUpperCase(),
+      meta: { ...envelope.meta, [key]: item(1).eventId.toUpperCase() },
+    })
+    const edit = item(2, { type: 'event_edit', text: 'fixed', meta: {} })
+    const reply = item(3, { type: 'bot_reply', text: 'hi', meta: {} })
+    await handler(traced(batch([upper(edit, 'targetEventId'), upper(reply, 'replyTo')])))
+
+    expect(lines[0]).toMatchObject({ msg: 'request', eventIds: [edit.eventId, reply.eventId] })
+    expect(lines.filter((line) => line.msg === 'accepted')).toMatchObject([
+      { eventId: edit.eventId, targetEventId: item(1).eventId },
+      { eventId: reply.eventId, replyTo: item(1).eventId },
+    ])
   })
 
   it('leaves out an id that is not a UUID, which the event is not accepted under', async () => {

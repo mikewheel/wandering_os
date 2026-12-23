@@ -44,7 +44,7 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 | Field | Set by | Rules |
 |---|---|---|
 | `schema` | Client | Always `1` |
-| `eventId` | Client | UUID, and the idempotency key everywhere |
+| `eventId` | Client | UUID, and the idempotency key everywhere. A client may send it in either case; the API stores it in [lower case](#event-ids) |
 | `type` | Client | One of the 20 event types |
 | `createdAt` | Client | ISO 8601 with offset. The device clock decides event order |
 | `tzOffsetMin` | Client | Minutes from UTC, −840 to 840, or null |
@@ -56,6 +56,13 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 | `receivedAt` | API | Server receipt time |
 
 `geoOf` reads coordinates from `meta` as `lat`, `lon`, `alt` and `hAcc`, or as `latitude`, `longitude`, `altitude` and `horizontalAccuracy`.
+
+### Event ids
+
+An event id names the event's ledger row, archive object, graph node, attachment and published files, and an edit or delete looks for them in lower case.
+
+- `normalizeEnvelope`, which only the API calls, lowers `eventId`, and `meta.targetEventId` and `meta.replyTo` of a canonical payload. `uploadRequestSchema` lowers the id that goes into an upload key.
+- `envelopeSchema`, which the consumers parse with, keeps an id as it is. A replayed event therefore keeps the id that its archive object and graph node already have.
 
 ### Uploaded attachments
 
@@ -181,7 +188,7 @@ The files in [fixtures/](fixtures/) define it exactly: `legacy-note.json`, `lega
 
 | Field | Source |
 |---|---|
-| `eventId` | The client UUID in lowercase, or a UUID hashed from the raw JSON, so a retry gets the same id |
+| `eventId` | The client UUID, or a UUID hashed from the raw JSON, so a retry gets the same id |
 | `createdAt` | `createdAt`, then `metadata.timestamp`, then the receipt time |
 | `tripId` | The trip that is active on the server |
 | `tzOffsetMin` | Null |

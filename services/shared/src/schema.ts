@@ -82,6 +82,11 @@ export const placeSchema = z.strictObject({
  * The canonical envelope (PRD §3.2). `seq` and `receivedAt` are assigned by
  * the produce λ at receipt; everything else is client-authored. Device
  * `createdAt` is authoritative for ordering (tenet 6).
+ *
+ * `eventId` keeps the spelling it has. Clients may send it in either case,
+ * and `normalizeEnvelope` lowers it at the API. The consumers parse with this
+ * schema, so a replayed event keeps the id that its archive object, ledger row
+ * and graph node already have.
  */
 export const envelopeSchema = z.object({
   schema: z.literal(1),
@@ -158,10 +163,11 @@ export type UploadedAttachment = z.infer<typeof uploadedAttachmentSchema>
 
 /**
  * The body of `POST /v1/uploads`: the event the file belongs to, and the
- * file's content type and exact size in bytes.
+ * file's content type and exact size in bytes. The id becomes part of the
+ * upload key, in lower case like the stored event's.
  */
 export const uploadRequestSchema = z.object({
-  eventId: z.uuid(),
+  eventId: z.uuid().toLowerCase(),
   contentType: z.string().min(1).max(100),
   bytes: z.number().int().positive(),
 })

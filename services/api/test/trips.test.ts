@@ -1092,24 +1092,16 @@ describe('GET /v1/events/{eventId}', () => {
     expect(parseBody(result)).toMatchObject({ type: 'photo', text: null, edited: false, deleted: false })
   })
 
-  it('reads an id in capitals as its lowercase form when the ledger has a receipt under that alone', async () => {
+  it('reads an id in capitals as its lowercase form, the one in the ledger', async () => {
     ledgerHas({ receipt: receipt() })
     archiveHas()
     const result = await createTripsHandler(makeDeps())(readEvent(OWNER, EVENT.toUpperCase()))
     expect(result.statusCode).toBe(200)
     expect(parseBody(result)).toMatchObject({ eventId: EVENT })
-  })
-
-  it('reads an event whose client sent its id in capitals, which its receipt keeps', async () => {
-    const sent = EVENT.toUpperCase()
-    ledgerHas({ revision: { text: 'Edited.', editedAt: '2026-07-03T08:00:00.000Z', editSeq: '01J2' } })
-    ddbMock
-      .on(GetCommand, { Key: { pk: `EV#${sent}`, sk: 'META' } })
-      .resolves({ Item: receipt({ pk: `EV#${sent}`, eventId: sent }) })
-    const result = await createTripsHandler(makeDeps())(readEvent(OWNER, sent))
-    expect(result.statusCode).toBe(200)
-    // a revision is kept under the lowercase id, whatever its target's receipt says
-    expect(parseBody(result)).toMatchObject({ eventId: sent, text: 'Edited.', edited: true })
+    expect(keysRead()).toEqual([
+      { pk: `EV#${EVENT}`, sk: 'META' },
+      { pk: 'REV#UNTRIPPED', sk: EVENT },
+    ])
   })
 
   it('404s an event the ledger has no receipt for, without reading the archive', async () => {
