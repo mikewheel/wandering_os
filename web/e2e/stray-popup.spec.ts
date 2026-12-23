@@ -552,6 +552,20 @@ test('an atlas that loads again leaves the open popup, its player and the focus 
   expect(await popup.boundingBox()).toEqual(place)
 })
 
+for (const from of ['list', 'map'] as const) {
+  test(`the list's heading takes the focus when an atlas without the stray closes a popup opened from the ${from}`, async ({ page }) => {
+    await mockLiveSite(page, STRAYS, STRAYS.slice(0, -1))
+    await page.goto(VISITOR_URL)
+    await expect(page.locator('.atlas-stray-marker')).toHaveCount(STRAYS.length)
+    await openPopup(page, STRAYS.at(-1)!.eventId, from, false)
+    await expect(async () => {
+      await page.clock.fastForward(30_000)
+      await expect(popupOf(page)).toHaveCount(0, { timeout: 2_000 })
+    }).toPass({ timeout: 20_000 })
+    await expect(page.getByRole('heading', { name: 'Stray captures' })).toBeFocused()
+  })
+}
+
 test('a text that grows in a popup as high as the map allows can be scrolled', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 667 })
   const grown = STRAYS.map((stray) => (stray.eventId === 'photo' ? { ...stray, text: LONG_TEXT } : stray))

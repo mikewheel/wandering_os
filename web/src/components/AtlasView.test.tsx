@@ -723,15 +723,15 @@ describe('AtlasView owner mode: strays', () => {
         const answer = holdAnswer()
         await send[kind]()
         fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+        const focus = vi.spyOn(heading(), 'focus')
         atlasBody = atlasWithout('n1')
         await advance(30_000)
         expect(rowOf('n1')).toBeNull()
-        expect(document.activeElement).toBe(document.body)
+        // The poll took the button that had the focus.
+        expect(document.activeElement).toBe(heading())
 
-        const focus = vi.spyOn(heading(), 'focus')
         await answer(202)
         expect(strayStatus()).toMatch(line)
-        // The poll took the button that had the focus.
         expect(document.activeElement).toBe(heading())
         expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
       })
@@ -743,11 +743,10 @@ describe('AtlasView owner mode: strays', () => {
         const answer = holdAnswer()
         await editNote('Gulls on every second post.')
         fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+        const focus = vi.spyOn(heading(), 'focus')
         atlasBody = atlasWithout('n1')
         await advance(30_000)
         expect(rowOf('n1')).toBeNull()
-
-        const focus = vi.spyOn(heading(), 'focus')
         await answer(202)
         expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
       })
@@ -770,6 +769,43 @@ describe('AtlasView owner mode: strays', () => {
           expect(focus.mock.calls).toEqual([[{ preventScroll: false }]])
         },
       )
+    })
+
+    const ENDED_TRIP = { ...LIVE_TRIP, id: 'ended', name: 'Two days in Marin', status: 'archived', endedAt: '2026-06-02T18:00:00.000Z' }
+    const editButton = (eventId: string) => within(rowOf(eventId)!).getByRole('button', { name: /^Edit/ })
+
+    it.each([
+      ['stray', 'Stray captures', () => editButton('n1'), () => atlasWithout('n1')],
+      ['trip', 'Trips', () => screen.getByRole('link', { name: /Two days in Marin/ }), () => atlasWithout()],
+    ])('gives the focus to the heading of the list when a poll takes away the %s whose control had it', async (_, list, control, next) => {
+      atlasBody = { ...LONG_ATLAS, trips: [LIVE_TRIP, ENDED_TRIP] }
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      const heading = screen.getByRole('heading', { name: list })
+      const focus = vi.spyOn(heading, 'focus')
+      const focused = control()
+      focused.focus()
+      await advance(30_000)
+      expect(document.activeElement).toBe(focused)
+
+      atlasBody = next()
+      await advance(30_000)
+      expect(focused.isConnected).toBe(false)
+      expect(document.activeElement).toBe(heading)
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+    })
+
+    it.each([
+      ['on a control that stays', () => editButton('p1')],
+      ['off the page when no control had it', () => document.body],
+    ])('leaves the focus %s when a poll takes a stray away', async (_, focused) => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      focused().focus()
+      atlasBody = atlasWithout('n1')
+      await advance(30_000)
+      expect(rowOf('n1')).toBeNull()
+      expect(document.activeElement).toBe(focused())
     })
 
     it.each([

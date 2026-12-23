@@ -152,9 +152,11 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   /**
    * Shows new data and changes. The selected event stays selected wherever it
    * moved, and when it is gone the next event still in the list shows.
-   * `select` picks an event instead.
+   * `select` picks an event instead. A button that leaves with its card hands
+   * its focus to the card.
    */
   const commit = (nextData: TripData, nextChanges: readonly OwnerChange[], live: boolean, select?: string) => {
+    if (focusHolder(cardRef.current?.parentElement) === 'part') setCardFocus({ always: false })
     dataRef.current = nextData
     changesRef.current = nextChanges
     setData(nextData)
@@ -303,13 +305,12 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     const stands = (older: OwnerChange) => !accepted.some((change) => replaces(change, older))
     commitUnshown({ expired: expired.filter(stands), unmoved: unmoved.filter(stands), checked })
     const inserted = accepted.find((change) => change.kind === 'insert')
-    const hadFocus = !nothingHasFocus()
     const select = onScreen && inserted ? changeTarget(inserted) : undefined
     commit(dataRef.current, nextChanges, brushRef.current.state.live, select)
     setOwnerStatus(acceptedStatus(last))
     // A deleted card takes its buttons with it, and an inserted note is new.
     const cardChanges = accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')
-    if (cardChanges && (onScreen || hadFocus)) setCardFocus({ always: onScreen })
+    if (cardChanges && onScreen) setCardFocus({ always: true })
     const placed = accepted.find((change) => change.kind === 'place')
     const port = portRef.current
     if (onScreen && placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) {

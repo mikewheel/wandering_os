@@ -870,14 +870,14 @@ describe('Viewer: a dialog closed while its request runs', () => {
       },
     )
 
-    it('gives the card the focus once a closed edit goes through whose event a poll took off the page', async () => {
+    it('gives the card the focus when a poll takes the event of a closed edit off the page, and leaves it there', async () => {
       await openTrip(LIVE_PAGE)
       const answer = holdEvent()
       await saveAndLeave()
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit caption' }))
-      await takeHeadAway()
-      expect(document.activeElement).toBe(document.body)
       const focus = vi.spyOn(screen.getByTestId('event-card'), 'focus')
+      await takeHeadAway()
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
       await answer.accept()
       expect(document.activeElement).toBe(screen.getByTestId('event-card'))
       expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
@@ -1535,6 +1535,29 @@ describe('Viewer on a live trip', () => {
       expect(cardText()).toContain(CAPTION)
       expect(ownerStatus()).toBe(NOT_SHOWN('1 change'))
     })
+  })
+
+  it('gives the card the focus when a poll brings another card without the button that had it', async () => {
+    await openTrip(LIVE_PAGE)
+    const edit = screen.getByRole('button', { name: 'Edit caption' })
+    edit.focus()
+    const card = screen.getByTestId('event-card')
+    const focus = vi.spyOn(card, 'focus')
+    site.published = { ...live, events: [...live.events, LATER] }
+    await advance(POLL_MS)
+    expect(edit.isConnected).toBe(false)
+    expect(document.activeElement).toBe(card)
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+  })
+
+  it('leaves the focus on a button that stays when a poll brings another card', async () => {
+    await openTrip(LIVE_PAGE)
+    const previous = navButton('Previous event')
+    previous.focus()
+    site.published = { ...live, events: [...live.events, LATER] }
+    await advance(POLL_MS)
+    expect(counter()).toBe(`Event ${live.events.length + 1} / ${live.events.length + 1}`)
+    expect(document.activeElement).toBe(previous)
   })
 
   it('keeps the card an owner dialog is open for when a poll brings a newer event', async () => {

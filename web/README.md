@@ -82,6 +82,8 @@ A trip counts as live when its status is `live` and its last event is less than 
 
 The atlas and the trip list follow the same 6-hour rule, so a trip that never ended stops showing as live. The atlas refetches every 30 seconds while any trip on it has status `live`.
 
+When a fetch takes away the button or link that has the keyboard focus, the focus goes to the new card on a trip page, and to the list's heading on the homepage. The page does not scroll.
+
 The intervals are `POLL_MS` in `App.tsx` and `AtlasView.tsx`, and `STALE_THRESHOLD_MS` and `LIVE_MAX_AGE_MS` in [src/lib/staleness.ts](src/lib/staleness.ts).
 
 ## Owner mode
