@@ -321,6 +321,7 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] Note captured with **Include Location** inside a privacy zone sends without coordinates; outside a zone it carries them and lands on the map
 - [ ] Ending a trip stops tracking; the `trip_end` arrives after the trip's last fixes and, outside a zone, carries the phone's position
 - [ ] Swiping the app closed while a trip is tracked and opening it again goes on tracking without a touch of the switch, with the phone locked too; after a pause or an end it stays off
+- [ ] After the app's process is ended during a tracked trip, as a crash or a lack of memory ends it, a walk with the phone locked is recorded before the app is opened again. `xcrun devicectl device info processes --device <name> --search BasicEventProducer` gives the process id, and `xcrun devicectl device process terminate --device <name> --pid <pid> --kill` ends the process
 - [ ] A photo taken offline closes its screen at once and sends when the network returns
 - [ ] Deleting an ended trip in airplane mode keeps its events on the phone; discarding the deletion brings the trip back; with a network, the page goes and the trip's events leave the phone
 - [ ] A one-minute video recorded with Optimized quality goes out as a 720p MP4 through an upload link, with progress in the Outbox, while the app is in the background; its event lands with the file at `assets/<eventId>/attachment.mp4`
