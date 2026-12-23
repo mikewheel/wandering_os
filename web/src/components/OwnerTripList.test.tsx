@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatDateRange } from '../lib/format'
+import { formatDateRange, formatTripDates } from '../lib/format'
 import type { OwnerTrip } from '../lib/owner'
 import { waitToConfirm } from '../test-confirm'
 import { OWNER_LIST_POLL_MS, OwnerTripList } from './OwnerTripList'
@@ -380,6 +380,7 @@ describe('OwnerTripList: a held trip', () => {
     fireEvent.click(republishButton('Lisbon'))
 
     expect(publishDialog('Lisbon').textContent).toContain('It will show on the site while it is live.')
+    expect(publishDialog('Lisbon').textContent).toContain(formatTripDates(HELD.startedAt, null))
     fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(publishCalls()).toEqual([])
@@ -435,6 +436,31 @@ describe('OwnerTripList: Delete…', () => {
     expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
   })
 
+  it('tells two trips of one name apart by their dates: in the rows, the question and the line after', async () => {
+    const NAME = 'Oakland · Jul 2026'
+    const morning = { ...HIDDEN, name: NAME, tripId: 'test-a', startedAt: '2026-07-02T16:00:00.000Z', endedAt: '2026-07-02T17:00:00.000Z' }
+    const afternoon = { ...morning, tripId: 'test-b', startedAt: '2026-07-02T20:00:00.000Z', endedAt: '2026-07-02T21:30:00.000Z' }
+    listAnswer = { trips: [morning, afternoon] }
+    await renderList()
+    const dates = [morning, afternoon].map((trip) => formatTripDates(trip.startedAt, trip.endedAt))
+    expect(dates[0]).not.toBe(dates[1])
+
+    for (const [index, date] of dates.entries()) {
+      expect(rows()[index]!.textContent).toContain(`${date} · Hidden`)
+      fireEvent.click(within(rows()[index]!).getByRole('button', { name: 'Delete…' }))
+      const question = screen.getByRole('alertdialog', { name: `Delete ${NAME}?` })
+      expect(question.textContent).toContain(date)
+      fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }))
+    }
+
+    for (const date of dates) {
+      fireEvent.click(within(rows()[0]!).getByRole('button', { name: 'Delete…' }))
+      waitToConfirm()
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Delete trip' })))
+      expect(sectionStatus().textContent).toBe(`${NAME} (${date}) is deleted. Its page goes within a minute.`)
+    }
+  })
+
   it('sends a trip_delete, drops the row at once, says so and moves focus to the heading', async () => {
     await renderList()
     await deleteHidden()
@@ -444,7 +470,9 @@ describe('OwnerTripList: Delete…', () => {
     expect(JSON.parse(await part.text())).toMatchObject({ type: 'trip_delete', tripId: 'sf-jul-2026', text: null, meta: {} })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(names()).toEqual(['Lisbon'])
-    expect(sectionStatus().textContent).toBe('SF · Jul 2026 is deleted. Its page goes within a minute.')
+    expect(sectionStatus().textContent).toBe(
+      `SF · Jul 2026 (${formatTripDates(HIDDEN.startedAt, HIDDEN.endedAt)}) is deleted. Its page goes within a minute.`,
+    )
     expect(document.activeElement).toBe(heading())
   })
 

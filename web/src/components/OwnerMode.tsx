@@ -40,6 +40,8 @@ export interface TripAdminActionsProps {
   tripId: string
   /** The trip's name, which the confirmations name. */
   tripName?: string
+  /** The trip's dates, which the confirmations give under its name: two trips can share a name. */
+  tripDates?: string
   apiBase: string
   token: string
   /** Offer Unpublish beside Re-publish. Defaults to true. */
@@ -115,6 +117,7 @@ export const PUBLISH_LIVE = 'It will show on the site while it is live.'
 export function TripAdminActions({
   tripId,
   tripName,
+  tripDates,
   apiBase,
   token,
   offerUnpublish = true,
@@ -264,6 +267,7 @@ export function TripAdminActions({
       {confirming === 'publish' && (
         <ConfirmDialog
           title={`Publish ${name} now?`}
+          subject={tripDates}
           body={publishBody}
           confirmLabel="Publish now"
           busyLabel="Publishing…"
@@ -284,6 +288,7 @@ export function TripAdminActions({
       {confirming === 'delete' && (
         <ConfirmDialog
           title={`Delete ${name}?`}
+          subject={tripDates}
           body={DELETE_TRIP_NOTE}
           confirmLabel="Delete trip"
           busyLabel="Deleting…"

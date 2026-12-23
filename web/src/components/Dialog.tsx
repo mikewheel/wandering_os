@@ -14,7 +14,7 @@ export interface DialogProps {
   role: 'dialog' | 'alertdialog'
   /** The heading, which is also the dialog's accessible name. */
   title: string
-  /** Id of the element that describes the dialog, for `aria-describedby`. */
+  /** Id of the element that describes the dialog, or several ids with spaces between, for `aria-describedby`. */
   describedBy?: string
   /** A request is in flight. Escape is ignored until it settles. */
   busy?: boolean

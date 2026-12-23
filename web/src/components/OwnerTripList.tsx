@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { formatDateRange } from '../lib/format'
+import { formatTripDates } from '../lib/format'
 import { OwnerRequestError, publishNeedsConfirm, requestTrips, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { TripAdminActions } from './OwnerMode'
 
@@ -154,7 +154,8 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
     hadFocusRef.current = true
     setDeleted((prev) => new Set(prev).add(trip.tripId))
     setNotes((prev) => withNote(prev, trip.tripId, null))
-    setLeft(`${trip.name} is deleted. Its page goes within a minute.`)
+    const dates = formatTripDates(trip.startedAt, trip.endedAt)
+    setLeft(`${trip.name} (${dates}) is deleted. Its page goes within a minute.`)
   }
 
   if (list.kind === 'loading' || list.kind === 'failed') return null
@@ -188,6 +189,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
           <p className="atlas-panel-hint">Friends see none of these trips. Re-publish puts one on the site.</p>
           <ul className="atlas-list">
             {withheld.map((trip, index) => {
+              const dates = formatTripDates(trip.startedAt, trip.endedAt)
               const note = notes.get(trip.tripId)
               const nameId = `${headingId}-${index}`
               return (
@@ -199,13 +201,13 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
                       </a>
                     </span>
                     <span className="atlas-row-facts">
-                      {formatDateRange(trip.startedAt, trip.endedAt)} ·{' '}
-                      {trip.withheld === 'hidden' ? 'Hidden' : 'Held until it ends'}
+                      {dates} · {trip.withheld === 'hidden' ? 'Hidden' : 'Held until it ends'}
                     </span>
                   </span>
                   <TripAdminActions
                     tripId={trip.tripId}
                     tripName={trip.name}
+                    tripDates={dates}
                     apiBase={apiBase}
                     token={token}
                     offerUnpublish={false}

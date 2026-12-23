@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AtlasStrayEntry } from '../lib/atlas'
+import { formatDayTime } from '../lib/format'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
 import { StrayOwnerActions } from './StrayOwner'
@@ -238,6 +239,22 @@ describe('StrayOwnerActions', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(produce).not.toHaveBeenCalled()
     expect(onAccepted).not.toHaveBeenCalled()
+  })
+
+  it('names the stray in the question before Delete, as the list holds others of its type', () => {
+    renderActions()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))
+    expect(screen.getByRole('alertdialog', { name: 'Delete this note?' }).textContent).toContain(
+      `“Ferry to Oakland, then the long walk up Broadway. Ferry to…” · ${formatDayTime(NOTE.t)}`,
+    )
+  })
+
+  it('names a stray without text by its type', () => {
+    renderActions({ ...NOTE, type: 'photo', text: null })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete photo' }))
+    expect(screen.getByRole('alertdialog', { name: 'Delete this photo?' }).textContent).toContain(
+      `Photo · ${formatDayTime(NOTE.t)}`,
+    )
   })
 
   it('sends an event_delete of the stray once the owner confirms', async () => {

@@ -867,6 +867,12 @@ button:disabled {
   font-weight: 500;
   font-size: 1.17rem;
 }
+/* What a confirmation is about: a note's first words and time, or a trip's dates. */
+.dialog-subject {
+  margin: 0;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
 .dialog-form {
   display: grid;
   gap: 0.7rem;

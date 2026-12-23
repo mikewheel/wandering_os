@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ViewerConfig } from '../config'
 import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
+import { formatDayTime } from '../lib/format'
 import { OVERLAY_TTL_MS } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
 import { AtlasView, refreshStrayPopup, strayPopupContent } from './AtlasView'
@@ -383,22 +384,38 @@ describe('AtlasView owner mode: strays', () => {
     )
   })
 
+  async function deleteStray(eventId: string, button: string) {
+    fireEvent.click(within(rowOf(eventId)!).getByRole('button', { name: button }))
+    waitToConfirm()
+    await act(async () => fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' })))
+  }
+
   it('deletes a stray: its row and its count go at once, and focus moves to the heading', async () => {
     await renderOwner()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     expect(facts()).toBe('0 trips · 4 stray captures')
-    fireEvent.click(within(rowOf('p1')!).getByRole('button', { name: 'Delete photo' }))
-    const dialog = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
-    waitToConfirm()
-    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
+    await deleteStray('p1', 'Delete photo')
 
     expect(await sentEnvelope()).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: 'p1' } })
     expect(rowOf('p1')).toBeNull()
     expect(screen.queryByText('Bridge errand. Fog won.')).toBeNull()
     expect(facts()).toBe('0 trips · 3 stray captures')
-    const note = within(strayList()).getByText('Deleted. The public homepage drops it within two minutes.')
+    const note = within(strayList()).getByText(
+      `Deleted: “Bridge errand. Fog won.” · ${formatDayTime(stray('p1').t)}. The public homepage drops it within two minutes.`,
+    )
     expect(note.getAttribute('role')).toBe('status')
     expect(document.activeElement).toBe(within(strayList()).getByRole('heading', { name: 'Stray captures' }))
+  })
+
+  it('names each stray in the line about its delete, so a second delete changes the line', async () => {
+    await renderOwner()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await deleteStray('p1', 'Delete photo')
+    await deleteStray('a1', 'Delete voice note')
+
+    expect(within(strayList()).getByText(/^Deleted: /).textContent).toBe(
+      `Deleted: “Sound of rain” · ${formatDayTime(stray('a1').t)}. The public homepage drops it within two minutes.`,
+    )
   })
 
   describe('while a trip on the atlas is live', () => {

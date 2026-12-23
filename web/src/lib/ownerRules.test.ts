@@ -7,6 +7,7 @@ import {
 } from '@wos/shared'
 import { describe, expect, it } from 'vitest'
 import type { EvType } from '../types'
+import { formatDayTime } from './format'
 import {
   OWNER_EVENT_TYPES,
   canClearPlace,
@@ -16,6 +17,7 @@ import {
   deleteLabel,
   deleteTitle,
   editLabel,
+  eventName,
   fieldLabel,
 } from './ownerRules'
 
@@ -103,5 +105,22 @@ describe('ownerRules labels', () => {
   it('offers nothing on the trip end, and only delete on a bot reply', () => {
     expect([canEditText('trip_end'), canDelete('trip_end')]).toEqual([false, false])
     expect([canEditText('bot_reply'), canDelete('bot_reply')]).toEqual([false, true])
+  })
+})
+
+describe('eventName', () => {
+  const T = '2026-07-02T19:00:00.000Z'
+
+  it('gives the first words of the text and the time', () => {
+    expect(eventName({ type: 'note', text: 'Low tide at noon', t: T })).toBe(`“Low tide at noon” · ${formatDayTime(T)}`)
+    const long = 'The ferry left without me, so I counted pelicans on the pier until the next one came in.'
+    expect(eventName({ type: 'photo', text: long, t: T })).toBe(
+      `“The ferry left without me, so I counted pelicans on the…” · ${formatDayTime(T)}`,
+    )
+  })
+
+  it('gives the type and the time of an event without text', () => {
+    expect(eventName({ type: 'photo', text: null, t: T })).toBe(`Photo · ${formatDayTime(T)}`)
+    expect(eventName({ type: 'trip_pause', text: ' ', t: T })).toBe(`Paused · ${formatDayTime(T)}`)
   })
 })

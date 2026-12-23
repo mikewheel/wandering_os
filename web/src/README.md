@@ -56,7 +56,7 @@ Both resolve a relative value with the URL parser on a placeholder origin (`path
 
 After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and replaces the screen with `Viewer`. `reload` also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
 
-1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`. It asks `requestTrip` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips/<id>` and passes on the trip's name, `ended` (`tripHasEnded`), `confirmPublish` (`publishNeedsConfirm`), which is true until the answer says the trip is hidden and has ended, and `publishBody`, the question's text for what the answer says.
+1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`. It asks `requestTrip` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips/<id>` and passes on the trip's name and dates, `ended` (`tripHasEnded`), `confirmPublish` (`publishNeedsConfirm`), which is true until the answer says the trip is hidden and has ended, and `publishBody`, the question's text for what the answer says.
 2. `TripAdminActions` hands each Re-publish request to `onPublish` and shows no note of its own. `TripLoadError` shows a refusal in its status line until the next press, or until the wait from an earlier accepted Re-publish ends.
 3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
 4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
@@ -69,10 +69,10 @@ A delete accepted from `TripAdminActions` (`onDeleted`) ends the wait and hides 
 
 1. `OwnerTripList` asks `requestTrips` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips` when it mounts. It asks again every `OWNER_LIST_POLL_MS` while `poll` is set, which `AtlasView` does while a trip on the atlas is live, and while an accepted Re-publish waits for the next answer.
 2. It renders nothing while the first request is out, when the first request fails, and until an answer lists a withheld trip. A later failure keeps the list on screen. An `OwnerRequestError` with status 401 or 403 replaces the list with its message, and the list stops asking.
-3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish and Delete… is described by its trip. `confirmPublish` is `publishNeedsConfirm(trip)`, and `ended` is set for a hidden trip that has ended, which gets Delete…. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
+3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish and Delete… is described by its trip. `tripDates` puts the dates that the row shows (`formatTripDates`) in the confirmations, since trips can share a name. `confirmPublish` is `publishNeedsConfirm(trip)`, and `ended` is set for a hidden trip that has ended, which gets Delete…. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
 4. The section's own status line, under the heading, names the trips that the newest answer lists with `withheld: null` and the one before withheld. Once a withheld trip has been listed, the section stays when the list empties, and says so.
 5. When an answer removes the row that holds focus, the browser leaves focus on `<body>`, and the list moves it to its heading (`tabIndex={-1}`). Focus outside the list stays where it is.
-6. A delete accepted from a row (`onDeleted`) drops the row at once and names the trip in the section's status line, and the list leaves the trip out of every later answer. Focus, which was in the confirmation, moves to the heading.
+6. A delete accepted from a row (`onDeleted`) drops the row at once and gives the trip's name and dates in the section's status line, and the list leaves the trip out of every later answer. Focus, which was in the confirmation, moves to the heading.
 
 In `styles.css` the list takes the `owner` area of the atlas grid, under the map. Below 900 px the cells stack in page order: the map, the list, the side panel.
 
@@ -84,7 +84,7 @@ With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([componen
 2. Edit asks `requestEvent` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/events/<id>` and opens `StrayEditDialog` on the answer's text. Delete opens `DeleteEventDialog` with `tripId={null}`.
 3. `AtlasView` keeps the accepted changes (`recordChange`) and renders `applyStrayChanges` from [lib/strayChanges.ts](lib/strayChanges.ts) over the fetched atlas, for the list, the count, the markers and the popup. An edit changes the open popup's text in place (`refreshStrayPopup`), which keeps its player and its buttons, and a delete closes it.
 4. Each poll of the atlas keeps the changes it does not show yet and that are younger than `OVERLAY_TTL_MS` (`pendingStrayChanges`).
-5. After a delete, focus moves to the "Stray captures" heading (`tabIndex={-1}`) when it was left on `<body>`, and the line under the heading says the stray is deleted.
+5. After a delete, focus moves to the "Stray captures" heading (`tabIndex={-1}`) when it was left on `<body>`, and the line under the heading names the stray and says it is deleted.
 
 ## Owner changes on a trip page
 
@@ -139,7 +139,7 @@ The page draws its own dialogs. The iPhone app's Blog tab answers the browser's 
 | Component | Use |
 |---|---|
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
-| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. The confirm button takes presses from `CONFIRM_DELAY_MS` (half a second) after the dialog opens, as the second press of a double-click on the opener can land on it. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
+| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. `subject` adds a line under the title that says which item it is about, such as a note's first words and time (`eventName` in `lib/ownerRules.ts`). The confirm button takes presses from `CONFIRM_DELAY_MS` (half a second) after the dialog opens, as the second press of a double-click on the opener can land on it. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
 
 What the shell does:
 
@@ -220,7 +220,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `brushLink.ts` | Selection and live-follow rules |
 | `colors.ts` | Event colors and labels |
 | `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
-| `format.ts` | Dates, times and lengths |
+| `format.ts` | Dates, times, lengths, and the first words of a text |
 | `liveFeed.ts` | Finds the selected event again after a fetch replaces the list |
 | `maplibre.ts` | MapLibre for the components, with its stylesheet loaded and the URL of its worker file set. MapLibre 6 needs that URL before it builds a map, so components import MapLibre from here rather than from `maplibre-gl`. |
 | `mapPort.ts` | Interface between the selection hook and the map |
@@ -228,7 +228,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
 | `owner.ts` | Owner requests: insert, edit (text, time, place), delete, trip delete, publish, unpublish, the trip list, one trip, and one event's whole text. A refused request throws `OwnerRequestError`, which carries the status. Also which trips may be deleted, and when Re-publish asks first. |
 | `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
-| `ownerRules.ts` | Which cards the owner can edit, move or delete, and the button labels |
+| `ownerRules.ts` | Which cards the owner can edit, move or delete, the button labels, and an event's name in a question or status line |
 | `place.ts` | Coordinates typed or pasted into the place picker, rounding to six decimals, comparing places, and where the picker opens |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `republish.ts` | The trip a `trips/<id>` path names, and when the page looks for a re-published trip |

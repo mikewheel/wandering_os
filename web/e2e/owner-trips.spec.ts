@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { formatTripDates } from '../src/lib/format'
 import { expect, test } from './harness'
 
 /**
@@ -139,13 +140,15 @@ test('the owner deletes a hidden trip from the list, after a confirmation that n
 
   await hidden.getByRole('button', { name: 'Delete…' }).click()
   const dialog = page.getByRole('alertdialog', { name: `Delete ${HIDDEN.name}?` })
+  const dates = formatTripDates(HIDDEN.startedAt, HIDDEN.endedAt)
+  await expect(dialog.getByText(dates, { exact: true })).toBeVisible()
   await expect(dialog).toContainText('This cannot be undone.')
   await dialog.getByRole('button', { name: 'Delete trip' }).click()
 
   await expect(dialog).toHaveCount(0)
   await expect(list.getByRole('listitem')).toHaveCount(1)
   await expect(list.getByRole('listitem')).toContainText(HELD.name)
-  await expect(list.getByText(`${HIDDEN.name} is deleted. Its page goes within a minute.`)).toBeVisible()
+  await expect(list.getByText(`${HIDDEN.name} (${dates}) is deleted. Its page goes within a minute.`)).toBeVisible()
   await expect(list.getByRole('heading', { name: 'Hidden and held trips' })).toBeFocused()
   expect(calls.filter((call) => call.method !== 'GET')).toEqual([
     { method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' },

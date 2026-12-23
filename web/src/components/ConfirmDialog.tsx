@@ -11,6 +11,11 @@ export const CONFIRM_DELAY_MS = 500
 
 export interface ConfirmDialogProps {
   title: string
+  /**
+   * The item the question is about, on a line of its own, where the title
+   * fits several: a note's first words and time, or a trip's dates.
+   */
+  subject?: string
   /** One paragraph on what confirming does. */
   body: string
   confirmLabel: string
@@ -32,12 +37,14 @@ export interface ConfirmDialogProps {
  */
 export function ConfirmDialog({
   title,
+  subject,
   body,
   confirmLabel,
   busyLabel,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
+  const subjectId = useId()
   const bodyId = useId()
   const cancelRef = useRef<HTMLButtonElement>(null)
   const [armed, setArmed] = useState(false)
@@ -80,11 +87,16 @@ export function ConfirmDialog({
     <Dialog
       role="alertdialog"
       title={title}
-      describedBy={bodyId}
+      describedBy={subject === undefined ? bodyId : `${subjectId} ${bodyId}`}
       busy={busy}
       initialFocus={cancelRef}
       onClose={onClose}
     >
+      {subject !== undefined && (
+        <p id={subjectId} className="dialog-subject">
+          {subject}
+        </p>
+      )}
       <p id={bodyId} className="composer-context">
         {body}
       </p>

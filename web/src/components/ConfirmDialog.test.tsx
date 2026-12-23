@@ -55,6 +55,25 @@ describe('ConfirmDialog', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('names its subject between the title and the paragraph, and both describe the dialog', () => {
+    render(
+      <ConfirmDialog
+        title="Delete this note?"
+        subject="“Low tide at noon” · Jul 2 · 3:00 PM"
+        body="It leaves the page."
+        confirmLabel="Delete"
+        busyLabel="Deleting…"
+        onConfirm={async () => {}}
+        onClose={vi.fn()}
+      />,
+    )
+    const asked = screen.getByRole('alertdialog', { name: 'Delete this note?' })
+    const lines = ['“Low tide at noon” · Jul 2 · 3:00 PM', 'It leaves the page.']
+    expect([...asked.querySelectorAll('p')].map((p) => p.textContent)).toEqual(lines)
+    const ids = asked.getAttribute('aria-describedby')!.split(' ')
+    expect(ids.map((id) => document.getElementById(id)?.textContent)).toEqual(lines)
+  })
+
   it('focuses Cancel on open', () => {
     renderConfirm()
     expect(document.activeElement).toBe(cancelButton())

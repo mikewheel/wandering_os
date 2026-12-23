@@ -20,6 +20,7 @@ import { typeColor, typeLabel } from '../lib/colors'
 import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
 import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
 import { recordChange, type OwnerChange } from '../lib/ownerChanges'
+import { eventName } from '../lib/ownerRules'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
 import { applyStrayChanges, pendingStrayChanges } from '../lib/strayChanges'
 import type { Media } from '../types'
@@ -52,7 +53,8 @@ interface OpenPopup {
   slot: HTMLElement
 }
 
-const STRAY_DELETED = 'Deleted. The public homepage drops it within two minutes.'
+const strayDeletedStatus = (stray: AtlasStrayEntry): string =>
+  `Deleted: ${eventName(stray)}. The public homepage drops it within two minutes.`
 
 const NO_TRIP = '__none__'
 
@@ -544,10 +546,10 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const colorOf = (tripId: string) =>
     tripStrokeColor(atlas.trips.findIndex((t) => t.id === tripId))
   const owner = ownerToken && config.apiBase ? { token: ownerToken, apiBase: config.apiBase } : null
-  const onStrayAccepted = (change: OwnerChange) => {
+  const onStrayAccepted = (stray: AtlasStrayEntry) => (change: OwnerChange) => {
     setStrayChanges((changes) => recordChange(changes, change))
     if (change.kind === 'delete') {
-      setStrayStatus(STRAY_DELETED)
+      setStrayStatus(strayDeletedStatus(stray))
       setStrayFocus((n) => n + 1)
     }
   }
@@ -597,7 +599,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                 stray={popupStray}
                 apiBase={owner.apiBase}
                 token={owner.token}
-                onAccepted={onStrayAccepted}
+                onAccepted={onStrayAccepted(popupStray)}
               />,
               popup.slot,
             )}
@@ -724,7 +726,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                         stray={stray}
                         apiBase={owner.apiBase}
                         token={owner.token}
-                        onAccepted={onStrayAccepted}
+                        onAccepted={onStrayAccepted(stray)}
                         describedBy={`${strayIds}-${stray.eventId}`}
                       />
                     )}

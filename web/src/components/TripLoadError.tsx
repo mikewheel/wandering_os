@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { formatTripDates } from '../lib/format'
 import { publishNeedsConfirm, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import { loadOwnerToken, OwnerGear, PUBLISH_LIVE, storeOwnerToken, TripAdminActions } from './OwnerMode'
@@ -191,6 +192,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
       <TripAdminActions
         tripId={tripId}
         tripName={trip?.name}
+        tripDates={trip ? formatTripDates(trip.startedAt, trip.endedAt) : undefined}
         apiBase={apiBase}
         token={token}
         offerUnpublish={false}

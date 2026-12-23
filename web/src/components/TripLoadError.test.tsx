@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatTripDates } from '../lib/format'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS } from '../lib/republish'
 import { waitToConfirm } from '../test-confirm'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
@@ -410,8 +411,9 @@ describe('TripLoadError for the owner, with an API base', () => {
 describe('TripLoadError: what the API says about the trip', () => {
   const HELD_TRIP = { ...HIDDEN_TRIP, name: 'Lisbon', endedAt: null, status: 'live', withheld: 'held' }
   const publishDialog = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
-  /** The text under the question, which says what publishing does. */
-  const bodyOf = (dialog: HTMLElement) => document.getElementById(dialog.getAttribute('aria-describedby')!)?.textContent
+  /** The lines under the question: the trip's dates, once the API gives them, and what publishing does. */
+  const linesOf = (dialog: HTMLElement) =>
+    dialog.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent)
 
   it('asks the API for the trip with the owner token, past the browser cache', async () => {
     await renderOwnerScreen()
@@ -456,7 +458,7 @@ describe('TripLoadError: what the API says about the trip', () => {
     await renderOwnerScreen()
     fireEvent.click(republish())
 
-    expect(bodyOf(publishDialog(trip.name))).toBe(body)
+    expect(linesOf(publishDialog(trip.name))).toEqual([formatTripDates(trip.startedAt, trip.endedAt), body])
   })
 
   it('publishes a held trip once the owner confirms, then looks for it', async () => {
@@ -486,7 +488,7 @@ describe('TripLoadError: what the API says about the trip', () => {
 
     fireEvent.click(republish())
     const dialog = screen.getByRole('alertdialog', { name: 'Publish this trip now?' })
-    expect(bodyOf(dialog)).toBe('If it is held until it ends, it will show on the site while it is live.')
+    expect(linesOf(dialog)).toEqual(['If it is held until it ends, it will show on the site while it is live.'])
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -505,6 +507,7 @@ describe('TripLoadError: what the API says about the trip', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
     const dialog = screen.getByRole('alertdialog', { name: 'Delete SF · Jul 2026?' })
+    expect(linesOf(dialog)[0]).toBe(formatTripDates(HIDDEN_TRIP.startedAt, HIDDEN_TRIP.endedAt))
     waitToConfirm()
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete trip' })))
 

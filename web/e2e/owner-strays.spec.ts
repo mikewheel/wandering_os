@@ -2,6 +2,8 @@ import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { eventName } from '../src/lib/ownerRules'
+import type { EvType } from '../src/types'
 import { expect, test } from './harness'
 
 /**
@@ -14,7 +16,8 @@ import { expect, test } from './harness'
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
 interface Stray {
   eventId: string
-  type: string
+  type: EvType
+  t: string
   coords: [number, number] | null
   text: string | null
 }
@@ -214,6 +217,7 @@ test('the owner deletes a stray from its map popup, after a confirmation', async
   await popup.getByRole('button', { name: 'Delete photo' }).click()
 
   const dialog = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  await expect(dialog.getByText(eventName(PHOTO), { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)
   expect(sent).toEqual([])
@@ -223,7 +227,9 @@ test('the owner deletes a stray from its map popup, after a confirmation', async
   await expect(popup).toHaveCount(0)
   await expect(rowOf(page, PHOTO.text!)).toHaveCount(0)
   await expect(markers).toHaveCount(atlas.strays.filter((s) => s.coords !== null).length - 1)
-  await expect(straysPanel(page).getByText('Deleted. The public homepage drops it within two minutes.')).toBeVisible()
+  await expect(
+    straysPanel(page).getByText(`Deleted: ${eventName(PHOTO)}. The public homepage drops it within two minutes.`),
+  ).toBeVisible()
   await expect(straysPanel(page).getByRole('heading', { name: 'Stray captures' })).toBeFocused()
   await expect(page.locator('.trip-facts')).toContainText(`${atlas.strays.length - 1} stray captures`)
   expect(sent).toHaveLength(1)
