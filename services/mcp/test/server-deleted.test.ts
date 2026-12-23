@@ -4,11 +4,13 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { TripVisibilityState } from '@wos/shared'
 import { createWosMcpServer, type WosRole } from '../src/server.js'
-import { hiddenTripsFor, mcpWithheldReason, type WithheldTripSource } from '../src/hiddenTrips.js'
+import { hiddenTripsFor, mcpWithheldReason } from '../src/hiddenTrips.js'
+import type { LedgerScanSource } from '../src/ledgerScan.js'
+import { ledgerOf } from './ledger.js'
 
 /**
  * A trip removed by trip_delete is withheld as `deleted` through its ledger
- * tombstone (hiddenTrips.int.test.ts runs the scan). Every tool a tier can
+ * tombstone (ledgerScan.int.test.ts runs the scan). Every tool a tier can
  * call then answers about it as about a trip that never existed: while the
  * graph still holds the trip, before the graph-writer has handled the delete,
  * and after the graph-writer has removed it. The owner's `query_graph` probes
@@ -108,9 +110,8 @@ const TOMBSTONE: TripVisibilityState = {
  * The ledger as the MCP handler reads it: the trip's STATE row, classified by
  * the server's rule, or no row at all.
  */
-const ledgerWith = (state: TripVisibilityState | undefined): WithheldTripSource => ({
-  load: async () => new Map(state ? [[DELETED, mcpWithheldReason(state)]] : []),
-})
+const ledgerWith = (state: TripVisibilityState | undefined): LedgerScanSource =>
+  ledgerOf(state ? [[DELETED, mcpWithheldReason(state)]] : [])
 
 /** Every call's answer, from a server on the given tier, graph and STATE row. */
 async function answers(

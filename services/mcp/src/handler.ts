@@ -17,12 +17,12 @@ import {
   type TokenEntry,
 } from '@wos/shared'
 import { loadTokensFromSsm } from './auth.js'
+import { hiddenTripsFor } from './hiddenTrips.js'
 import {
-  cachedWithheldTripSource,
-  createLedgerWithheldTripSource,
-  hiddenTripsFor,
-  type WithheldTripSource,
-} from './hiddenTrips.js'
+  cachedLedgerScanSource,
+  createLedgerScanSource,
+  type LedgerScanSource,
+} from './ledgerScan.js'
 import { createS3Presigner } from './presign.js'
 import { createRateLimiter, type RateLimiter } from './rate-limit.js'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from './server.js'
@@ -206,7 +206,7 @@ export function createMcpHandler(deps: McpHandlerDeps) {
 export interface RoleServerDeps {
   graph: WosMcpDeps['graph']
   zones: WosMcpDeps['zones']
-  withheldTrips: WithheldTripSource
+  ledger: LedgerScanSource
   presign: WosMcpDeps['presign']
   log?: Logger
 }
@@ -221,7 +221,7 @@ export function createRoleServerFactory(deps: RoleServerDeps): (role: WosRole) =
     createWosMcpServer({
       graph: deps.graph,
       zones: deps.zones,
-      hiddenTrips: hiddenTripsFor(role, deps.withheldTrips),
+      hiddenTrips: hiddenTripsFor(role, deps.ledger),
       presign: deps.presign,
       log: deps.log,
       role,
@@ -247,14 +247,12 @@ const defaultDeps = async (): Promise<McpHandlerDeps> => {
     // of every tool, and held trips (§9.3) and trips the scan does not know
     // yet out of every tool for friends and anonymous callers; ~60 s cache
     // like the zone loader, fails closed like it too.
-    const withheldTrips = cachedWithheldTripSource(
-      createLedgerWithheldTripSource(ddb, env.WOS_LEDGER_TABLE ?? ''),
-    )
+    const ledger = cachedLedgerScanSource(createLedgerScanSource(ddb, env.WOS_LEDGER_TABLE ?? ''))
     const presign = createS3Presigner(new S3Client({}), env.WOS_ASSETS_BUCKET ?? '')
     const limit = Number(env.WOS_RATE_LIMIT_PER_HOUR)
     cached = {
       loadTokens: () => loadTokensFromSsm(),
-      createServer: createRoleServerFactory({ graph, zones, withheldTrips, presign, log }),
+      createServer: createRoleServerFactory({ graph, zones, ledger, presign, log }),
       // §16.7 kill switch #4: unset (the default) = no limiting.
       rateLimiter: Number.isFinite(limit) && limit > 0 ? createRateLimiter(limit) : undefined,
       // Public tier: tokenless requests are served as 'public' when set.

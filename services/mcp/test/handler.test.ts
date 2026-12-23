@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
 import { hashToken, type TokenEntry } from '@wos/shared'
 import { createMcpHandler, createRoleServerFactory, type McpHandlerDeps } from '../src/handler.js'
-import { cachedWithheldTripSource } from '../src/hiddenTrips.js'
+import { cachedLedgerScanSource } from '../src/ledgerScan.js'
 import { createRateLimiter } from '../src/rate-limit.js'
+import { ledgerOf } from './ledger.js'
 
 const FRIEND_TOKEN = 'friend-token-abc'
 const OWNER_TOKEN = 'owner-token-xyz'
@@ -33,7 +34,7 @@ function makeDeps(overrides: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
     createServer: createRoleServerFactory({
       graph: { read: async () => [] },
       zones: { load: async () => [] },
-      withheldTrips: { load: async () => new Map() },
+      ledger: ledgerOf([]),
       presign: async (key) => `https://stub/${key}`,
     }),
     log: {
@@ -450,7 +451,7 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
       createServer: createRoleServerFactory({
         graph,
         zones: { load: async () => [] },
-        withheldTrips: { load: async () => new Map([[HELD, 'held' as const], [OPEN, null]]) },
+        ledger: ledgerOf([[HELD, 'held'], [OPEN, null]]),
         presign: async (key) => `https://stub/${key}`,
       }),
       publicAccess: true,
@@ -492,10 +493,10 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
         createServer: createRoleServerFactory({
           graph,
           zones: { load: async () => [] },
-          withheldTrips: cachedWithheldTripSource({
+          ledger: cachedLedgerScanSource({
             load: async () => {
               scans += 1
-              return new Map([[HELD, 'held' as const], [OPEN, null]])
+              return ledgerOf([[HELD, 'held'], [OPEN, null]]).load()
             },
           }),
           presign: async (key) => `https://stub/${key}`,

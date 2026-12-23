@@ -4,11 +4,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { TripVisibilityState } from '@wos/shared'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
-import {
-  hiddenTripsFor,
-  mcpWithheldReason,
-  type WithheldTripSource,
-} from '../src/hiddenTrips.js'
+import { hiddenTripsFor, mcpWithheldReason } from '../src/hiddenTrips.js'
+import type { LedgerScanSource } from '../src/ledgerScan.js'
+import { ledgerOf } from './ledger.js'
 
 /**
  * A trip that started with "Publish while live" off is held until it ends
@@ -121,9 +119,8 @@ type StateRow = TripVisibilityState & Record<string, unknown>
  * The ledger as the MCP handler reads it: the trip's STATE row, classified by
  * the server's rule, or no row for the trip at all.
  */
-const ledgerWith = (state: StateRow | undefined): WithheldTripSource => ({
-  load: async () => new Map(state ? [[HELD, mcpWithheldReason(state)]] : []),
-})
+const ledgerWith = (state: StateRow | undefined): LedgerScanSource =>
+  ledgerOf(state ? [[HELD, mcpWithheldReason(state)]] : [])
 
 async function answer(role: WosRole, state: StateRow | undefined, graph: Graph, tool: Tool): Promise<string> {
   const server = createWosMcpServer({

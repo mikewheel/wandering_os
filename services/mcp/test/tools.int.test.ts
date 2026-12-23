@@ -10,9 +10,11 @@ import { GRAPH_SCHEMA_MD } from '../src/schema-resource.js'
 import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
 import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
 import { createMcpHandler, createRoleServerFactory } from '../src/handler.js'
-import { hiddenTripsFor, type WithheldTripSource } from '../src/hiddenTrips.js'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
+import type { LedgerScanSource } from '../src/ledgerScan.js'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
 import { containsZoneCoord } from '../src/scrub.js'
+import { ledgerOf } from './ledger.js'
 
 /**
  * §15 MCP integration row, same pattern as the graph-writer harness: seed a
@@ -23,7 +25,7 @@ import { containsZoneCoord } from '../src/scrub.js'
 
 const TRIP = `test-mcp-${randomUUID()}`
 /** A ledger scan that shows TRIP, and no other trip, to friends and anonymous callers. */
-const showsTrip: WithheldTripSource = { load: async () => new Map([[TRIP, null]]) }
+const showsTrip = ledgerOf([[TRIP, null]])
 
 const ZONE: PrivacyZone = {
   id: 'z-home',
@@ -166,7 +168,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
   /** A client of the server for one tier over the seeded graph, with the ledger scan the test gives. */
   const connectAs = async (
     role: WosRole,
-    ledger: WithheldTripSource,
+    ledger: LedgerScanSource,
     graph: WosMcpDeps['graph'] = harness.graph,
   ) => {
     const tierServer = createWosMcpServer({
@@ -313,7 +315,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         meta: { targetEventId: eid(target), ...meta },
       })
     const ports = harness.makePorts()
-    const friend = await connectAs('friend', { load: async () => new Map([[trip, null]]) })
+    const friend = await connectAs('friend', ledgerOf([[trip, null]]))
     try {
       // the photo's edit arrives before the photo, the note's after the note
       const arrivals = [edit(9136, 9133, { place: outside }), ...events, edit(9135, 9132, { newCreatedAt: at(200), place: INSIDE })]
@@ -381,7 +383,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       }),
     ]
     const ports = harness.makePorts()
-    const friend = await connectAs('friend', { load: async () => new Map([[trip, null]]) })
+    const friend = await connectAs('friend', ledgerOf([[trip, null]]))
     try {
       for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
       const { stays } = (await call('get_stays', { tripId: trip }, friend.client)) as {
@@ -649,7 +651,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const owner = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => [ZONE] },
-      hiddenTrips: hiddenTripsFor('owner', { load: async () => new Map([[hiddenTrip, 'hidden' as const]]) }),
+      hiddenTrips: hiddenTripsFor('owner', ledgerOf([[hiddenTrip, 'hidden']])),
       presign: async (s3Key) => `https://assets.test/${s3Key}`,
       role: 'owner',
     })
@@ -709,7 +711,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     ]
     const ports = harness.makePorts()
     for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
-    const ledger = { load: async () => new Map([[TRIP, null]]) } // knows TRIP only
+    const ledger = ledgerOf([[TRIP, null]]) // knows TRIP only
     const friend = await connectAs('friend', ledger)
     const owner = await connectAs('owner', ledger)
     try {
@@ -797,13 +799,10 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const before = await readStats(ownerClient)
     // every trip in the graph so far is one friends may see
     const known = await harness.graph.read('MATCH (t:Trip) RETURN t.tripId AS tripId')
-    const ledger = {
-      load: async () =>
-        new Map<string, WithheldReason | null>([
-          ...known.map((row) => [row.tripId as string, null] as const),
-          ...(reason ? [[heldTrip, reason] as const] : []),
-        ]),
-    }
+    const ledger = ledgerOf([
+      ...known.map((row): [string, null] => [row.tripId as string, null]),
+      ...(reason ? [[heldTrip, reason] as [string, WithheldReason]] : []),
+    ])
     const events = [
       makeEnvelope({
         eventId: eid(base + 1),
@@ -849,13 +848,10 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       new Date(Date.parse('2026-11-01T17:00:00.000Z') + sec * 1000).toISOString()
     const note = eid(9243)
     const known = await harness.graph.read('MATCH (t:Trip) RETURN t.tripId AS tripId')
-    const ledger = {
-      load: async () =>
-        new Map<string, WithheldReason | null>([
-          ...known.map((row) => [row.tripId as string, null] as const),
-          [heldTrip, 'held'],
-        ]),
-    }
+    const ledger = ledgerOf([
+      ...known.map((row): [string, null] => [row.tripId as string, null]),
+      [heldTrip, 'held'],
+    ])
     const ports = harness.makePorts()
     const events = [
       makeEnvelope({
@@ -977,7 +973,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       createServer: createRoleServerFactory({
         graph: harness.graph,
         zones: { load: async () => [ZONE] },
-        withheldTrips: showsTrip,
+        ledger: showsTrip,
         presign: async (s3Key) => `https://assets.test/${s3Key}`,
       }),
       publicAccess: true,

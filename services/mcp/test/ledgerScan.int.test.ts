@@ -3,13 +3,20 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb'
-import { createDdbTripTombstoneStore } from '@wos/shared'
-import { createLedgerWithheldTripSource, hiddenTripsFor } from '../src/hiddenTrips.js'
+import {
+  createDdbRevisionStore,
+  createDdbTripTombstoneStore,
+  envelopeSchema,
+  type Envelope,
+} from '@wos/shared'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
+import { createLedgerScanSource } from '../src/ledgerScan.js'
 
 /**
- * The withheld-trip scan against DynamoDB Local, because DynamoDB evaluates
- * the filter and projection expressions and a mocked client never does. A
- * scan that DynamoDB rejects fails every MCP tool closed.
+ * The ledger scan against DynamoDB Local, because DynamoDB evaluates the
+ * filter and projection expressions and a mocked client never does. A scan
+ * that DynamoDB rejects fails every MCP tool closed. The deletes are written
+ * by the store the produce function and the graph-writer use.
  */
 const dockerUp = (() => {
   try {
@@ -21,8 +28,22 @@ const dockerUp = (() => {
 })()
 
 const TABLE = 'wos-ledger'
+const uuid = (n: number): string => `0197d2a6-0000-4000-8000-${String(n).padStart(12, '0')}`
+const FIX_T = Date.parse('2026-07-10T17:04:00.000Z')
 
-describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
+/** An edit or a delete of event `target`, as the produce function records it. */
+const revision = (target: number, tripId: string | null, over: Partial<Envelope>): Envelope =>
+  envelopeSchema.parse({
+    schema: 1,
+    eventId: uuid(900),
+    type: 'event_delete',
+    createdAt: '2026-07-13T09:00:00.000Z',
+    tripId,
+    ...over,
+    meta: { targetEventId: uuid(target), ...over.meta },
+  })
+
+describe.skipIf(!dockerUp)('ledger scan (DynamoDB Local)', () => {
   let container: StartedTestContainer
   let ddb: DynamoDBDocumentClient
 
@@ -107,9 +128,24 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
     await ddb.send(
       new PutCommand({
         TableName: TABLE,
-        Item: { pk: 'EV#e1', sk: 'META', tripId: 'test-ev', visibility: 'hidden' },
+        Item: { pk: 'EV#e1', sk: 'META', tripId: 'test-ev', visibility: 'hidden', deletedAt: 'x' },
       }),
     )
+    const revisions = createDdbRevisionStore(ddb, TABLE)
+    // a deleted fix the graph-writer has handled, and a note it has not
+    await revisions.record(revision(1, 'test-open', {}))
+    await revisions.recordDeletedFix('test-open', uuid(1), FIX_T)
+    await revisions.record(revision(2, 'test-open', {}))
+    // moved, then deleted
+    await revisions.record(
+      revision(3, 'test-held', { type: 'event_edit', meta: { newCreatedAt: '2026-07-10T18:00:00Z' } }),
+    )
+    await revisions.record(revision(3, 'test-held', {}))
+    // its place cleared, then deleted; DynamoDB stores the cleared place as NULL
+    await revisions.record(revision(4, null, { type: 'event_edit', meta: { place: null } }))
+    await revisions.record(revision(4, null, {}))
+    // a new caption, and no delete
+    await revisions.record(revision(5, 'test-open', { type: 'event_edit', text: 'a better caption' }))
   }, 480_000)
 
   afterAll(async () => {
@@ -117,8 +153,8 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
   })
 
   it('finds deleted, hidden and held trips, and shows friends the ones that ended or were released', async () => {
-    const withheld = await createLedgerWithheldTripSource(ddb, TABLE).load()
-    expect(Object.fromEntries([...withheld].sort())).toEqual({
+    const { trips } = await createLedgerScanSource(ddb, TABLE).load()
+    expect(Object.fromEntries([...trips].sort())).toEqual({
       'test-both': 'hidden',
       'test-deleted': 'deleted',
       'test-deleted-edited': 'deleted',
@@ -134,8 +170,18 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
     })
   })
 
+  it('finds the deleted events of every trip and of none, and no event that was only edited', async () => {
+    const { deletedEvents } = await createLedgerScanSource(ddb, TABLE).load()
+    expect([...deletedEvents].sort((a, b) => a.eventId.localeCompare(b.eventId))).toEqual([
+      { eventId: uuid(1), tripId: 'test-open', fixT: FIX_T, moved: false },
+      { eventId: uuid(2), tripId: 'test-open', moved: false },
+      { eventId: uuid(3), tripId: 'test-held', moved: true },
+      { eventId: uuid(4), tripId: null, moved: true },
+    ])
+  })
+
   it('gives the owner the deleted and hidden trips and every other tier the held ones too', async () => {
-    const source = createLedgerWithheldTripSource(ddb, TABLE)
+    const source = createLedgerScanSource(ddb, TABLE)
     expect([...(await hiddenTripsFor('owner', source).load())].sort()).toEqual([
       'test-both',
       'test-deleted',
