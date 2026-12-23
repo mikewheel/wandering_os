@@ -130,10 +130,13 @@ async function findDeletedNodes(
  * far as its node tells:
  *
  * - An edit of the place leaves the time, but the node no longer shows whether
- *   the event came with coordinates, so the event counts as if it had.
+ *   the event came with coordinates, so the event counts as if it had. The
+ *   stays around one that came without return once the graph-writer has
+ *   applied the delete.
  * - An edit of the time replaces the one on the node once the graph-writer has
  *   applied it. The stays around such an event are left out once the ledger has
- *   its `fixT`.
+ *   its `fixT`. While the graph has applied an earlier edit of the time and not
+ *   the newest, the stays around that earlier time are left out.
  */
 const captureTimeOf = (
   node: DeletedNode,

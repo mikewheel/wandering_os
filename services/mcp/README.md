@@ -138,8 +138,8 @@ For each scan, [src/deletedEvents.ts](src/deletedEvents.ts) looks up in the grap
 - the event, unless its type cannot be deleted
 - the bot replies to it
 - the stays around its capture time, when it was captured with coordinates. Until the graph-writer stores that time in the ledger (`fixT`), it comes from the event's node:
-  - After an edit of its place, the node no longer shows whether the event came with coordinates, so the event counts as if it had.
-  - After an edit of its time, the node has the new time. The stays around the old one go when the graph-writer applies the delete.
+  - After an edit of its place, the node no longer shows whether the event came with coordinates, so the event counts as if it had. The stays around one that came without return when the graph-writer applies the delete.
+  - After an edit of its time, the node has the new time. The stays around the old one go when the graph-writer applies the delete. While the graph has applied the first of two such edits and not the second, the stays around that first new time are left out.
 
 The lookup is one query while the ledger holds a delete, and a second one for the stays once a deleted event had coordinates. Every call until the next scan uses the result:
 
