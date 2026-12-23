@@ -34,10 +34,10 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | `HttpApi` | API Gateway HTTP API | Named `wos-api` |
 | `HttpAccessLogs` | CloudWatch Logs | The access log of the `$default` stage, kept 30 days |
 | `ProduceFn` | Lambda | 1024 MB, 29 s |
-| `TripsFn` | Lambda | 128 MB, 29 s |
-| `UploadsFn`, `ConsumeFn`, `ZonesFn`, `LiveFn` | Lambda | 128 MB, 10 s |
-| `HealthFn` | Lambda | 128 MB, 5 s |
-| `DependencyCheckFn`, `DependencyCheckSchedule` | Lambda and EventBridge | 128 MB, 60 s, every 30 minutes |
+| `TripsFn` | Lambda | 256 MB, 29 s |
+| `UploadsFn`, `ConsumeFn`, `ZonesFn`, `LiveFn` | Lambda | 256 MB, 10 s |
+| `HealthFn` | Lambda | 256 MB, 5 s |
+| `DependencyCheckFn`, `DependencyCheckSchedule` | Lambda and EventBridge | 256 MB, 60 s, every 30 minutes |
 | `DependencyAlarm` | CloudWatch | The check failed twice in an hour, or did not run |
 | `Api5xxAlarm` | CloudWatch | More than 5 server errors per 5 minutes, for 15 minutes |
 | `ApiDomain`, `ApiMapping`, `ApiAlias` | API Gateway and Route 53 | `api.<domainName>`, when `domainReady=true` |
