@@ -70,10 +70,47 @@ describe('ConfirmDialog', () => {
     expect(onConfirm).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
 
-    act(() => void vi.advanceTimersByTime(1))
+    waitToConfirm()
     await act(async () => fireEvent.click(confirmButton()))
     expect(onConfirm).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a press from its start, so a slow double-click answers nothing, and starts the half second again', async () => {
+    const onConfirm = vi.fn(async () => {})
+    renderConfirm(onConfirm)
+    act(() => void vi.advanceTimersByTime(CONFIRM_DELAY_MS - 80))
+    fireEvent.pointerDown(confirmButton())
+    act(() => void vi.advanceTimersByTime(100))
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    // The third tap of a quick three comes too early as well.
+    act(() => void vi.advanceTimersByTime(CONFIRM_DELAY_MS - 1))
+    fireEvent.pointerDown(confirmButton())
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    waitToConfirm()
+    fireEvent.pointerDown(confirmButton())
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a key from its start too', async () => {
+    const onConfirm = vi.fn(async () => {})
+    renderConfirm(onConfirm)
+    confirmButton().focus()
+    fireEvent.keyDown(confirmButton(), { key: ' ' })
+    waitToConfirm()
+    // The browser clicks the button when the space bar comes up.
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    waitToConfirm()
+    fireEvent.keyDown(confirmButton(), { key: 'Enter' })
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 
   it('says the confirm button is unavailable until it takes presses, and keeps it a tab stop', () => {
