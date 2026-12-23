@@ -86,20 +86,20 @@ On a drive the app sends fixes faster than the graph can commit them one by one.
 
 - is a `location` or `location_stream` event with coordinates that asks the bot nothing
 - belongs to the same trip, which is not deleted, and follows the fix before it in the batch with no other record in between
-- is new to the graph, occurs once, and has no edit or delete in the ledger
+- has no `graphedAt`, occurs once, and has no edit or delete in the ledger
 
 By `(t, seq)`, a run has one of two places in its trip:
 
 | Place | Fixes | Links |
 |---|---|---|
 | The end of the trip | Each lies at or after the one before it; the first, at or after the trip's last event | From each fix to the next, starting at the ledger's pointers |
-| One gap | All lie before the trip's last event, between the same two stored events or before the first one, in any order | Predecessor → fixes in the order of `(t, seq)` → successor, with the neighbours of the first fix, which all of them share |
+| One gap | None lies after the trip's last event, and all lie between the same two stored events or before the first one, in any order | Predecessor → fixes in the order of `(t, seq)` → successor, with the neighbours of the first fix, which all of them share |
 
 The ends of a gap are read inside the transaction. The run stops before the first fix that lies outside them, and the next run starts with that fix, so a backlog on both sides of a stored note takes two runs. `writeEnvelope` handles every other record in its turn, and the order of the batch is kept.
 
 The transaction holds the statements `writeEnvelope` issues for each fix, in the order of arrival, with those for the `:Trip` node, the place of a day and the ends of a gap issued once. After the commit the ledger gets the trip's pointers in one update, then `count_Location` rises by the size of the run, then every fix gets its `graphedAt`. The graph and the ledger end as if the fixes had been written one at a time.
 
-A late fix that is already in the graph, as after a crash before its `graphedAt` or on a replay into a kept graph, is an end of the gap for the fixes around it. Such fixes are written one at a time.
+Only the first fix of a late run can be in the graph already, as after a crash before its `graphedAt` or on a replay into a kept graph: the gap is the one around it. It can be the trip's last event. Any other fix that the graph holds is an end of the gap, and the run stops before it. A replay into a kept graph therefore writes its late fixes one at a time, except one that new fixes of its gap follow.
 
 ## Edits and deletes
 
