@@ -175,6 +175,12 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
       'a stray photo of the parcel label',
     ]
 
+    /**
+     * Places along a line. Each has coordinates of its own, because
+     * query_graph drops a row that carries one coordinate of a deleted event.
+     */
+    const place = (n: number) => ({ lat: 47.6 + n / 1000, lon: -122.3 - n / 1000 })
+
     let trip: string
     let ports: Ports
     let deletes: Envelope[]
@@ -186,24 +192,24 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
       const event = eventsOf(trip)
       const stray = eventsOf(null)
       const session = randomUUID()
-      const photo = (eventId: string, text: string, lat: number): Partial<Envelope> => ({
+      const photo = (eventId: string, text: string, n: number): Partial<Envelope> => ({
         type: 'photo',
         text,
-        meta: { lat, lon: -122.33, s3Key: `assets/${eventId}/photo.jpg`, mime: 'image/jpeg' },
+        meta: { ...place(n), s3Key: `assets/${eventId}/photo.jpg`, mime: 'image/jpeg' },
       })
-      const fix = (lat: number): Partial<Envelope> => ({
+      const fix = (n: number): Partial<Envelope> => ({
         type: 'location_stream',
         streamSessionId: session,
-        meta: { lat, lon: -122.34 },
+        meta: place(n),
       })
       await write(
         [
           event(id.start, 0, { type: 'trip_start', text: 'Harbor weekend' }),
-          event(id.fix, 60, fix(47.601)),
-          event(id.deletedFix, 120, fix(47.612)),
-          event(id.deletedPhoto, 300, photo(id.deletedPhoto, DELETED_TEXTS[0]!, 47.623)),
+          event(id.fix, 60, fix(1)),
+          event(id.deletedFix, 120, fix(12)),
+          event(id.deletedPhoto, 300, photo(id.deletedPhoto, DELETED_TEXTS[0]!, 23)),
           event(id.note, 390, { text: 'coffee by the ferry' }),
-          event(id.nextFix, 400, fix(47.634)),
+          event(id.nextFix, 400, fix(34)),
           event(id.deletedNote, 410, { text: DELETED_TEXTS[1]! }),
           event(id.deletedQuestion, 420, { text: DELETED_TEXTS[2]! }),
           event(id.replyToDeleted, 430, {
@@ -211,7 +217,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
             text: DELETED_TEXTS[3]!,
             meta: { replyTo: id.deletedQuestion },
           }),
-          event(id.photo, 500, photo(id.photo, 'sea lions', 47.645)),
+          event(id.photo, 500, photo(id.photo, 'sea lions', 45)),
           event(id.question, 540, { text: '@bot did it rain?' }),
           event(id.deletedReply, 550, {
             type: 'bot_reply',
@@ -222,18 +228,18 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
           event(id.deletedSummary, 610, { type: 'trip_summary', text: DELETED_TEXTS[5]! }),
           event(id.stay, 380, {
             type: 'stay',
-            meta: { lat: 47.64, lon: -122.33, durationMin: 2, end: at(520) },
+            meta: { ...place(40), durationMin: 2, end: at(520) },
           }),
           event(id.stayAroundDeleted, 100, {
             type: 'stay',
-            meta: { lat: 47.615, lon: -122.335, durationMin: 4, end: at(310) },
+            meta: { ...place(15), durationMin: 4, end: at(310) },
           }),
           // the only fix within 15 minutes of the note that borrows its place
-          event(id.deletedLoneFix, 7200, fix(47.656)),
+          event(id.deletedLoneFix, 7200, fix(56)),
           event(id.loneNote, 7210, { text: 'nobody around' }),
           event(id.deletedNextDay, DAY + 3600, { text: DELETED_TEXTS[6]! }),
           stray(id.stray, 700, { text: 'kept outside a trip' }),
-          stray(id.deletedStray, 705, photo(id.deletedStray, DELETED_TEXTS[7]!, 47.667)),
+          stray(id.deletedStray, 705, photo(id.deletedStray, DELETED_TEXTS[7]!, 67)),
         ],
         ports,
       )
@@ -270,12 +276,22 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
       ]),
     ]
 
+    /** query_graph answers the owner token only. */
+    const QUERIES = [
+      'MATCH (e:Event) RETURN e.eventId AS id ORDER BY e.t, e.seq',
+      'MATCH (e:Event) WHERE e.text IS NOT NULL RETURN e.text AS said ORDER BY e.t, e.seq',
+      'MATCH (g:Geo) RETURN g.lat AS x, g.lon AS y ORDER BY g.t, g.seq',
+      'MATCH (g:Geo) WHERE g.streamSessionId IS NOT NULL RETURN g.streamSessionId AS session, g.t AS t ORDER BY g.t',
+      'MATCH (r:Reply)-[:REPLIES_TO]->(q:Event) RETURN r.text AS answer, q.text AS question',
+      'MATCH (e:Event) RETURN e ORDER BY e.t, e.seq',
+    ].map((cypher): [string, Row] => ['query_graph', { cypher }])
+
     /** Every answer. Equal label counts come in no fixed order, and a sum of distances varies in its last digits. */
     const answersOf = (role: WosRole, deleted: DeletedEvent[]) =>
       asTier(role, ledgerOf([[trip, null]], deleted), async (call) => {
         const answers: { tool: string; args: Row; answer: unknown }[] = []
-        for (const [tool, args] of CALLS) {
-          const result = await call(tool, { ...args, ...(tool === 'list_trips' ? {} : { tripId: trip }) })
+        for (const [tool, args] of role === 'owner' ? [...CALLS, ...QUERIES] : CALLS) {
+          const result = await call(tool, 'cypher' in args ? args : { ...args, tripId: trip })
           const text = textOf(result)
           answers.push({
             tool,
@@ -319,10 +335,9 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
       await setUp()
       const deleted = await deletedIn(ports, trip, null)
       // from fix to nextFix to photo, straight past the deleted fix and photo
-      const meters =
-        haversineMeters(47.601, -122.34, 47.634, -122.34) +
-        haversineMeters(47.634, -122.34, 47.645, -122.33)
-      const km = expect.closeTo(meters / 1000, 9) as number
+      const metersBetween = (from: number, to: number) =>
+        haversineMeters(place(from).lat, place(from).lon, place(to).lat, place(to).lon)
+      const km = expect.closeTo((metersBetween(1, 34) + metersBetween(34, 45)) / 1000, 9) as number
       await asTier('friend', ledgerOf([[trip, null]], deleted), async (call) => {
         const { trips: listed } = payloadOf<{ trips: Row[] }>(await call('list_trips'))
         expect(listed).toHaveLength(1)

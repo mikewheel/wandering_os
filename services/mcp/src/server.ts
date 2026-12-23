@@ -11,6 +11,7 @@ import {
 } from '@wos/shared'
 import { guardCypher, timedRead } from './cypher-guard.js'
 import {
+  collectDeletedEventValues,
   collectHiddenTripValues,
   collectSyntheticValues,
   dropHiddenTripRows,
@@ -589,9 +590,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           )
           out = dropRowsWithHiddenValues(out, collectHiddenTripValues(subgraph))
         }
-        // Smoke-test events: the other tools exclude `:Synthetic` in their own
-        // queries, but this caller can project `e.text` with no label in the
-        // row, so drop rows carrying a synthetic node's values instead.
+        // Deleted events and smoke-test events: the other tools leave them out
+        // in their own queries, but this caller can project `e.text` with no
+        // id or label in the row, so drop rows carrying one of their values.
+        out = dropRowsWithHiddenValues(out, collectDeletedEventValues(await deps.deletedEvents.load()))
         out = dropRowsWithHiddenValues(out, await collectSyntheticValues(read))
         // rowCount reflects what leaves, not what matched — a count gap would
         // itself leak that something was taken down.

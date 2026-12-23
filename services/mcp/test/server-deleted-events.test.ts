@@ -8,8 +8,9 @@ import { noDeletes } from './ledger.js'
 
 /**
  * How the tools use the list of deleted nodes: they answer nothing while it is
- * unknown, and read the graph as before when it is empty. What a deleted event
- * takes with it runs against Neo4j in server-deleted-events.int.test.ts.
+ * unknown, read the graph as before when it is empty, and `query_graph` drops
+ * the rows that carry a value of one. What a deleted event takes with it runs
+ * against Neo4j in server-deleted-events.int.test.ts.
  */
 
 type Row = Record<string, unknown>
@@ -31,6 +32,9 @@ const PHOTO = {
 
 /** A graph with one trip and the photo, told apart by a fragment of each tool's query. */
 const rowsFor = (cypher: string): Row[] => {
+  // query_graph's reads of smoke-test nodes and of the hidden trip's values: none
+  if (cypher.includes('(e:Synthetic)') || cypher.includes('properties(t) AS trip')) return []
+  if (cypher.startsWith('MATCH (x:Event)')) return QUERIED // query_graph's own query
   if (cypher.includes('AS eventCount')) {
     return [{ tripId: TRIP, name: 'Kept', status: 'live', eventCount: 1, km: 0.4 }]
   }
@@ -44,6 +48,16 @@ const rowsFor = (cypher: string): Row[] => {
   if (cypher.includes('labels(e)') || cypher.includes('AS date')) return []
   return [{ ...PHOTO, dtSec: 0 }]
 }
+
+/** What the owner's query matches: the photo, under names the query chose, and events that remain. */
+const QUERIED: Row[] = [
+  { id: PHOTO.eventId },
+  { caption: PHOTO.text },
+  { north: PHOTO.lat },
+  { whole: PHOTO },
+  { ids: ['0197d2a6-0000-4000-8000-0000000000bb', PHOTO.eventId] },
+  { id: '0197d2a6-0000-4000-8000-0000000000bb', caption: 'still here' },
+]
 
 async function withServer<T>(
   role: WosRole,
@@ -88,6 +102,8 @@ async function withServer<T>(
   }
 }
 
+const QUERY: [string, Row] = ['query_graph', { cypher: 'MATCH (x:Event) RETURN x.eventId AS id' }]
+
 const TOOLS: [string, Row][] = [
   ['list_trips', {}],
   ['get_trip', { tripId: TRIP }],
@@ -131,6 +147,42 @@ describe.each(['owner', 'friend', 'public'] as const)('deleted events, %s tier',
       expect(reads).toHaveLength(1)
       expect(json(await call('get_trip', { tripId: TRIP }))).toMatchObject({ km: 0.4, summary: 'as stored' })
       expect(reads).toHaveLength(5) // the trip, its labels, its days and its track
+    })
+  })
+})
+
+describe('query_graph and deleted events', () => {
+  const deleted: DeletedEventSource = {
+    load: async () => [{ eventId: PHOTO.eventId, tripId: TRIP, properties: PHOTO }],
+  }
+
+  it('drops every row that carries the id or a stored value of one, without another query', async () => {
+    await withServer('owner', deleted, async (call, reads) => {
+      const result = await call(...QUERY)
+      expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual({
+        rowCount: 1,
+        rows: [{ id: '0197d2a6-0000-4000-8000-0000000000bb', caption: 'still here' }],
+      })
+      expect(reads).toHaveLength(3) // the caller's query, the hidden trip and the smoke-test nodes
+    })
+  })
+
+  it('returns every row when nothing is deleted', async () => {
+    await withServer('owner', noDeletes, async (call) => {
+      const result = await call(...QUERY)
+      expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual({
+        rowCount: QUERIED.length,
+        rows: QUERIED,
+      })
+    })
+  })
+
+  it('fails while it cannot tell what is deleted', async () => {
+    const failing = { load: async () => Promise.reject(new Error('throttled')) }
+    await withServer('owner', failing, async (call) => {
+      const result = await call(...QUERY)
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([{ type: 'text', text: 'throttled' }])
     })
   })
 })
