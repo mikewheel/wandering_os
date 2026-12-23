@@ -1,3 +1,4 @@
+import { revisionFor } from '@wos/shared'
 import { describe, expect, it } from 'vitest'
 import type { Ev, EvType, TripData } from '../types'
 import {
@@ -13,6 +14,7 @@ import {
   type OwnerChange,
   type Settlement,
 } from './ownerChanges'
+import { OWNER_EVENT_TYPES } from './ownerRules'
 
 const at = (minute: number): string => new Date(Date.UTC(2026, 5, 26, 16, minute)).toISOString()
 
@@ -31,6 +33,8 @@ const PHOTO = ev('photo', 'photo', 10, 'Badge pickup at Moscone')
 const NOTE = ev('note', 'note', 20, 'Ferry Building: paid $9 for a coffee')
 const SUMMARY = ev('summary', 'trip_summary', 30, 'One long day on foot')
 const END = ev('end', 'trip_end', 40, null)
+/** The bot's answer to the photo, whose caption asks it something. */
+const REPLY: Ev = { ...ev('reply', 'bot_reply', 12, 'The west entrance is open until six'), replyTo: 'photo' }
 
 const DATA: TripData = {
   trip: {
@@ -119,6 +123,44 @@ describe('applyChanges', () => {
 
   it('clears the trip summary when its trip_summary event is deleted', () => {
     expect(applyChanges(DATA, [remove('summary')]).trip.summary).toBeNull()
+  })
+
+  describe('a deleted question', () => {
+    const answered = withEvents([START, PHOTO, REPLY, NOTE, SUMMARY, END])
+
+    it("takes the bot's reply off the page with it, and counts both", () => {
+      const view = applyChanges(answered, [remove('photo')])
+      expect(ids(view)).toEqual(['start', 'note', 'summary', 'end'])
+      expect(view.trip.stats.events).toBe(213)
+      expect(view.trip.summary).toBe('One long day on foot')
+      expect(ids(answered)).toContain('reply')
+    })
+
+    it('leaves the question when the owner deletes the reply, and counts each once when both are deleted', () => {
+      const view = applyChanges(answered, [remove('reply')])
+      expect(ids(view)).toEqual(['start', 'photo', 'note', 'summary', 'end'])
+      expect(view.trip.stats.events).toBe(214)
+      const both = applyChanges(answered, [remove('reply'), remove('photo')])
+      expect(ids(both)).toEqual(['start', 'note', 'summary', 'end'])
+      expect(both.trip.stats.events).toBe(213)
+    })
+
+    it('hides a reply that the page shows without its question', () => {
+      const view = applyChanges(withEvents([START, REPLY, NOTE, SUMMARY, END]), [remove('photo')])
+      expect(ids(view)).toEqual(['start', 'note', 'summary', 'end'])
+      expect(view.trip.stats.events).toBe(214)
+    })
+
+    it.each(OWNER_EVENT_TYPES)('hides a %s that names it when the publisher does, in any case of the id', (type) => {
+      const answer: Ev = { ...REPLY, type, replyTo: 'PHOTO' }
+      const view = applyChanges(withEvents([START, PHOTO, answer, NOTE, END]), [remove('photo')])
+      const published = revisionFor(new Map([['photo', { deleted: true }]]), {
+        eventId: answer.id,
+        type,
+        replyTo: answer.replyTo,
+      })
+      expect(ids(view).includes('reply')).toBe(published?.deleted !== true)
+    })
   })
 
   it('puts an inserted note in time order and counts it', () => {
@@ -260,6 +302,30 @@ describe('settle', () => {
     const change = remove('photo')
     expect(settle([change], DATA, now).pending).toEqual([change])
     expect(settle([change], withEvents([START, NOTE, SUMMARY, END]), now).settled).toEqual([change])
+  })
+
+  describe('a deleted question', () => {
+    const change = remove('photo')
+    const answered = withEvents([START, PHOTO, REPLY, NOTE, SUMMARY, END])
+
+    it('settles once the page shows neither the question nor its reply', () => {
+      expect(settle([change], answered, now)).toEqual(result({ pending: [change] }))
+      expect(settle([change], withEvents([START, REPLY, NOTE, SUMMARY, END]), now)).toEqual(
+        result({ pending: [change] }),
+      )
+      expect(settle([change], withEvents([START, NOTE, SUMMARY, END]), now)).toEqual(result({ settled: [change] }))
+    })
+
+    it('brings both back when it expires', () => {
+      const settlement = settle([change], answered, ACCEPTED + OVERLAY_TTL_MS)
+      expect(settlement).toEqual(result({ expired: [change] }))
+      expect(applyChanges(answered, settlement.pending)).toBe(answered)
+    })
+
+    it('leaves a deleted reply to settle by itself', () => {
+      const reply = remove('reply')
+      expect(settle([reply], withEvents([START, PHOTO, NOTE, SUMMARY, END]), now)).toEqual(result({ settled: [reply] }))
+    })
   })
 
   it('settles an insert when the note is there, and keeps it pending while it is not', () => {

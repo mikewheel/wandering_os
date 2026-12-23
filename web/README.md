@@ -122,9 +122,9 @@ The edit dialogs of notes, photos, voice notes, videos and workouts also have [T
 
 The publisher writes a change into `data.json` within a minute or two, and the page shows it before then:
 
-1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, time or place, the event gone, or the inserted note, selected. The card says "updating the public page…", and the status line under it says when the public page should catch up.
+1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, time or place, the event gone, or the inserted note, selected. A deleted question to `@bot` takes the reply off the page with it, as the publisher does. The card says "updating the public page…", and the status line under it says when the public page should catch up.
 2. The page fetches `data.json` again 5, 12, 25, 40, 60, 90, 120, 150 and 180 seconds after the newest change (`REFETCH_DELAYS_MS` in [src/lib/ownerChanges.ts](src/lib/ownerChanges.ts)). On an archived trip, which does not poll, these are the only fetches after the first.
-3. Each fetch drops the changes that the file shows. Once none is left, the status line says "The public page is up to date."
+3. Each fetch drops the changes that the file shows. A delete counts once the file has neither the event nor a bot reply to it. Once no change is left, the status line says "The public page is up to date."
 4. A change the file has not shown three minutes after the API accepted it (`OVERLAY_TTL_MS`) leaves the page, and the status line says so. **Re-publish** in the gear panel runs the full publisher, which applies every edit and delete the API holds.
 
 A refused change keeps its dialog open with the API's reason. A `401` or `403` adds "Check the owner token in the gear menu." A `5xx` says trying again is safe, since the server may have stored the change before it failed. A request that cannot reach the API says the same, since the connection may have dropped after the API stored the change.

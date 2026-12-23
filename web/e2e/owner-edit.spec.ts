@@ -10,7 +10,8 @@ import { expect, test } from './harness'
  * data.json the test publishes by hand. `?api=/mock-api` keeps the requests
  * on the preview server's origin, where `page.route` answers them.
  *
- * sf-archived has 16 cards; card 2 is a geotagged photo, card 3 a note, and
+ * sf-archived has 16 cards; card 2 is a geotagged photo, card 3 a note, card
+ * 7 a photo whose caption asks the bot something, card 8 the bot's reply, and
  * card 9 a note taken at 11:03:41 trip time (UTC−07:00).
  */
 
@@ -21,6 +22,8 @@ const OWNER_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
 const START = archived.events[0]!
 const PHOTO = archived.events[1]!
 const NOTE = archived.events[2]!
+const QUESTION = archived.events[6]!
+const REPLY = archived.events[7]!
 const FERRY = archived.events[8]!
 const CARDS = archived.events.length
 
@@ -188,6 +191,36 @@ test('owner mode: a deleted photo leaves the card, its marker and the line at on
   await expect.poll(() => routeLength(page)).toBe(route.length)
   await expect.poll(() => stayCount(page)).toBe(archived.stays.length - 1)
   await expect(counter(page)).toHaveText(`Event 2 / ${CARDS - 1}`)
+})
+
+test("owner mode: a deleted question takes the bot's reply off the page with it", async ({ page }) => {
+  expect(REPLY).toMatchObject({ type: 'bot_reply', replyTo: QUESTION.id })
+  const sent = await mockProduce(page)
+  const site = await servePublished(
+    page,
+    withEvents(
+      archived.events.filter((e) => e !== QUESTION && e !== REPLY),
+      { trip: { ...archived.trip, stats: { ...archived.trip.stats, events: archived.trip.stats.events - 2 } } },
+    ),
+  )
+  await openCard(page, 7)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events} events`)
+  await page.getByRole('button', { name: 'Delete photo' }).click()
+  await page.getByRole('alertdialog', { name: 'Delete this photo?' }).getByRole('button', { name: 'Delete' }).click()
+
+  await expect(counter(page)).toHaveText(`Event 7 / ${CARDS - 2}`)
+  await expect(card(page)).toContainText(FERRY.text!)
+  await expect(markers(page)).toHaveCount(CARDS - 2)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events - 2} events`)
+  // The API gets one delete, for the question.
+  expect(sent.map((s) => s.envelope)).toEqual([
+    expect.objectContaining({ type: 'event_delete', meta: { targetEventId: QUESTION.id } }),
+  ])
+
+  site.publish()
+  await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+  await expect(counter(page)).toHaveText(`Event 7 / ${CARDS - 2}`)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events - 2} events`)
 })
 
 test('owner mode: a refused edit keeps the dialog open with the reason and the text', async ({ page }) => {

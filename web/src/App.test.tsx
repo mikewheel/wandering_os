@@ -28,9 +28,12 @@ vi.mock('./lib/maplibre', () => {
 
 const archived = archivedFile as unknown as TripData
 const OWNER_PAGE = '/?trip=fixtures/sf-archived&api=/mock-api'
-// Card 2 is a photo and card 3 a note; card 9 is a note at 11:03:41 trip time.
+// Card 2 is a photo and card 3 a note; card 7 is a photo whose caption asks
+// the bot something, and card 8 the reply; card 9 is a note at 11:03:41 trip time.
 const PHOTO = archived.events[1]!
 const NOTE = archived.events[2]!
+const QUESTION = archived.events[6]!
+const REPLY = archived.events[7]!
 const FERRY = archived.events[8]!
 const CAPTION = 'Badge pickup at Moscone, with the lanyard counted twice.'
 const NOTE_TEXT = 'Three people said agentic before the coffee ran out.'
@@ -155,6 +158,15 @@ async function saveEdit(button: string, fill: (dialog: HTMLElement) => void) {
   expect(screen.queryByRole('dialog')).toBeNull()
 }
 
+/** Deletes the event on screen with its Delete button and the dialog's Delete. */
+async function deleteCard(button: string) {
+  fireEvent.click(screen.getByRole('button', { name: button }))
+  const dialog = screen.getByRole('alertdialog', { name: `${button.replace('Delete', 'Delete this')}?` })
+  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
+  await advance(0)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+}
+
 const cardText = () => screen.getByTestId('event-card').textContent
 const counterText = () => screen.getByTestId('event-counter').textContent
 const ownerStatus = () => within(document.querySelector<HTMLElement>('.card-pane')!).getByRole('status').textContent
@@ -235,6 +247,36 @@ describe('Viewer after an owner change', () => {
     expect(ownerStatus()).toBe(
       'The public page could not be checked for 1 change. Reload to check, or Re-publish from the gear menu.',
     )
+  })
+
+  it("takes the bot's reply off the page with its deleted question, and brings both back at 3 minutes", async () => {
+    expect(REPLY).toMatchObject({ type: 'bot_reply', replyTo: QUESTION.id })
+    await openTrip(`${OWNER_PAGE}#e=${QUESTION.id}`)
+    expect(counterText()).toBe('Event 7 / 16')
+    await deleteCard('Delete photo')
+    expect(counterText()).toBe('Event 7 / 14')
+    expect(cardText()).toContain(FERRY.text!)
+    expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
+
+    await advance(OVERLAY_TTL_MS)
+    expect(counterText()).toBe('Event 9 / 16')
+    expect(cardText()).toContain(FERRY.text!)
+    expect(ownerStatus()).toBe(
+      'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
+    )
+    fireEvent.click(navButton('Previous event'))
+    expect(cardText()).toContain(REPLY.text!)
+  })
+
+  it('shows the next event when the reply to the deleted question is listed before it', async () => {
+    // The question was moved to a later time than its reply and the Ferry Building note.
+    site.published = withTime(archived, QUESTION.id, '2026-06-26T18:04:00.000Z')
+    const next = site.published.events[9]!
+    await openTrip(`${OWNER_PAGE}#e=${QUESTION.id}`)
+    expect(counterText()).toBe('Event 9 / 16')
+    await deleteCard('Delete photo')
+    expect(counterText()).toBe('Event 8 / 14')
+    expect(cardText()).toContain(next.text!)
   })
 
   it('keeps a moved event selected at its new place in the list until the page has it', async () => {

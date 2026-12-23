@@ -11,11 +11,11 @@ import { samePlace, type LonLat } from './place'
  * and the page goes back to what the file says.
  *
  * Text edits and deletes follow the publisher's rules (`reviseSnapshot` in
- * services/publisher/src/revisions.ts). A new time or place reaches the file
- * through the graph, which lists events in time order, and the publisher
- * passes the place through the privacy-zone scrub. One Save in the edit
- * dialog can record a text, a time and a place change for one event, with
- * the same `acceptedAt`.
+ * services/publisher/src/revisions.ts), which delete the bot's reply to a
+ * deleted question too. A new time or place reaches the file through the
+ * graph, which lists events in time order, and the publisher passes the place
+ * through the privacy-zone scrub. One Save in the edit dialog can record a
+ * text, a time and a place change for one event, with the same `acceptedAt`.
  */
 
 export type OwnerChange =
@@ -37,6 +37,7 @@ export type OwnerChange =
       superseded?: readonly (LonLat | null)[]
       acceptedAt: number
     }
+  /** A delete. The bot's reply to the event leaves the page with it. */
   | { kind: 'delete'; eventId: string; acceptedAt: number }
   /** A gap-fill note, shown at once with no coordinates. */
   | { kind: 'insert'; event: Ev; acceptedAt: number }
@@ -78,6 +79,14 @@ export function recordChange(changes: readonly OwnerChange[], change: OwnerChang
   return [...kept, { ...change, from: older.from, superseded: [...(older.superseded ?? []), older.coords] }]
 }
 
+/**
+ * Whether a delete of `eventId` takes this event off the page: the event
+ * itself, and a `bot_reply` to it. The reply is matched as `questionOf` in
+ * services/shared/src/revisions.ts does.
+ */
+const leavesWith = (event: Ev, eventId: string): boolean =>
+  event.id === eventId || (event.type === 'bot_reply' && event.replyTo?.toLowerCase() === eventId.toLowerCase())
+
 /** The fetched data with the changes applied, in the order they were accepted. */
 export function applyChanges(data: TripData, changes: readonly OwnerChange[]): TripData {
   if (changes.length === 0) return data
@@ -95,12 +104,17 @@ export function applyChanges(data: TripData, changes: readonly OwnerChange[]): T
       counted += 1
       continue
     }
+    if (change.kind === 'delete') {
+      const hidden = events.filter((e) => leavesWith(e, change.eventId))
+      if (hidden.length === 0) continue
+      events = events.filter((e) => !hidden.includes(e))
+      counted -= hidden.length
+      if (hidden.some((e) => e.type === 'trip_summary')) summaryChanged = true
+      continue
+    }
     const target = events.find((e) => e.id === change.eventId)
     if (!target) continue
-    if (change.kind === 'delete') {
-      events = events.filter((e) => e !== target)
-      counted -= 1
-    } else if (change.kind === 'time') {
+    if (change.kind === 'time') {
       const revised = { ...target, t: change.t }
       // A stable sort: events that share the new time keep the order they had.
       events = events
@@ -202,8 +216,8 @@ function shows(
 ): 'yes' | 'not yet' | 'earlier' | 'elsewhere' {
   const yes = (shown: boolean) => (shown ? 'yes' : 'not yet')
   if (change.kind === 'insert') return yes(fetched.events.some((e) => e.id === change.event.id))
+  if (change.kind === 'delete') return yes(!fetched.events.some((e) => leavesWith(e, change.eventId)))
   const target = fetched.events.find((e) => e.id === change.eventId)
-  if (change.kind === 'delete') return yes(target === undefined)
   // An edit of an event that has left the page has nothing left to show,
   // unless the event is a note still waiting to be inserted.
   if (!target) return yes(!changes.some((c) => c.kind === 'insert' && c.event.id === change.eventId))
