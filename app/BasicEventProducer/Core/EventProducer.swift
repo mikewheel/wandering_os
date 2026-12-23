@@ -25,9 +25,10 @@ enum ProducerError: LocalizedError {
 @MainActor
 @Observable
 final class EventProducer {
-    /// Carries one request. `hasAttachment` selects the background session.
-    typealias Transport = (_ request: URLRequest, _ body: Data, _ hasAttachment: Bool) async throws
-        -> (Data, URLResponse)
+    /// Carries one request. `fileOf` is the event whose file the body holds,
+    /// and nil when it holds none. A request with a file goes through the
+    /// background session, which knows it by that id.
+    typealias Transport = (_ request: URLRequest, _ body: Data, _ fileOf: UUID?) async throws -> (Data, URLResponse)
 
     /// Largest file sent inside the produce request. API Gateway hands the
     /// request to Lambda base64-encoded, and Lambda takes 6 MB, so the API
@@ -77,8 +78,13 @@ final class EventProducer {
     /// `fixesAnswered` waiting for them.
     @ObservationIgnored private var fixRequestsInFlight = 0
     @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
+    /// Requests that carry a file and have no answer yet, by the event's id.
+    @ObservationIgnored private var fileRequests: [UUID: Task<(Data, URLResponse), Error>] = [:]
     @ObservationIgnored private let network: () -> NetworkStatus
     @ObservationIgnored private let transport: Transport
+    /// Stops the request that carries an event's file, if there is one, also
+    /// one made before a relaunch.
+    @ObservationIgnored private let cancelRequest: (_ fileOf: UUID) -> Void
     @ObservationIgnored private let uploader: any AttachmentUploading
     @ObservationIgnored private let now: () -> Date
 
@@ -86,22 +92,26 @@ final class EventProducer {
          store: EventStore,
          network: @escaping () -> NetworkStatus,
          transport: @escaping Transport = EventProducer.urlSessionTransport,
+         cancelRequest: @escaping (_ fileOf: UUID) -> Void = { BackgroundUploader.shared.cancel(eventID: $0) },
          uploader: any AttachmentUploading = AttachmentUploader.shared,
          now: @escaping () -> Date = { Date() }) {
         self.settings = settings
         self.store = store
         self.network = network
         self.transport = transport
+        self.cancelRequest = cancelRequest
         self.uploader = uploader
         self.now = now
     }
 
     /// Background session for attachments: an in-flight upload survives suspension.
     nonisolated static func urlSessionTransport(_ request: URLRequest, body: Data,
-                                                hasAttachment: Bool) async throws -> (Data, URLResponse) {
-        hasAttachment
-            ? try await BackgroundUploader.shared.upload(request, body: body)
-            : try await URLSession.shared.upload(for: request, from: body)
+                                                fileOf: UUID?) async throws -> (Data, URLResponse) {
+        if let fileOf {
+            try await BackgroundUploader.shared.upload(request, body: body, eventID: fileOf)
+        } else {
+            try await URLSession.shared.upload(for: request, from: body)
+        }
     }
 
     // MARK: Sending one capture
@@ -324,7 +334,7 @@ final class EventProducer {
         if event.attachmentUploadKey == nil, let file = Self.fileToUpload(for: event) {
             return await startUpload(of: event, file: file)
         }
-        return await exchange([event], hasAttachment: event.hasBlob && event.attachmentUploadKey == nil) {
+        return await exchange([event], fileOf: event.hasBlob && event.attachmentUploadKey == nil ? event.id : nil) {
             try makeRequest(for: event, endpoint: endpoint)
         }
     }
@@ -362,9 +372,11 @@ final class EventProducer {
         store.save()
     }
 
-    /// Stops any upload of the event's file. The app calls it as an event is
-    /// removed from the phone.
+    /// Stops any upload of the event's file, inside the produce request or
+    /// through a link. The app calls it as an event is removed from the phone.
     func stopUpload(of id: UUID) {
+        fileRequests[id]?.cancel()
+        cancelRequest(id)
         uploader.cancel(eventID: id)
         uploadProgress[id] = nil
     }
@@ -380,14 +392,15 @@ final class EventProducer {
         return startSend("Delete trip") { await self.trySend(deletion) }
     }
 
-    /// Stops the file uploads of a deleted trip. Its unsent events stay on
-    /// the phone, where no pass and no tap sends them. An upload that went on
-    /// across a relaunch belongs to an event that launch marked failed, so
-    /// every unsent event whose file needs a link has its upload cancelled;
-    /// the cancel does nothing where none runs.
+    /// Stops the file uploads of a deleted trip, those that wait for the
+    /// network included. Its unsent events stay on the phone, where no pass
+    /// and no tap sends them. An upload that went on across a relaunch belongs
+    /// to an event that launch marked failed, so every unsent event whose file
+    /// is not uploaded has its upload cancelled; the cancel does nothing where
+    /// none runs.
     func stopSending(tripID: UUID) {
         for event in store.events(matching: [.pending, .failed, .sending])
-        where event.tripId == tripID && event.attachmentUploadKey == nil && Self.fileToUpload(for: event) != nil {
+        where event.tripId == tripID && event.hasBlob && event.attachmentUploadKey == nil {
             stopUpload(of: event.id)
             if event.status == .sending { event.status = .pending }
         }
@@ -413,7 +426,7 @@ final class EventProducer {
             guard let endpoint = settings.uploadsURL else { throw ProducerError.noEndpoint }
             let (request, body) = try makeUploadLinkRequest(for: event, bytes: file.bytes, endpoint: endpoint)
             let (data, response) = try await Task { [transport] in
-                try await transport(request, body, false)
+                try await transport(request, body, nil)
             }.value
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
             if (200..<300).contains(http.statusCode) {
@@ -534,7 +547,7 @@ final class EventProducer {
         guard let endpoint = settings.produceURL else {
             return hold(events, reason: ProducerError.noEndpoint.localizedDescription)
         }
-        let outcome = await exchange(events, hasAttachment: false) {
+        let outcome = await exchange(events, fileOf: nil) {
             try makeBatchRequest(for: events, endpoint: endpoint)
         }
         guard outcome == .rejected, events.count > 1 else { return outcome }
@@ -559,7 +572,7 @@ final class EventProducer {
     /// The request runs in a task of its own, so cancelling the caller does
     /// not cancel it: stopping tracking cancels the engine's flush timer, and
     /// a pause or an end waits for the answer to the batch that timer sent.
-    private func exchange(_ events: [Event], hasAttachment: Bool,
+    private func exchange(_ events: [Event], fileOf: UUID?,
                           _ buildRequest: () throws -> (URLRequest, Data)) async -> Outcome {
         let carriesFixes = events.contains { $0.type == .locationStream }
         if carriesFixes { fixRequestsInFlight += 1 }
@@ -581,9 +594,10 @@ final class EventProducer {
         var mayHaveArrived = true
         do {
             let (request, body) = try buildRequest()
-            let (data, response) = try await Task { [transport] in
-                try await transport(request, body, hasAttachment)
-            }.value
+            let answer = Task { [transport] in try await transport(request, body, fileOf) }
+            if let fileOf { fileRequests[fileOf] = answer }
+            defer { if let fileOf { fileRequests[fileOf] = nil } }
+            let (data, response) = try await answer.value
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
             message = Self.errorMessage(from: data, statusCode: http.statusCode)
             mayHaveArrived = RetryPolicy.mayHaveArrived(statusCode: http.statusCode)
@@ -602,6 +616,9 @@ final class EventProducer {
         }
 
         let remaining = events.filter(\.isStored)
+        // Removed or stopped meanwhile (`stopUpload`), so the way the request
+        // ended says nothing about the network or the server.
+        if outcome != .delivered, !remaining.contains(where: { $0.status == .sending }) { return .held }
         if uploadMissing {
             // The next attempt uploads the file again.
             for event in remaining { event.attachmentUploadKey = nil }

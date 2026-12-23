@@ -47,6 +47,37 @@ struct StoreFixture {
     }
 }
 
+/// The background session of a phone without a network: a request that carries
+/// a file waits until it is cancelled or the network returns.
+@MainActor
+final class HeldUploads {
+    private var waiting: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    /// The events whose files wait.
+    var eventIDs: Set<UUID> { Set(waiting.keys) }
+
+    func wait(_ eventID: UUID) async throws {
+        try await withCheckedThrowingContinuation { waiting[eventID] = $0 }
+    }
+
+    func cancel(_ eventID: UUID) {
+        waiting.removeValue(forKey: eventID)?.resume(throwing: URLError(.cancelled))
+    }
+
+    func networkReturns() {
+        let released = waiting
+        waiting = [:]
+        for continuation in released.values { continuation.resume() }
+    }
+}
+
+/// Lets other work on the main actor run until `condition` holds.
+@MainActor
+func waitUntil(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
+    for _ in 0..<1_000 where !condition() { await Task.yield() }
+    XCTAssertTrue(condition(), what, file: file, line: line)
+}
+
 extension HTTPURLResponse {
     static func stub(_ status: Int, url: URL = URL(string: "https://example.test")!) -> HTTPURLResponse {
         HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!

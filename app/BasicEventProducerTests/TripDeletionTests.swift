@@ -10,6 +10,7 @@ final class TripDeletionTests: XCTestCase {
     private var producer: EventProducer!
     private var clock = Date(timeIntervalSince1970: 1_000_000)
     private var network = NetworkStatus(isOnline: true, isExpensive: false)
+    private let heldUploads = HeldUploads()
     /// Status returned for a request, by its envelopes. Throwing means no answer.
     private var reply: ([[String: Any]]) throws -> Int = { _ in 202 }
     private var replyBody = "{}"
@@ -38,7 +39,11 @@ final class TripDeletionTests: XCTestCase {
     private func makeProducer() -> EventProducer {
         EventProducer(settings: fixture.settings, store: store,
                       network: { [unowned self] in network },
-                      transport: { [unowned self] _, body, _ in try await respond(to: body) },
+                      transport: { [unowned self] _, body, fileOf in
+                          if let fileOf, !network.isOnline { try await heldUploads.wait(fileOf) }
+                          return try await respond(to: body)
+                      },
+                      cancelRequest: { [unowned self] in heldUploads.cancel($0) },
                       now: { [unowned self] in clock })
     }
 
@@ -264,8 +269,7 @@ final class TripDeletionTests: XCTestCase {
             await withCheckedContinuation { answer = $0 }
         }
         let pass = Task { await producer.resendDue() }
-        for _ in 0..<1_000 where answer == nil { await Task.yield() }
-        XCTAssertNotNil(answer, "the pass waits for the note's answer")
+        await waitUntil("the pass waits for the note's answer") { answer != nil }
 
         await producer.deleteTrip(trip.id)?.value
 
@@ -281,6 +285,97 @@ final class TripDeletionTests: XCTestCase {
         let trip = endedTrip()
         await producer.deleteTrip(trip.id)?.value
         XCTAssertEqual(covered, ["Delete trip"])
+    }
+
+    // MARK: Files on their way
+
+    /// iOS keeps a request that carries a file until the network returns.
+    func testAPhotoThatWaitsForTheNetworkIsNotSentAfterTheDeletion() async throws {
+        network.isOnline = false
+        let trip = trips.startTrip(named: "Kyoto")
+        let stopped = photo(text: "Kyoto photo", status: .pending)
+        let other = photo(text: "Osaka photo", status: .pending, in: trips.startTrip(named: "Osaka"))
+        let sends = [stopped, other].map { producer.submit($0) }
+        await waitUntil("both wait for the network") { heldUploads.eventIDs == [stopped.id, other.id] }
+        XCTAssertEqual(stopped.status, .sending)
+
+        await producer.deleteTrip(trip.id)?.value
+
+        XCTAssertEqual(heldUploads.eventIDs, [other.id])
+        network.isOnline = true
+        heldUploads.networkReturns()
+        for send in sends { await send.value }
+        XCTAssertEqual(sentTexts, ["Osaka photo"])
+        XCTAssertEqual(stopped.status, .pending)
+        XCTAssertNil(stopped.lastError)
+        XCTAssertEqual(stopped.attemptCount, 0, "it goes out without a delay if the trip comes back")
+
+        store.delete(deletions)
+        await producer.resendDue()
+        XCTAssertEqual(sentTexts, ["Osaka photo", "Kyoto photo"])
+    }
+
+    /// iOS goes on with the request after the app that made it has stopped.
+    func testAPhotoFromBeforeARelaunchIsNotSentAfterTheDeletion() async throws {
+        let trip = trips.startTrip(named: "Kyoto")
+        let id = photo(text: "Kyoto photo", status: .sending).id
+        trips.endTrip()
+        let upload = Task { try await heldUploads.wait(id) }
+        await waitUntil("iOS holds the request") { heldUploads.eventIDs == [id] }
+
+        relaunch()
+        await producer.deleteTrip(trip.id)?.value
+
+        XCTAssertEqual(heldUploads.eventIDs, [])
+        heldUploads.networkReturns()
+        _ = await upload.result
+    }
+
+    /// The request is written to disk first, and until then the session has
+    /// nothing to cancel.
+    func testAPhotoWhoseRequestIsStillBeingWrittenIsNotSentAfterTheDeletion() async throws {
+        let trip = trips.startTrip(named: "Kyoto")
+        let stopped = photo(text: "Kyoto photo", status: .pending)
+        trips.endTrip()
+        var written: CheckedContinuation<Void, Never>?
+        producer = EventProducer(settings: fixture.settings, store: store,
+                                 network: { [unowned self] in network },
+                                 transport: { [unowned self] _, body, fileOf in
+                                     if fileOf != nil {
+                                         await withCheckedContinuation { written = $0 }
+                                         try Task.checkCancellation()
+                                     }
+                                     return try await respond(to: body)
+                                 },
+                                 cancelRequest: { _ in },
+                                 now: { [unowned self] in clock })
+        let send = producer.submit(stopped)
+        await waitUntil("the request is being written") { written != nil }
+
+        await producer.deleteTrip(trip.id)?.value
+
+        written?.resume()
+        await send.value
+        XCTAssertEqual(sentTypes, ["trip_delete"])
+    }
+
+    /// The stop says nothing about the network, so the pass goes on.
+    func testAPassGoesOnAfterAPhotoThatTheDeletionStopped() async throws {
+        store.create(type: .note, text: "First")
+        let trip = trips.startTrip(named: "Kyoto")
+        let stopped = photo(text: "Kyoto photo", status: .pending)
+        trips.endTrip()
+        store.create(type: .note, text: "Last")
+        beforeAnswer = { [unowned self] _ in network.isOnline = false }
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the network went after the first note") { heldUploads.eventIDs == [stopped.id] }
+
+        await producer.deleteTrip(trip.id)?.value
+
+        network.isOnline = true
+        heldUploads.networkReturns()
+        await pass.value
+        XCTAssertEqual(sentTexts, ["First", "Last"])
     }
 
     // MARK: Accepted

@@ -7,8 +7,11 @@ import Foundation
 /// process dies mid-upload the continuation is lost and the event stays
 /// `sending`; `EventStore.resetInterruptedSends()` re-queues it at next launch,
 /// which is safe because `eventId` is the server's idempotency key.
+///
+/// Each task is described by its event's id, which ties it to the event after a
+/// relaunch.
 final class BackgroundUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    static let shared = BackgroundUploader()
+    static let shared = BackgroundUploader(configuration: backgroundConfiguration)
 
     private var session: URLSession!
     private let lock = NSLock()
@@ -16,29 +19,48 @@ final class BackgroundUploader: NSObject, URLSessionDataDelegate, @unchecked Sen
     private var buffers: [Int: Data] = [:]
     private var stagedFiles: [Int: URL] = [:]
 
-    private override init() {
+    /// The app uses `shared`. Tests pass a configuration of their own, because
+    /// iOS refuses an unsigned build a background session.
+    init(configuration: URLSessionConfiguration) {
         super.init()
-        let config = URLSessionConfiguration.background(
-            withIdentifier: "dev.mbw.BasicEventProducer.attachment-uploads")
-        config.isDiscretionary = false
-        config.sessionSendsLaunchEvents = false
-        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
 
-    /// Upload a fully-formed multipart request; resolves with the response body.
-    func upload(_ request: URLRequest, body: Data) async throws -> (Data, URLResponse) {
+    private static var backgroundConfiguration: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.background(
+            withIdentifier: "dev.mbw.BasicEventProducer.attachment-uploads")
+        configuration.isDiscretionary = false
+        configuration.sessionSendsLaunchEvents = false
+        return configuration
+    }
+
+    /// Upload a fully-formed multipart request that carries the event's file;
+    /// resolves with the response body.
+    func upload(_ request: URLRequest, body: Data, eventID: UUID) async throws -> (Data, URLResponse) {
         let staging = FileManager.default.temporaryDirectory
             .appendingPathComponent("upload-\(UUID().uuidString).tmp")
         try body.write(to: staging, options: .atomic)
 
         return try await withCheckedThrowingContinuation { continuation in
             let task = session.uploadTask(with: request, fromFile: staging)
+            task.taskDescription = eventID.uuidString
             lock.withLock {
                 continuations[task.taskIdentifier] = continuation
                 buffers[task.taskIdentifier] = Data()
                 stagedFiles[task.taskIdentifier] = staging
             }
             task.resume()
+            // Cancelled while the body was written, before `cancel(eventID:)` could find the task.
+            if Task.isCancelled { task.cancel() }
+        }
+    }
+
+    /// Cancels the request that carries the event's file. The session holds a
+    /// request until the network returns, and goes on with it across a
+    /// relaunch, so the app may not have made it.
+    func cancel(eventID: UUID) {
+        session.getAllTasks { tasks in
+            for task in tasks where task.taskDescription == eventID.uuidString { task.cancel() }
         }
     }
 

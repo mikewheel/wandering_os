@@ -95,7 +95,7 @@ lowercase form the server and its logs use.
   upload's next progress report. Force-quitting the app cancels the upload, and the next launch starts it again from the first byte. A failed
   produce request after a successful upload is retried without uploading the file again.
 - "Cancel upload" on the detail screen stops a file upload and marks the event failed. It waits for Send or "Send all", which upload the file
-  from the start. Deleting the event also cancels its upload.
+  from the start. Deleting an event also cancels the upload of its file, whatever the size.
 - Within a pass, the deletion of a trip goes first, and events whose file goes through an upload link come last, so a long upload does not
   hold back notes and photos.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
@@ -252,8 +252,9 @@ A trip is marked deleted when the server reports it deleted, or when its deletio
 
 - The mark outlives a relaunch. Trips the server has deleted are stored with the other trips in `UserDefaults` (`trips.deleted`). A deletion
   still waiting for the server marks its trip through the queued `trip_delete`, which `EventStore` reads at launch.
-- The producer sends none of the trip's unsent events, its last fixes included, and stops the uploads of its files. What went out before
-  the phone learned of the deletion is archived by the server and ignored everywhere else.
+- The producer sends none of the trip's unsent events, its last fixes included, and stops the uploads of its files, those that iOS holds
+  until the network returns included. What went out before the phone learned of the deletion is archived by the server and ignored everywhere
+  else.
 - Once the server has deleted the trip, edits and deletions of its events change the phone only.
 - The Outbox lists the trip's events, with its unsent edits and deletions, in one collapsed "Trip deleted · N" section whose rows read
   "Trip deleted", and the event screen's Send button is off. "Clear sent" removes all of them after a confirmation. It is absent while the
@@ -434,7 +435,7 @@ runtimes or none.
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
-| Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests` |
+| Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests`, `BackgroundUploaderTests` (cancelling an upload) |
 | Files over 4 MiB: upload links, progress, cancelling | `LargeAttachmentTests` |
 | Edits, deletions | `EventRevisionTests`, `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
