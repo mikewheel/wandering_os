@@ -30,9 +30,11 @@ final class PrivacyZoneStore {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
 
     private(set) var zones: [PrivacyZone]
-    /// False when the list stored on this phone could not be read at launch,
-    /// so that `zones` was empty although the owner has some.
-    @ObservationIgnored let wereRead: Bool
+    /// False after the list stored on this phone could not be read, until a
+    /// sync has brought every zone from the server. Nothing starts tracking
+    /// meanwhile. This is stored too, because an edit made meanwhile stores a
+    /// readable list that lacks the lost zones.
+    @ObservationIgnored private(set) var areKnown: Bool
     /// Set by the stream engine after an overnight camp; drives the foreground alert.
     var pendingPrompt: OvernightCampPrompt?
     private(set) var lastSyncError: String?
@@ -58,7 +60,7 @@ final class PrivacyZoneStore {
         self.now = now
         let stored = Self.decode([PrivacyZone].self, from: defaults, key: Key.zones)
         zones = stored ?? []
-        wereRead = stored != nil || defaults.data(forKey: Key.zones) == nil
+        areKnown = (stored != nil || defaults.data(forKey: Key.zones) == nil) && !defaults.bool(forKey: Key.incomplete)
         pendingPrompt = Self.decode(OvernightCampPrompt.self, from: defaults, key: Key.prompt)
         // Absent on a phone that last ran an older version, whose unsynced zones
         // the first merge then keeps.
@@ -196,6 +198,7 @@ final class PrivacyZoneStore {
             let server = try await fetch(from: url)
             zones = pending.merge(server: server.zones, unreadable: server.unreadableIDs,
                                   version: server.version, from: url.absoluteString, into: zones, now: now())
+            if server.unreadable.isEmpty { areKnown = true }
             persist()
             if pending.pendingCount > 0 { try await push(to: url, keeping: server.unreadable) }
             // Still pending after a conflict, or after an edit made during the upload.
@@ -347,6 +350,7 @@ final class PrivacyZoneStore {
     // MARK: Persistence
 
     private func persist() {
+        defaults.set(!areKnown, forKey: Key.incomplete)
         // Pending changes first: a zone whose change went unrecorded could be
         // dropped by the next merge.
         Self.encode(pending, to: defaults, key: Key.pending)
@@ -369,6 +373,7 @@ final class PrivacyZoneStore {
 
     private enum Key {
         static let zones = "privacyZones.list"
+        static let incomplete = "privacyZones.incomplete"
         static let prompt = "privacyZones.pendingPrompt"
         static let pending = "privacyZones.sync"
     }

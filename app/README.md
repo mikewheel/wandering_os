@@ -202,7 +202,7 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
 | The trip is paused | Off. Resuming the trip starts it again |
 | No trip is under way | Off |
 | The app may no longer use the location | Off, and the Location screen says why |
-| The privacy zones stored on the phone cannot be read | Off |
+| The privacy zones stored on the phone cannot be read | Off, and the Location screen says why |
 
 After a launch that left it off, tracking stays off until you switch it on or resume the trip, whatever changes in the meantime.
 
@@ -215,6 +215,8 @@ After a launch that left it off, tracking stays off until you switch it on or re
   first one after it with a straight line.
 - A session begins with a position at most 60 s old. CoreLocation can first hand over the last one it knew, from before the app was closed.
 - When iOS has no answer on the location permission, for example because "Allow Once" has run out, the launch asks for it.
+- When the privacy zones stored on the phone cannot be read, for example because an older version of the app was installed, the switch and
+  "Resume" leave tracking off too, until a sync has brought every zone from the server.
 - A launch that starts tracking also asks the server about the trip. If the trip was deleted on the website, tracking stops again and what it
   recorded stays on the phone.
 

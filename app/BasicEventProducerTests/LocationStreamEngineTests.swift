@@ -3,7 +3,8 @@ import XCTest
 @testable import BasicEventProducer
 
 /// The app's location tracking, with a stand-in for CoreLocation: what it
-/// records, what it does without permission, and when a launch starts it again.
+/// records, what it does without permission or without the privacy zones, and
+/// when a launch starts it again.
 @MainActor
 final class LocationStreamEngineTests: XCTestCase {
     private var app: TrackingApp!
@@ -67,6 +68,41 @@ final class LocationStreamEngineTests: XCTestCase {
         app.engine.start()
         XCTAssertEqual(app.location.permissionRequests, 1)
         XCTAssertTrue(app.engine.isStreaming)
+    }
+
+    // MARK: Privacy zones that cannot be read
+
+    /// The next launch cannot read the zones stored on the phone.
+    private func damageTheStoredZones() {
+        app.fixture.defaults.set(Data("[{}]".utf8), forKey: "privacyZones.list")
+    }
+
+    private func assertNoTrackingWithoutTheZones(_ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(app.engine.isStreaming, what, file: file, line: line)
+        XCTAssertEqual(app.location.streams, 0, what, file: file, line: line)
+        XCTAssertEqual(app.engine.lastError, LocationError.zonesUnreadable.errorDescription, what, file: file, line: line)
+    }
+
+    func testTheSwitchWaitsForTheZones() async {
+        damageTheStoredZones()
+        app = app.relaunched()
+        app.engine.start()
+        assertNoTrackingWithoutTheZones("the switch")
+
+        app.fixture.settings.produceURLString = "https://example.test/v1/produce"
+        await app.zones.sync()
+        app.engine.start()
+        XCTAssertTrue(app.engine.isStreaming, "the zones have come from the server")
+        XCTAssertNil(app.engine.lastError)
+    }
+
+    func testResumeWaitsForTheZones() {
+        app.engine.start()
+        app.lifecycle.pause()
+        damageTheStoredZones()
+        app = app.relaunched()
+        app.lifecycle.resume()
+        assertNoTrackingWithoutTheZones("Resume")
     }
 
     // MARK: A launch that starts tracking again
@@ -216,11 +252,11 @@ final class LocationStreamEngineTests: XCTestCase {
         assertALaunchLeavesTrackingOff("permission given later, for something else")
     }
 
-    func testZonesThatCannotBeReadKeepTrackingOff() {
+    func testALaunchLeavesTrackingOffWithoutTheZonesAndSaysWhy() {
         app.engine.start()
-        app.fixture.defaults.set(Data("[{}]".utf8), forKey: "privacyZones.list")
+        damageTheStoredZones()
         app = app.relaunched()
-        XCTAssertFalse(app.engine.isStreaming)
+        assertNoTrackingWithoutTheZones("the launch")
         app.fixture.defaults.removeObject(forKey: "privacyZones.list")
         assertALaunchLeavesTrackingOff("the zones can be read again")
     }
@@ -263,7 +299,10 @@ private final class TrackingApp {
         self.fixture = fixture
         producer = EventProducer(settings: fixture.settings, store: fixture.store,
                                  network: { NetworkStatus(isOnline: false, isExpensive: false) })
-        zones = PrivacyZoneStore(settings: fixture.settings, defaults: fixture.defaults)
+        // The server answers once the settings name one. It has no zones.
+        zones = PrivacyZoneStore(settings: fixture.settings, defaults: fixture.defaults, transport: { _ in
+            (Data(#"{"zones":[],"version":1}"#.utf8), HTTPURLResponse.stub(200))
+        })
         engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
                                       zones: zones, defaults: fixture.defaults, host: location.host)
     }

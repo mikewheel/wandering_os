@@ -131,6 +131,11 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
     func start() {
         guard phase == .idle else { return }
+        // A position inside a zone the phone does not know would be queued.
+        guard zones.areKnown else {
+            lastError = LocationError.zonesUnreadable.errorDescription
+            return
+        }
         let status = host.authorization(wakeManager)
         if status == .notDetermined { host.requestAuthorization(wakeManager) }
         if status == .denied || status == .restricted {
@@ -165,7 +170,7 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         // Before the first unlock after a restart of the phone nothing stored
         // can be read, so this reads false, and nothing is written.
         guard defaults.bool(forKey: Key.isOn) else { return }
-        if let trip = trips.activeTrip, trip.pausedAt == nil, !trips.isDeleted(trip.id), zones.wereRead {
+        if let trip = trips.activeTrip, trip.pausedAt == nil, !trips.isDeleted(trip.id) {
             start()
         }
         if !isStreaming { defaults.set(false, forKey: Key.isOn) }
