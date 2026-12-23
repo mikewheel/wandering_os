@@ -238,11 +238,14 @@ interface StrayEditDialogProps extends DialogHost {
 function StrayEditDialog({ stray, gone, event, apiBase, token, onAccepted, ...host }: StrayEditDialogProps) {
   const initial = event.text ?? ''
   const [draft, setDraft] = useState(initial)
-  // The envelope of the last attempt. The same text sends it again, so a
-  // retry after a lost answer reaches the API as a duplicate.
-  const sentRef = useRef<EditEnvelope | null>(null)
-  const sentText = sentRef.current?.text ?? null
-  const arrived = sentText !== null && strayExcerpt(sentText) === stray.text
+  // The envelope of the last attempt, and what the page showed of the stray's
+  // text when it was built. The same text sends it again, so a retry after a
+  // lost answer reaches the API as a duplicate.
+  const sentRef = useRef<{ text: string; from: string | null; envelope: EditEnvelope } | null>(null)
+  const sent = sentRef.current
+  const excerpt = sent && strayExcerpt(sent.text)
+  // The page shows the first 200 characters, and cannot tell whether an edit that leaves those as they were has arrived.
+  const arrived = sent !== null && excerpt !== sent.from && excerpt === stray.text
   const { busy, error, send, close } = useDialogRequest(host, arrived)
   const formRef = useRef<HTMLFormElement>(null)
   const fieldId = useId()
@@ -256,9 +259,10 @@ function StrayEditDialog({ stray, gone, event, apiBase, token, onAccepted, ...ho
 
   const save = async () => {
     if (sentRef.current?.text !== text) {
-      sentRef.current = buildEditEnvelope({ tripId: null, targetEventId: stray.eventId, text, now: new Date() })
+      const envelope = buildEditEnvelope({ tripId: null, targetEventId: stray.eventId, text, now: new Date() })
+      sentRef.current = { text, from: stray.text, envelope }
     }
-    await postEvent({ apiBase, token, envelope: sentRef.current })
+    await postEvent({ apiBase, token, envelope: sentRef.current.envelope })
     onAccepted({ kind: 'text', eventId: stray.eventId, text, from: stray.text ?? '', acceptedAt: Date.now() })
   }
 
