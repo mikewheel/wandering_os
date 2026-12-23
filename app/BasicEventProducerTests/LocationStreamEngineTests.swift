@@ -3,7 +3,7 @@ import XCTest
 @testable import BasicEventProducer
 
 /// The app's location tracking, with a stand-in for CoreLocation: what it
-/// records, and what it does without permission.
+/// records, what it does without permission, and when a launch starts it again.
 @MainActor
 final class LocationStreamEngineTests: XCTestCase {
     private var app: TrackingApp!
@@ -57,6 +57,181 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.location.permissionRequests, 1)
         XCTAssertTrue(app.engine.isStreaming)
     }
+
+    // MARK: A launch that starts tracking again
+
+    func testALaunchDuringATripStartsTrackingAgainAsANewSession() async throws {
+        app.engine.start()
+        app.location.send(latitude: 35.0)
+        await waitUntil("a fix before the app stops") { app.engine.sessionFixCount == 1 }
+        let trip = try XCTUnwrap(app.trips.activeTrip)
+        let before = try XCTUnwrap(app.engine.currentSessionId)
+
+        app = app.relaunched()
+        XCTAssertEqual(app.engine.phase, .streaming)
+        XCTAssertEqual(app.location.backgroundSessions, 1, "taken up at once, before anything is awaited")
+        app.location.send(latitude: 35.1)
+        await waitUntil("a fix after the launch") { app.engine.sessionFixCount == 1 }
+
+        let after = try XCTUnwrap(app.engine.currentSessionId)
+        XCTAssertNotEqual(before, after)
+        XCTAssertEqual(app.location.streams, 1)
+        XCTAssertEqual(app.fixture.allEvents.map(\.latitude), [35.0, 35.1])
+        XCTAssertEqual(app.fixture.allEvents.map(\.streamSessionId), [before, after])
+        XCTAssertEqual(app.fixture.allEvents.map(\.tripId), [trip.id, trip.id])
+    }
+
+    func testEveryLaunchDuringTheTripStartsItAgain() {
+        app.engine.start()
+        app = app.relaunched()
+        app = app.relaunched()
+        XCTAssertTrue(app.engine.isStreaming)
+    }
+
+    func testTrackingSwitchedOnBeforeTheTripGoesOnToo() {
+        app.trips.endTrip()
+        app.engine.start()
+        app.trips.startTrip(named: "Osaka")
+        app = app.relaunched()
+        XCTAssertTrue(app.engine.isStreaming)
+    }
+
+    func testACampedPhoneWasTracking() async {
+        app.engine.start()
+        let arrival = Date()
+        app.location.send(latitude: 35.0, speed: 0, at: arrival)
+        app.location.send(latitude: 35.0, speed: 0,
+                          at: arrival.addingTimeInterval(LocationStreamEngine.campDwellSeconds))
+        await waitUntil("the phone camps") { app.engine.phase == .camped }
+
+        app = app.relaunched()
+        XCTAssertEqual(app.engine.phase, .streaming)
+    }
+
+    func testAZoneStoredOnThePhoneAppliesToTheFirstFixAfterALaunch() async {
+        app.zones.add(zone(at: 35.0))
+        app.engine.start()
+
+        app = app.relaunched()
+        app.location.send(latitude: 35.0)
+        app.location.send(latitude: 35.1)
+        await waitUntil("the fix outside the zone is recorded") { app.engine.sessionFixCount == 1 }
+        XCTAssertEqual(app.engine.sessionDroppedCount, 1)
+        XCTAssertEqual(app.fixture.allEvents.map(\.latitude), [35.1])
+    }
+
+    // MARK: A launch that leaves tracking off
+
+    /// Tracking is off after this launch. It stays off at the next one too,
+    /// when a trip is under way and nothing else keeps it from starting.
+    private func assertALaunchLeavesTrackingOff(_ why: String, file: StaticString = #filePath, line: UInt = #line) {
+        app = app.relaunched()
+        XCTAssertFalse(app.engine.isStreaming, why, file: file, line: line)
+        XCTAssertEqual(app.location.backgroundSessions, 0, why, file: file, line: line)
+
+        app.trips.resumeTrip()
+        if !app.trips.hasActiveTrip { app.trips.startTrip(named: "The next trip") }
+        app = app.relaunched()
+        XCTAssertFalse(app.engine.isStreaming, "\(why), at the launch after it", file: file, line: line)
+    }
+
+    func testTrackingThatWasNeverOnStaysOff() {
+        assertALaunchLeavesTrackingOff("never switched on")
+    }
+
+    func testTrackingSwitchedOffStaysOff() {
+        app.engine.start()
+        app.engine.stop()
+        assertALaunchLeavesTrackingOff("switched off")
+    }
+
+    func testTrackingWithoutATripStaysOff() {
+        app.trips.endTrip()
+        app.engine.start()
+        assertALaunchLeavesTrackingOff("no trip")
+    }
+
+    func testTrackingStaysOffAfterTheTripEnded() {
+        app.engine.start()
+        app.lifecycle.end()
+        assertALaunchLeavesTrackingOff("the trip ended")
+    }
+
+    func testTrackingStaysOffForADeletedTrip() throws {
+        let trip = try XCTUnwrap(app.trips.activeTrip)
+        app.engine.start()
+        app = app.relaunched { $0.trips.waitingDeletions = [trip.id] }
+        XCTAssertFalse(app.engine.isStreaming)
+        assertALaunchLeavesTrackingOff("the trip is marked deleted")
+    }
+
+    func testATripDeletedElsewhereWhileTheAppWasClosedStopsTracking() async throws {
+        let trip = try XCTUnwrap(app.trips.activeTrip)
+        app.engine.start()
+        app = app.relaunched()
+        XCTAssertTrue(app.engine.isStreaming)
+
+        let server = FakeTripServer()
+        server.answers[trip.id] = .success(.deleted)
+        await app.tripState(server).checkActiveTrip()
+        XCTAssertFalse(app.engine.isStreaming)
+        assertALaunchLeavesTrackingOff("the trip is gone")
+    }
+
+    func testAPausedTripStaysOffUntilItsResume() {
+        app.engine.start()
+        app.lifecycle.pause()
+
+        app = app.relaunched()
+        XCTAssertFalse(app.engine.isStreaming)
+        app.lifecycle.resume()
+        XCTAssertTrue(app.engine.isStreaming, "the trip remembers that tracking was on")
+
+        app = app.relaunched()
+        XCTAssertTrue(app.engine.isStreaming)
+    }
+
+    func testAnAppThatStoppedInTheMiddleOfAPauseStaysOff() {
+        app.engine.start()
+        app.trips.pauseTrip(trackingWasOn: true)   // stopped before tracking was
+        assertALaunchLeavesTrackingOff("paused")
+    }
+
+    func testWithoutPermissionALaunchLeavesTrackingOffAndSaysWhy() {
+        app.engine.start()
+        app = app.relaunched { $0.location.authorization = .denied }
+        XCTAssertFalse(app.engine.isStreaming)
+        XCTAssertNotNil(app.engine.lastError)
+        assertALaunchLeavesTrackingOff("permission given later, for something else")
+    }
+
+    func testZonesThatCannotBeReadKeepTrackingOff() {
+        app.engine.start()
+        app.fixture.defaults.set(Data("[{}]".utf8), forKey: "privacyZones.list")
+        app = app.relaunched()
+        XCTAssertFalse(app.engine.isStreaming)
+        app.fixture.defaults.removeObject(forKey: "privacyZones.list")
+        assertALaunchLeavesTrackingOff("the zones can be read again")
+    }
+
+    /// Before the first unlock after a restart of the phone the app can read
+    /// nothing it stored, and what it wrote then could replace it.
+    func testALaunchThatCanReadNothingWritesNothing() throws {
+        let locked = try StoreFixture()
+        let keys = Set(locked.defaults.dictionaryRepresentation().keys)
+        _ = TrackingApp(locked).relaunched()
+        XCTAssertEqual(Set(locked.defaults.dictionaryRepresentation().keys), keys)
+    }
+
+    // MARK: Who calls it
+
+    func testTheAppDelegateRunsTheLaunchWorkOnce() {
+        let delegate = AppDelegate()
+        var launches = 0
+        delegate.onLaunch = { launches += 1 }
+        XCTAssertTrue(delegate.application(.shared, didFinishLaunchingWithOptions: nil))
+        XCTAssertEqual(launches, 1)
+    }
 }
 
 /// The parts of the app that tracking needs, put together as
@@ -79,7 +254,26 @@ private final class TrackingApp {
                                  network: { NetworkStatus(isOnline: false, isExpensive: false) })
         zones = PrivacyZoneStore(settings: fixture.settings, defaults: fixture.defaults)
         engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
-                                      zones: zones, host: location.host)
+                                      zones: zones, defaults: fixture.defaults, host: location.host)
+    }
+
+    /// The app after it was closed, or ended by iOS, and launched again.
+    /// `change` is what differs at this launch.
+    func relaunched(_ change: (TrackingApp) -> Void = { _ in }) -> TrackingApp {
+        let app = TrackingApp(StoreFixture(relaunching: fixture))
+        change(app)
+        app.engine.restartAfterLaunch(during: app.trips)
+        return app
+    }
+
+    var lifecycle: TripLifecycle {
+        TripLifecycle(trips: trips, store: fixture.store, producer: producer, tracking: engine,
+                      latestFix: { nil }, requestFix: { nil }, filter: { [zones] in zones.filter })
+    }
+
+    func tripState(_ server: FakeTripServer) -> TripStateService {
+        TripStateService(trips: trips, client: server, tracking: engine, producer: producer,
+                         defaults: fixture.defaults)
     }
 }
 

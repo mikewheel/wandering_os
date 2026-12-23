@@ -51,6 +51,8 @@ struct BasicEventProducerApp: App {
         producer.onDelivered = { [weak inbox] in
             inbox?.pollSoon()
         }
+        let tripState = TripStateService(trips: trips, client: TripStateClient(settings: settings),
+                                         tracking: streamEngine, producer: producer)
 
         self.container = container
         self.connectivity = connectivity
@@ -63,8 +65,14 @@ struct BasicEventProducerApp: App {
         _zones = State(initialValue: zones)
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
-        _tripState = State(initialValue: TripStateService(trips: trips, client: TripStateClient(settings: settings),
-                                                          tracking: streamEngine, producer: producer))
+        _tripState = State(initialValue: tripState)
+
+        appDelegate.onLaunch = {
+            streamEngine.restartAfterLaunch(during: trips)
+            // The trip may have been deleted on the website meanwhile. The
+            // root view asks too, but a launch in the background has none.
+            if streamEngine.isStreaming { Task { await tripState.checkActiveTrip() } }
+        }
     }
 
     var body: some Scene {

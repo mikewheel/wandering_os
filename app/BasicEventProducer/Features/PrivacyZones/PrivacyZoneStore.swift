@@ -30,6 +30,9 @@ final class PrivacyZoneStore {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
 
     private(set) var zones: [PrivacyZone]
+    /// False when the list stored on this phone could not be read at launch,
+    /// so that `zones` was empty although the owner has some.
+    @ObservationIgnored let wereRead: Bool
     /// Set by the stream engine after an overnight camp; drives the foreground alert.
     var pendingPrompt: OvernightCampPrompt?
     private(set) var lastSyncError: String?
@@ -53,7 +56,9 @@ final class PrivacyZoneStore {
         self.defaults = defaults
         self.transport = transport
         self.now = now
-        zones = Self.decode([PrivacyZone].self, from: defaults, key: Key.zones) ?? []
+        let stored = Self.decode([PrivacyZone].self, from: defaults, key: Key.zones)
+        zones = stored ?? []
+        wereRead = stored != nil || defaults.data(forKey: Key.zones) == nil
         pendingPrompt = Self.decode(OvernightCampPrompt.self, from: defaults, key: Key.prompt)
         // Absent on a phone that last ran an older version, whose unsynced zones
         // the first merge then keeps.
