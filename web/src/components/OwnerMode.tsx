@@ -345,6 +345,7 @@ export function OwnerGear({
   tripId,
   tripName,
   ended,
+  onTripDeleted,
   apiBase,
   hint = 'Unlocks Edit, Delete and “+ insert here” on the cards.',
 }: {
@@ -356,6 +357,8 @@ export function OwnerGear({
   tripName?: string
   /** Whether the current trip has ended, which offers Delete (see `TripAdminActions`). */
   ended?: boolean
+  /** The API accepted a delete of the current trip. */
+  onTripDeleted?: () => void
   apiBase?: string
   /** What the token unlocks on the page, under the token field. */
   hint?: string
@@ -436,6 +439,7 @@ export function OwnerGear({
               tripName={tripName}
               ended={ended}
               publishBody={publishBody({ withheld: 'hidden', status: ended ? 'archived' : 'live' })}
+              onDeleted={onTripDeleted}
               apiBase={apiBase}
               token={token}
               record={recordRef.current}

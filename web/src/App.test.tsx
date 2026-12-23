@@ -455,14 +455,69 @@ describe('Viewer after an owner change', () => {
 })
 
 describe('Viewer: deleting the trip from the gear', () => {
-  it('offers Delete trip… for a trip that has ended, and the dialog names the trip', async () => {
-    await openTrip(OWNER_PAGE)
+  const askToDelete = () => {
     fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
+    return screen.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+  }
+  const deleteTrip = async () => {
+    const dialog = askToDelete()
+    waitToConfirm()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete trip' }))
+    await advance(0)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  }
+  const loads = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/data.json')).length
+  /** The buttons that the card has for the owner, and their status line. */
+  const ownerParts = () => [
+    ...screen.queryAllByRole('button', { name: /^(Edit|Delete|Rename) |insert here/ }),
+    ...document.querySelectorAll('.card-pane [role="status"]'),
+  ]
 
-    const dialog = screen.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+  it('offers Delete trip… for a trip that has ended, and the dialog names the trip', async () => {
+    await openTrip(OWNER_PAGE)
+    const dialog = askToDelete()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v1/produce'))).toHaveLength(0)
+  })
+
+  it("leaves the trip to read, without the owner's buttons, and asks for data.json no more", async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+    expect(ownerParts()).not.toEqual([])
+    await deleteTrip()
+
+    expect(ownerParts()).toEqual([])
+    expect(pendingNote()).toBeNull()
+    // The edit was waiting for a file that no publish will write now.
+    const before = loads()
+    await advance(OVERLAY_TTL_MS)
+    expect(loads()).toBe(before)
+    expect(document.body.textContent).not.toMatch(/The public page|Re-publish from the gear/)
+    expect(cardText()).toContain(CAPTION)
+    fireEvent.click(navButton('Next event'))
+    expect(cardText()).toContain(NOTE.text!)
+  })
+
+  it('says nothing of the changes that had left the page before the delete', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+    await advance(OVERLAY_TTL_MS)
+    expect(ownerStatus()).toMatch(/^The public page does not show 1 change yet\./)
+    await deleteTrip()
+    expect(ownerParts()).toEqual([])
+    expect(document.body.textContent).not.toMatch(/The public page/)
+  })
+
+  it('keeps the page as it is when a load that was on its way answers after the delete', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+    const answerLoad = holdNextLoad()
+    await advance(5_000)
+    await deleteTrip()
+    await answerLoad(archived)
+    expect(cardText()).toContain(CAPTION)
+    expect(ownerParts()).toEqual([])
   })
 
   it('says to end a live trip on the phone before deleting it', async () => {

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CONFIRM_DELAY_MS } from '../src/components/ConfirmDialog'
+import { OVERLAY_TTL_MS } from '../src/lib/ownerChanges'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
 import { NO_EVENT, readCall, type ApiCall } from './produce'
@@ -130,6 +131,38 @@ test('owner mode: Delete trip… asks first, sends one trip_delete, and links to
 
 const deleteQuestion = (page: Page) => page.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
 const deleteConfirm = (page: Page) => deleteQuestion(page).getByRole('button', { name: 'Delete trip' })
+
+test('owner mode: once the trip is deleted its page stays to read, and asks for data.json no more', async ({ page }) => {
+  const caption = 'Badge pickup at Moscone, with the lanyard counted twice.'
+  await page.clock.install()
+  await mockApi(page)
+  let loads = 0
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/fixtures/sf-archived/data.json') loads += 1
+  })
+  await page.goto(`${OWNER_URL}#e=${archived.events[1]!.id}`)
+  await page.getByRole('button', { name: 'Edit caption' }).click()
+  await page.getByRole('textbox', { name: 'Caption' }).fill(caption)
+  await page.getByRole('button', { name: 'Save' }).click()
+  const card = page.locator('.card-pane')
+  await expect(card).toContainText('updating the public page…')
+
+  await page.getByRole('button', { name: 'Owner mode (on)' }).click()
+  await page.locator('.owner-panel').getByRole('button', { name: 'Delete trip…' }).click()
+  await deleteConfirm(page).click()
+  await expect(page.locator('.owner-panel').getByRole('status')).toContainText('Deleted.')
+  await expect(card.getByRole('button')).toHaveText(['‹', '›'])
+  await expect(card.getByRole('status')).toHaveCount(0)
+
+  // The edit was waiting for a file that no publish will write now.
+  const before = loads
+  await page.clock.runFor(OVERLAY_TTL_MS)
+  await expect(card).not.toContainText('The public page')
+  expect(loads).toBe(before)
+  await expect(card).toContainText(caption)
+  await card.getByRole('button', { name: 'Next event' }).click()
+  await expect(card).toContainText(archived.events[2]!.text!)
+})
 
 /**
  * Opens the gear panel in a window of the height at which the question of

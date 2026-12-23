@@ -173,6 +173,7 @@ The editor and the card can show different clock times for one event: the card s
 - The confirmation names the trip, with its dates in the homepage's list and on a hidden trip's page, and says that its page, its homepage entry and its MCP answers go, that the private archive keeps its events, and that this cannot be undone. Its button reads **Delete trip**.
 - The envelope is built on the first confirmed press and sent again on a retry, so a repeat after a failure reaches the API as a duplicate. A refusal stays in the dialog, with "Check the owner token in the gear menu." for a `401` or `403`.
 - After the API's `202`, the gear panel and the hidden trip's page say the trip is deleted and its page goes within a minute, with a link to the homepage, which takes focus. The homepage's list drops the row at once and gives the trip's name and dates in the line under its heading.
+- The page behind the gear stays to read until the reader leaves it, with the owner's changes it showed. The owner's buttons and any open dialog go, the status line says nothing of changes that wait for the public page, and the page fetches `data.json` no more.
 - The gear keeps the envelope, and whether the API accepted it, while the page is open, so a panel closed and opened again still says the trip is deleted, and a retry from it sends the same envelope.
 
 docs/UNPUBLISH_PLAN.md describes a restore from the archive.

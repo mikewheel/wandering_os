@@ -85,6 +85,8 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   // left the page before the public file showed them.
   const [ownerStatus, setOwnerStatus] = useState('')
   const [unshown, setUnshown] = useState<Unshown>({ expired: [], unmoved: [], checked: true })
+  // The API accepted a delete of the trip. The page keeps what it shows, to read, and stops being the owner's.
+  const [tripDeleted, setTripDeleted] = useState(false)
   // Counts requests to focus the card, made once a dialog has closed.
   const [cardFocus, setCardFocus] = useState(0)
   const cardRef = useRef<HTMLElement>(null)
@@ -113,6 +115,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   const unshownRef = useRef(unshown)
   const isLiveRef = useRef(isLive)
   isLiveRef.current = isLive
+  const tripDeletedRef = useRef(tripDeleted)
   const fetches = useRef({ started: 0, applied: 0 })
 
   /**
@@ -159,8 +162,8 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
       // Unreachable mid-trip is a story the staleness banner tells, not an error.
       fetched = null
     }
-    // An older load that answers late must not undo a newer one.
-    if (seq < fetches.current.applied) return
+    // An older load that answers late must not undo a newer one, and none counts once the trip is deleted.
+    if (tripDeletedRef.current || seq < fetches.current.applied) return
     fetches.current.applied = seq
     const before = [...unshownRef.current.expired, ...unshownRef.current.unmoved]
     const result = settle([...before, ...changesRef.current], fetched, Math.max(Date.now(), scheduledAt))
@@ -192,7 +195,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
 
   // After an owner change, until the public file shows it. On an archived
   // trip these are the only loads after the first.
-  useRefetchSchedule(changes, (scheduledAt) => void refreshRef.current(scheduledAt))
+  useRefetchSchedule(tripDeleted ? [] : changes, (scheduledAt) => void refreshRef.current(scheduledAt))
 
   useEffect(() => {
     if (ownerStatus !== UP_TO_DATE_STATUS) return
@@ -265,6 +268,11 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   }
   const acceptOne = (change: OwnerChange) => accept([change])
   const closeDialog = () => setDialog(null)
+  const onTripDeleted = () => {
+    tripDeletedRef.current = true
+    setTripDeleted(true)
+    setDialog(null)
+  }
   const target = dialog && dialog.kind !== 'insert' ? events.find((e) => e.id === dialog.eventId) : undefined
 
   return (
@@ -279,6 +287,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             tripId={view.trip.id}
             tripName={view.trip.name}
             ended={view.trip.status === 'archived'}
+            onTripDeleted={onTripDeleted}
             apiBase={config.apiBase}
           />
         }
@@ -303,7 +312,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             activeIndex={brush.state.activeIndex}
             onNav={brush.nav}
             onHold={brush.hold}
-            owner={ownerToken !== null}
+            owner={ownerToken !== null && !tripDeleted}
             onOwnerAction={openOwnerDialog}
             pendingIds={pendingIds}
             cardRef={cardRef}
