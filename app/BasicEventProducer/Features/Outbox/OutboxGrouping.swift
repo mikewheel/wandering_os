@@ -128,12 +128,13 @@ enum OutboxGrouping {
         var run: [Event] = []
 
         func closeRun() {
-            guard !run.isEmpty else { return }
+            guard let oldest = run.last else { return }
             if run.count == 1 {
-                rows.append(.single(run[0]))
+                rows.append(.single(oldest))
             } else {
-                let id = run[0].streamSessionId?.uuidString ?? "run-\(run[0].id.uuidString)"
-                rows.append(.session(StreamSessionGroup(id: id, events: run)))
+                // A note between the fixes of a session splits it into several rows, so
+                // each goes by its oldest fix, which stays as later ones join.
+                rows.append(.session(StreamSessionGroup(id: "run-\(oldest.id.uuidString)", events: run)))
             }
             run = []
         }

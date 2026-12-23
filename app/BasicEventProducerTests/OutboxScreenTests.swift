@@ -67,6 +67,27 @@ final class OutboxScreenTests: XCTestCase {
         XCTAssertEqual(fixture.allEvents.count, 0)
     }
 
+    /// A note taken while tracking splits the session into two rows.
+    func testTheSwipeOnOnePartOfASessionLeavesTheOther() async throws {
+        let session = UUID()
+        let start = Date(timeIntervalSinceNow: -60)
+        for second in 1...3 {
+            store.create(type: .locationStream, createdAt: start.addingTimeInterval(Double(second)), streamSessionId: session)
+        }
+        let note = store.create(type: .note, createdAt: start.addingTimeInterval(4), text: "Tea house")
+        let later = (5...6).map { second in
+            store.create(type: .locationStream, createdAt: start.addingTimeInterval(Double(second)), streamSessionId: session)
+        }
+        try await host.show(OutboxView())
+        await host.settle(10) { host.rowCounts == [1, 3] }
+
+        try await host.swipe(IndexPath(item: 2, section: 1), andPress: "Delete")
+        try await host.answer("Delete unsent events?", with: "Delete 3 events permanently")
+
+        await host.settle(10) { fixture.allEvents.count == 3 }
+        XCTAssertEqual(Set(fixture.allEvents.map(\.id)), Set([note.id] + later.map(\.id)))
+    }
+
     // MARK: The count of waiting events
 
     /// At the default text size and the two above it.
