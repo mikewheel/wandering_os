@@ -94,8 +94,12 @@ const rowOf = (page: Page, eventId: string): Locator =>
   page.locator(`li[data-event-id="${eventId}"] button.atlas-stray-row`)
 const closeButton = (page: Page): Locator => popupOf(page).getByRole('button', { name: 'Close popup' })
 
+/** Waits for the map and its markers. The list is on the page just before them, and until then its rows open nothing. */
+const mapReady = (page: Page): Promise<void> => page.locator('.atlas-stray-marker').first().waitFor({ state: 'attached' })
+
 /** Opens a stray's popup from its row in the list, or from its marker on the map, and waits for what it holds. */
 async function openPopup(page: Page, eventId: string, from: 'list' | 'map', owner: boolean): Promise<Locator> {
+  await mapReady(page)
   if (from === 'list') {
     await rowOf(page, eventId).click()
   } else {
@@ -429,6 +433,7 @@ test('the map jumps to the popup for a reader who asks for less motion', async (
 test('the focus goes back to the row or the marker that a popup was opened from', async ({ page }) => {
   await mockSite(page)
   await page.goto(VISITOR_URL)
+  await mapReady(page)
   const marker = page.locator('.atlas-stray-marker').first()
   for (const opener of [rowOf(page, 'note'), marker]) {
     await opener.focus()
