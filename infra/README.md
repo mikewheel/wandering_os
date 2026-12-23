@@ -34,7 +34,7 @@ AWS CDK (TypeScript) code for everything Wandering OS runs in AWS: eleven CloudF
 | [config.ts](lib/config.ts) | `configFrom()`: validates context and fills defaults into a `WosConfig` |
 | [tags.ts](lib/tags.ts) | `applyStandardTags()`: adds the `project`, `stack` and `env` tags and fails synth when one is missing. Call it last in every stack. |
 | [logging.ts](lib/logging.ts) | `lambdaLogGroup()`: a log group with one-month retention. Every Lambda needs one. |
-| [bundling.ts](lib/bundling.ts) | `NODE_RUNTIME`: the Node.js runtime of every Lambda. `sharpLinuxBundling()`: bundling options for Lambdas that use `sharp` |
+| [bundling.ts](lib/bundling.ts) | `NODE_RUNTIME`: the Node.js runtime of the project's functions. `sharpLinuxBundling()`: bundling options for Lambdas that use `sharp` |
 | [kafka-consumer.ts](lib/kafka-consumer.ts) | `KafkaConsumer`: Lambda, one event-source mapping per topic, dead-letter wiring and lag alarm. See [WosBusStack](docs/wos-bus-stack.md#kafkaconsumer). |
 
 ## Configuration
@@ -102,7 +102,7 @@ A new always-on resource needs a row in the cost table in [PRD §16.1](../docs/P
 
 ## Lambda bundling
 
-`NodejsFunction` bundles each handler with esbuild, which runs locally without Docker. Every function runs on `NODE_RUNTIME` from [lib/bundling.ts](lib/bundling.ts), which the synth test checks, and esbuild compiles for that version.
+`NodejsFunction` bundles each handler with esbuild, which runs locally without Docker. Every function of the project runs on `NODE_RUNTIME` from [lib/bundling.ts](lib/bundling.ts), which the synth test checks, and esbuild compiles for that version. CDK sets the runtime of its own [helper Lambda](docs/wos-ci-stack.md#the-helper-lambda) in WosCiStack.
 
 - **`sharp`** ships a native binary per platform, so `sharpLinuxBundling()` installs the linux-x64 build into the bundle on any host and fails the build if that binary is missing. Pass `nodeModules: ['sharp']` to `KafkaConsumer`, or wrap the bundling options of a `NodejsFunction`.
 - **The AWS SDK** comes from the Lambda runtime, at a version AWS chooses. `bundleAwsSdk: true` on a `KafkaConsumer` bundles the version in `package-lock.json`. The responder sets it, because its sign-in to Anthropic needs an STS operation that older SDK versions lack.
