@@ -527,6 +527,17 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertTrue(produceRequests.isEmpty)
     }
 
+    /// The uploader is asked for its running uploads first, and the event can
+    /// be removed before it answers.
+    func testAnEventRemovedAsItsUploadStartsAsksForNoLink() async {
+        let producer = makeProducer()
+        let clip = video(bytes: limit + 1)
+        uploader.whileListing = { [store] in store.delete(clip) }
+        await producer.trySend(clip)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(uploader.started.isEmpty)
+    }
+
     func testTheEventOfAFinishedUploadCannotBeCancelled() async {
         let producer = makeProducer()
         let clip = video(bytes: limit + 1)
@@ -581,13 +592,18 @@ private final class FakeUploader: AttachmentUploading {
     private(set) var cancelled: [UUID] = []
     /// Events whose upload is under way, as the system session reports them.
     var running: Set<UUID> = []
+    /// Runs while the running uploads are being listed.
+    var whileListing: (() -> Void)?
 
     func start(_ upload: AttachmentUpload) throws {
         started.append(upload)
         running.insert(upload.eventID)
     }
 
-    func activeEventIDs() async -> Set<UUID> { running }
+    func activeEventIDs() async -> Set<UUID> {
+        whileListing?()
+        return running
+    }
 
     func cancel(eventID: UUID) {
         cancelled.append(eventID)

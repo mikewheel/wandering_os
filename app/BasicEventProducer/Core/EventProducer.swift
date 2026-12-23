@@ -382,8 +382,10 @@ final class EventProducer {
         event.lastAttemptAt = now()
         event.isRejected = false
         store.save()
+        let running = await uploader.activeEventIDs()
+        guard Self.awaitsLink(event) else { return .held }
         // Still uploading from an earlier attempt, perhaps before a relaunch.
-        if await uploader.activeEventIDs().contains(event.id) { return .uploading }
+        if running.contains(event.id) { return .uploading }
 
         var outcome = Outcome.failed
         var message: String
@@ -417,9 +419,9 @@ final class EventProducer {
         return outcome
     }
 
-    /// Whether the event still waits for the link it asked for. While the request
-    /// was out, the event may have been deleted, its upload cancelled by the
-    /// owner, or its file reported in S3 by an upload from before a relaunch.
+    /// Whether the event still waits for its link. Meanwhile the event may have
+    /// been removed, its upload stopped, or its file reported in S3 by an
+    /// upload from before a relaunch.
     private static func awaitsLink(_ event: Event) -> Bool {
         event.isStored && event.status == .sending && event.attachmentUploadKey == nil
     }
