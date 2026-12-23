@@ -3,7 +3,8 @@ import { isPublishedType, strayExcerpt } from '@wos/shared'
 /**
  * Events outside every trip. The homepage shows some of them, its strays, and
  * a part of each (shared/src/strays.ts). Friends and anonymous callers get
- * the same from the tools, and the owner gets every event whole.
+ * the same from the tools, with a photo at the size it was uploaded, and the
+ * owner gets every event whole.
  */
 
 type Row = Record<string, unknown>

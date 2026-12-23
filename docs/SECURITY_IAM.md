@@ -161,7 +161,7 @@ Friends and anonymous visitors never receive:
 - device metadata
 - the original video and audio files, which can carry GPS data. Trip pages play a copy of each voice note and video without its metadata, and show a video's cover art re-encoded without EXIF
 - deleted events and the bot replies to them
-- anything about the events outside every trip that the homepage does not show, such as location points and on-device AI chats
+- the events outside every trip that the homepage does not show, such as location points and on-device AI chats, and the text of the others past its first 200 characters
 - hidden and deleted trips, and trips held until they end, which look the same as trips that do not exist. MCP withholds a trip the ledger has no row for in the same way
 
 [DATA_MODEL.md](DATA_MODEL.md#privacy) shows where each rule is enforced.

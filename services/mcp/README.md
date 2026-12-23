@@ -131,7 +131,7 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 
 ### Events outside every trip
 
-Of the events captured outside a trip, `public` and `friend` get those the homepage shows as stray captures, and no more of each than it shows there. The owner gets all of them whole. [shared/src/strays.ts](../shared/src/strays.ts) defines a stray for this server and the publisher: an event outside every trip whose type is published, smoke-test events excepted.
+Of the events captured outside a trip, `public` and `friend` get those the homepage shows as stray captures, and no more of each than it shows there, except that `get_event` links a photo at the size it was uploaded, as it does in trips. The homepage shows a copy that fits in 1,600 × 1,600 pixels. The owner gets every event whole. [shared/src/strays.ts](../shared/src/strays.ts) defines a stray for this server and the publisher: an event outside every trip whose type is published, smoke-test events excepted.
 
 | Tool | `public`, `friend` |
 |---|---|
