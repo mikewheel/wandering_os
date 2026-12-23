@@ -40,7 +40,7 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull request 146 lists;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142 and 146 list;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
 
    Finished when they pass and the three test trips are deleted.
@@ -68,13 +68,20 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Delete a whole trip** · Claude. The server half (`trip_delete`, pull requests 122 and 139) is deployed, and a phone stops a trip deleted elsewhere (pull request 140). Left: a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone. Finished when the owner can delete an ended trip from the website and from the phone.
-2. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
+1. **Delete a whole trip from the phone** · Claude. The website deletes a trip that has ended (pull request 142). The app cannot yet: it needs a Delete action, refused for a live trip, that also deals with the trip's copy on the phone. Finished when the owner can delete an ended trip from the phone.
+2. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
 3. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
 4. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
 5. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
 6. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`, and after the resume MCP gives it out again. Finished when the page follows the ledger while the graph is paused, and MCP leaves out every event whose delete is in the ledger, with tests.
 7. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
+8. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
+   - the gear's Re-publish asks nothing on a page that was loaded before the trip was hidden elsewhere, so one tap publishes it again;
+   - after Delete trip… in the gear, the page behind it still offers to edit the trip's cards, and a change that was waiting ends in the advice to Re-publish;
+   - Enter held down on a confirm button counts again with each repeat, so a press that came too early still confirms;
+   - when the API answers that a trip was deleted while a question is open, closing the question loses the focus;
+   - the line that counts the changes the homepage lacks stays when a newer edit from the phone replaced the change;
+   - after a delete, a stray that starts with a long link makes the homepage wider than a phone.
 
 ## Upkeep
 
@@ -87,11 +94,12 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Polish the UI** · Decide. Candidates and where the code is: [UI_POLISH.md](docs/plans/UI_POLISH.md).
 2. **Small faults of the website on a phone** · Claude. Finished when each is fixed, with a test where one can catch it:
-   - the popup of a stray capture on the homepage's map is cut off, by up to 147 px past the map's lower edge;
+   - in the owner's popup of a stray capture the basemap menu covers the first line of the text, and a popup taller than the map loses its top on a small phone;
    - in the edit dialog, the Time field is 21 px wider than its column on iOS;
    - the map credit stays open over the edit dialog's small map until a drag folds it;
    - "Use two fingers to move the map" covers a correct two-finger drag when the second finger lands a moment late;
-   - the arrows above the iPhone's keyboard leave an open dialog and reach the page's basemap menu.
+   - the arrows above the iPhone's keyboard leave an open dialog and reach the page's basemap menu;
+   - an arrow key pressed within about a tenth of a second after a trip page draws is lost, on a computer too.
 
 ## Claude and MCP
 
@@ -147,6 +155,9 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The type checks and tests run on TypeScript 7, Vitest 5 and jsdom 31. The type check of all workspaces takes three seconds, where it took half a minute
+- 2026-12-23 · In owner mode the website deletes a whole trip that has ended, after a question that names it, and the homepage edits and deletes stray captures
+- 2026-12-23 · On the homepage's map the popup of a stray capture stays inside the map's lower edge on a phone
 - 2026-12-23 · In owner mode the reply of a deleted `@bot` question leaves the page with it, Remove place shows only for a place of the event's own, and an event moved with the iPhone's time picker keeps its seconds
 - 2026-12-23 · CI runs the browser tests of the voice note and video players in WebKit too, on a macOS runner, and on a Mac the Chromium tests draw their maps on the GPU
 - 2026-12-23 · The website runs everything merged up to pull request 155 and the backend everything up to 144, checked in production with a live test trip and with saves from owner mode. The three July pages were published again, and "Maiden Voyage" plays its voice note

@@ -19,6 +19,7 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | `GET /v1/trips/{tripId}` | `TripsFn` | Returns one trip in the same shape. Answers `410` for a trip removed by `trip_delete` |
 | `POST /v1/trips/{tripId}/publish` | `TripsFn` | Unhides the trip and invokes the publisher asynchronously. Answers `410` for a trip removed by `trip_delete` |
 | `DELETE /v1/trips/{tripId}` | `TripsFn` | Hides the trip and removes its public files. The archive keeps its events. |
+| `GET /v1/events/{eventId}` | `TripsFn` | Returns one event's current text: its newest edit's, else the archived envelope's. Answers `409` before the archiver has stored the event, `410` when its trip was deleted |
 | `GET /v1/health` | `HealthFn` | Returns the deployed git commit and the last dependency check |
 
 - Every route except `/v1/health` needs a bearer token with the `owner` role. The handlers check it against the hashes in `/wos/tokens` and cache that list for five minutes.
@@ -76,7 +77,7 @@ Context keys: `confluentBootstrap`, `graphMode`, `domainName` and `domainReady`.
 | `ConsumeFn` | `WOS_INBOX_TABLE`, `WOS_TOKENS_PARAM` |
 | `ZonesFn` | `WOS_ZONES_TABLE`, `WOS_TOKENS_PARAM` |
 | `LiveFn` | `WOS_TOKENS_PARAM`, `WOS_MSF_APP` |
-| `TripsFn` | `WOS_LEDGER_TABLE`, `WOS_TOKENS_PARAM`, `WOS_WEB_BUCKET`, `WOS_DISTRIBUTION_ID`, `WOS_PUBLISHER_FN` |
+| `TripsFn` | `WOS_LEDGER_TABLE`, `WOS_TOKENS_PARAM`, `WOS_WEB_BUCKET`, `WOS_DISTRIBUTION_ID`, `WOS_PUBLISHER_FN`, `WOS_ARCHIVE_BUCKET` |
 | `HealthFn` | `WOS_LEDGER_TABLE`, and `WOS_BUILD_SHA`, taken from `GITHUB_SHA` at synth; `dev` elsewhere |
 | `DependencyCheckFn` | `WOS_LEDGER_TABLE`, `WOS_KAFKA_BROKERS`, `WOS_KAFKA_SECRET_ARN`, `WOS_GRAPH_MODE`, `WOS_GRAPH_SECRET_ARN` |
 
@@ -98,7 +99,7 @@ Every function except `HealthFn` and `DependencyCheckFn` can read `/wos/tokens`.
 | `ConsumeFn` | Read the inbox table |
 | `ZonesFn` | Read and write the zones table |
 | `LiveFn` | Describe, start and stop the one Flink application, and list its snapshots |
-| `TripsFn` | Read and write the ledger, invoke `PublisherFn`, list and delete `trips/*` in the blog bucket, read and write `trips/index.json` and `atlas/data.json`, invalidate the distribution |
+| `TripsFn` | Read and write the ledger, invoke `PublisherFn`, list and delete `trips/*` in the blog bucket, read and write `trips/index.json` and `atlas/data.json`, invalidate the distribution, read `events/*` in the archive bucket |
 | `HealthFn` | Read the ledger |
 | `DependencyCheckFn` | Write the ledger, read the Confluent and AuraDB secrets, list the account's event-source mappings |
 

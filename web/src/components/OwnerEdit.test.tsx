@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatDayTime } from '../lib/format'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
 import { sentEvent } from '../test-produce'
@@ -338,8 +339,7 @@ describe('EditEventDialog: time and place', () => {
 
   it("shows the time at the trip's offset, within the trip, with the reader's own time beneath", () => {
     renderEdit(PLACED)
-    // jsdom writes the seconds of a datetime-local value with a fraction
-    expect(time().value).toBe('2026-06-26T09:41:05.000')
+    expect(time().value).toBe('2026-06-26T09:41:05')
     expect(time().min).toBe('2026-06-26T09:30:00')
     expect(time().max).toBe('2026-06-26T12:09:14')
     expect(described(time())).toBe('Trip time (UTC−07:00). On the page it shows as Jun 26 · 12:41 PM, your local time.')
@@ -359,7 +359,7 @@ describe('EditEventDialog: time and place', () => {
 
   it("uses the browser's zone, and says so, on a page without the trip's offset", () => {
     renderEdit(PLACED, { ...TRIP, tzOffsetMin: null })
-    expect(time().value).toBe('2026-06-26T12:41:05.000')
+    expect(time().value).toBe('2026-06-26T12:41:05')
     expect(described(time())).toBe('Your time zone (UTC−04:00).')
   })
 
@@ -405,7 +405,7 @@ describe('EditEventDialog: time and place', () => {
     // The page has no offset. New York turned its clocks back from 2 AM to 1 AM, and the photo is from after that.
     const late: Ev = { ...PLACED, t: '2026-11-01T06:41:05.250Z' }
     renderEdit(late, { ...TRIP, startedAt: '2026-10-31T12:00:00.000Z', endedAt: '2026-11-02T12:00:00.000Z', tzOffsetMin: null })
-    expect(time().value).toBe('2026-11-01T01:41:05.000')
+    expect(time().value).toBe('2026-11-01T01:41:05')
     expect(described(time())).toBe('Your time zone (UTC−05:00).')
     setTime('2026-11-01T01:41')
     expect(described(time())).toBe('Your time zone (UTC−05:00).')
@@ -635,6 +635,11 @@ describe('DeleteEventDialog', () => {
     )
     expect(document.activeElement).toBe(within(confirmDialog()).getByRole('button', { name: 'Cancel' }))
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('names the event by its first words and its time', () => {
+    renderDelete()
+    expect(described(confirmDialog())).toMatch(`“Badge pickup at Moscone” · ${formatDayTime(PHOTO.t)}`)
   })
 
   it('sends one event_delete and reports the change', async () => {

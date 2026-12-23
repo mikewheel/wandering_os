@@ -349,13 +349,14 @@ describe('WosBusStack (PRD §5.2/§5.5)', () => {
 })
 
 describe('WosApiStack (PRD §5.4/§5.6)', () => {
-  it('exposes exactly the twelve v1 routes', () => {
+  it('exposes exactly the thirteen v1 routes', () => {
     const routes = templates.api!.findResources('AWS::ApiGatewayV2::Route')
     const keys = Object.values(routes).map((r) => r.Properties.RouteKey)
     expect(keys.sort()).toEqual(
       [
         'DELETE /v1/trips/{tripId}',
         'GET /v1/consume',
+        'GET /v1/events/{eventId}',
         'GET /v1/health',
         'GET /v1/live',
         'GET /v1/privacy-zones',
@@ -392,6 +393,7 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     ['GET /v1/trips/{tripId}', 'TripsFn'],
     ['POST /v1/trips/{tripId}/publish', 'TripsFn'],
     ['DELETE /v1/trips/{tripId}', 'TripsFn'],
+    ['GET /v1/events/{eventId}', 'TripsFn'],
     ['GET /v1/health', 'HealthFn'],
     ['GET /v1/live', 'LiveFn'],
     ['POST /v1/live', 'LiveFn'],
@@ -409,13 +411,14 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     }
   })
 
-  it('sends the four trips routes through one integration', () => {
+  it('sends the five routes of the trips λ through one integration', () => {
     const routes = Object.values(templates.api!.findResources('AWS::ApiGatewayV2::Route'))
     const targets = [
       'GET /v1/trips',
       'GET /v1/trips/{tripId}',
       'POST /v1/trips/{tripId}/publish',
       'DELETE /v1/trips/{tripId}',
+      'GET /v1/events/{eventId}',
     ].map((key) => JSON.stringify(routes.find((r) => r.Properties.RouteKey === key)?.Properties.Target))
     expect(new Set(targets).size).toBe(1)
   })
@@ -438,7 +441,7 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     )
   })
 
-  it('lists trips with the grants the trips λ already had, and lets API Gateway invoke it on the trips paths only', () => {
+  it('gives the trips λ its exact statement list, and lets API Gateway invoke it on its own paths only', () => {
     const fns = templates.api!.findResources('AWS::Lambda::Function')
     const [tripsId, trips] = Object.entries(fns).find(
       ([, fn]) => fn.Properties.Environment?.Variables?.WOS_PUBLISHER_FN !== undefined,
@@ -471,6 +474,7 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
       ['Allow', ['s3:ListBucket']],
       ['Allow', ['s3:GetObject', 's3:PutObject']],
       ['Allow', ['cloudfront:CreateInvalidation']],
+      ['Allow', ['s3:GetObject']],
     ])
 
     const invokePaths = Object.values(templates.api!.findResources('AWS::Lambda::Permission'))
@@ -480,6 +484,7 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
         return parts[parts.length - 1]
       })
     expect(invokePaths.sort()).toEqual([
+      '/*/*/v1/events/{eventId}',
       '/*/*/v1/trips',
       '/*/*/v1/trips/{tripId}',
       '/*/*/v1/trips/{tripId}',
@@ -649,6 +654,24 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(vars.WOS_TOKENS_PARAM).toBeDefined()
     expect(vars.WOS_WEB_BUCKET).toBeDefined()
     expect(vars.WOS_DISTRIBUTION_ID).toBeDefined()
+    expect(JSON.stringify(vars.WOS_ARCHIVE_BUCKET)).toContain('ArchiveBucket')
+  })
+
+  it('lets the trips λ read archived events and nothing else of the archive', () => {
+    const fns = templates.api!.findResources('AWS::Lambda::Function')
+    const trips = Object.values(fns).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_PUBLISHER_FN !== undefined,
+    )!
+    const roleId = trips.Properties.Role['Fn::GetAtt'][0] as string
+    const archive = Object.values(templates.api!.findResources('AWS::IAM::Policy'))
+      .filter((policy) => JSON.stringify(policy.Properties.Roles).includes(`"${roleId}"`))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[])
+      .filter((statement) => JSON.stringify(statement.Resource).includes('ArchiveBucket'))
+    expect(archive).toHaveLength(1)
+    expect(archive[0]!.Action).toBe('s3:GetObject')
+    const resource = archive[0]!.Resource as { 'Fn::Join': [string, unknown[]] }
+    expect(Array.isArray(resource)).toBe(false) // one resource
+    expect(resource['Fn::Join'][1].at(-1)).toBe('/events/*')
   })
 
   it('trips λ grants are least-privilege: exact publisher ARN, trips/* only, one distribution', () => {
