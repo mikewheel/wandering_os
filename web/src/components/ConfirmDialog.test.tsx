@@ -41,6 +41,12 @@ const dialog = () => screen.getByRole('alertdialog', { name: 'Unpublish this tri
 const confirmButton = () => screen.getByRole('button', { name: 'Unpublish' })
 const cancelButton = () => screen.getByRole('button', { name: 'Cancel' })
 
+/** Enter goes down on `button`. The browser clicks a button at each key down that the page lets through. */
+async function pressEnter(button: HTMLElement, { repeat = false } = {}) {
+  const allowed = fireEvent.keyDown(button, { key: 'Enter', repeat })
+  if (allowed) await act(async () => fireEvent.click(button))
+}
+
 describe('ConfirmDialog', () => {
   it('is an alertdialog with a title, one describing paragraph and two buttons', () => {
     renderConfirm()
@@ -130,6 +136,39 @@ describe('ConfirmDialog', () => {
     fireEvent.keyDown(confirmButton(), { key: 'Enter' })
     await act(async () => fireEvent.click(confirmButton()))
     expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes no repeat of a held Enter for a press', async () => {
+    const onConfirm = vi.fn(async () => {})
+    renderConfirm(onConfirm)
+    confirmButton().focus()
+    await pressEnter(confirmButton())
+    waitToConfirm()
+    await pressEnter(confirmButton(), { repeat: true })
+    await pressEnter(confirmButton(), { repeat: true })
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    await pressEnter(confirmButton())
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays open while the Enter that opened it is held down', async () => {
+    const { onClose } = renderConfirm()
+    await pressEnter(cancelButton(), { repeat: true })
+    expect(onClose).not.toHaveBeenCalled()
+    await pressEnter(cancelButton())
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a held space bar from its first key down', async () => {
+    const onConfirm = vi.fn(async () => {})
+    renderConfirm(onConfirm)
+    confirmButton().focus()
+    fireEvent.keyDown(confirmButton(), { key: ' ' })
+    waitToConfirm()
+    fireEvent.keyDown(confirmButton(), { key: ' ', repeat: true })
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).not.toHaveBeenCalled()
   })
 
   it('counts a stretch in which the page is busy as one step, so a press that waited for it answers nothing', async () => {

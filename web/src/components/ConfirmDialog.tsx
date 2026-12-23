@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { Dialog } from './Dialog'
 
 /**
@@ -40,7 +40,8 @@ export interface ConfirmDialogProps {
 /**
  * Asks before an action that is hard to take back. Cancel has focus on open,
  * so a stray Enter or Space does not confirm, and the confirm button takes
- * only a press that starts `CONFIRM_DELAY_MS` later.
+ * only a press that starts `CONFIRM_DELAY_MS` later. A key held down is one
+ * press, which starts when the key goes down.
  */
 export function ConfirmDialog({
   title,
@@ -91,6 +92,9 @@ export function ConfirmDialog({
   const startPress = () => {
     startedArmedRef.current = armed
   }
+  const startKeyPress = (e: KeyboardEvent) => {
+    if (!e.repeat) startPress()
+  }
 
   const runConfirm = async () => {
     const counts = startedArmedRef.current ?? armed
@@ -137,14 +141,14 @@ export function ConfirmDialog({
           {error}
         </p>
       )}
-      <div className="composer-row">
+      <div className="composer-row" onKeyDown={ignoreRepeat}>
         {/* aria-disabled, as `disabled` would take the button out of the Tab order. */}
         <button
           type="button"
           disabled={busy}
           aria-disabled={!armed || undefined}
           onPointerDown={startPress}
-          onKeyDown={startPress}
+          onKeyDown={startKeyPress}
           onClick={runConfirm}
         >
           {busy ? busyLabel : confirmLabel}
@@ -155,4 +159,9 @@ export function ConfirmDialog({
       </div>
     </Dialog>
   )
+}
+
+/** A held key repeats, and the browser would click the focused button at each repeat of Enter. */
+function ignoreRepeat(e: KeyboardEvent): void {
+  if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
 }

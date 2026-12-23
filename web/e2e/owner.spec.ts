@@ -181,6 +181,31 @@ test('owner mode: a slow double-click on Delete trip…, whose second press ends
   expect(calls).toEqual([])
 })
 
+for (const key of ['Enter', 'Space']) {
+  test(`owner mode: ${key} held down on Delete trip sends nothing, and a new press deletes the trip`, async ({ page }) => {
+    await page.clock.install()
+    const calls = await mockApi(page)
+    await page.goto(OWNER_URL)
+    await page.getByRole('button', { name: 'Owner mode (on)' }).click()
+    await page.clock.pauseAt(new Date(Date.now() + 60_000))
+    await page.locator('.owner-panel').getByRole('button', { name: 'Delete trip…' }).click()
+    await deleteConfirm(page).focus()
+
+    // The key goes down within the half second. Each `down` of a key that is down is a repeat.
+    await page.keyboard.down(key)
+    await page.clock.runFor(CONFIRM_DELAY_MS)
+    for (let repeats = 0; repeats < 3; repeats += 1) await page.keyboard.down(key)
+    await page.keyboard.up(key)
+    await page.clock.runFor(CONFIRM_DELAY_MS)
+    await expect(deleteConfirm(page)).toBeEnabled()
+    expect(calls).toEqual([])
+
+    await page.keyboard.press(key)
+    await expect(deleteQuestion(page)).toHaveCount(0)
+    expect(calls).toEqual([TRIP_DELETE_CALL])
+  })
+}
+
 test.describe('on a page that is busy when the question opens', () => {
   test.use({ hasTouch: true })
 
