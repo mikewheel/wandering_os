@@ -1006,7 +1006,7 @@ describe('GET /v1/events/{eventId}', () => {
     expect(s3Mock.calls()).toHaveLength(0)
   })
 
-  it('gives a stray its whole archived text, with only the listed fields', async () => {
+  it('gives a stray its whole archived text, its time and its place, with only the listed fields', async () => {
     ledgerHas({ receipt: receipt() })
     archiveHas()
     const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
@@ -1016,6 +1016,8 @@ describe('GET /v1/events/{eventId}', () => {
       tripId: null,
       type: 'note',
       text: LONG,
+      createdAt: '2026-07-02T15:06:00.000Z',
+      place: { lat: 37.795, lon: -122.393 },
       edited: false,
       deleted: false,
     })
@@ -1030,13 +1032,20 @@ describe('GET /v1/events/{eventId}', () => {
     expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(1)
   })
 
-  it('gives the text of the newest edit without reading the archive', async () => {
+  const EDITED_AT = '2026-07-03T08:00:00.000Z'
+  const editedText = (text: string) => ({ text, editedAt: EDITED_AT, editSeq: '01J2' })
+  const editedTime = (newCreatedAt: string) => ({ newCreatedAt, timeEditedAt: EDITED_AT, timeEditSeq: '01J2' })
+  const editedPlace = (place: { lat: number; lon: number } | null) =>
+    ({ place, placeEditedAt: EDITED_AT, placeEditSeq: '01J2' })
+
+  it('gives the text of the newest edit, with the time and place of the capture', async () => {
     ledgerHas({
       receipt: receipt({ tripId: TRIP, gsi1pk: `TRIP#${TRIP}` }),
       state: stateItem(),
-      revision: { text: 'Ferry dock, rewritten.', editedAt: '2026-07-03T08:00:00.000Z', editSeq: '01J2' },
+      revision: editedText('Ferry dock, rewritten.'),
       revisionPk: `REV#${TRIP}`,
     })
+    archiveHas(archived({ tripId: TRIP }))
     const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
     expect(result.statusCode).toBe(200)
     expect(parseBody(result)).toEqual({
@@ -1044,26 +1053,118 @@ describe('GET /v1/events/{eventId}', () => {
       tripId: TRIP,
       type: 'note',
       text: 'Ferry dock, rewritten.',
+      createdAt: '2026-07-02T15:06:00.000Z',
+      place: { lat: 37.795, lon: -122.393 },
       edited: true,
       deleted: false,
     })
     expect(keysRead()).toContainEqual({ pk: `REV#${TRIP}`, sk: EVENT })
-    expect(s3Mock.calls()).toHaveLength(0)
   })
 
   it('gives the empty text of an edit that cleared it', async () => {
-    ledgerHas({ receipt: receipt(), revision: { text: '', editedAt: '2026-07-03T08:00:00.000Z', editSeq: '01J2' } })
+    ledgerHas({ receipt: receipt(), revision: editedText('') })
+    archiveHas()
     const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
     expect(parseBody(result)).toMatchObject({ text: '', edited: true, deleted: false })
+  })
+
+  it('gives the time and place of the newest edits, with the archived text', async () => {
+    ledgerHas({
+      receipt: receipt(),
+      revision: { ...editedTime('2026-07-02T14:30:00.000Z'), ...editedPlace({ lat: 37.808, lon: -122.41 }) },
+    })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({
+      text: LONG,
+      createdAt: '2026-07-02T14:30:00.000Z',
+      place: { lat: 37.808, lon: -122.41 },
+      edited: false,
+    })
+  })
+
+  it('gives a null place once an edit removed it', async () => {
+    ledgerHas({ receipt: receipt(), revision: editedPlace(null) })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ text: LONG, place: null })
+  })
+
+  it('gives a null place for an event captured without coordinates', async () => {
+    ledgerHas({ receipt: receipt() })
+    archiveHas(archived({ meta: { deviceModel: 'iPhone' } }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ text: LONG, place: null })
+  })
+
+  it('reads the coordinates under the names of the v0.1.0 app, which the app still sends', async () => {
+    ledgerHas({ receipt: receipt() })
+    archiveHas(archived({ meta: { latitude: 37.795, longitude: -122.393, horizontalAccuracy: 5, altitude: 12 } }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ place: { lat: 37.795, lon: -122.393 } })
+  })
+
+  it('gives the captured time in UTC, whatever offset the client sent', async () => {
+    ledgerHas({ receipt: receipt({ createdAt: '2026-07-02T08:06:00.120-07:00' }) })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ createdAt: '2026-07-02T15:06:00.120Z' })
+  })
+
+  it('needs no archive for an event whose text and place both come from edits', async () => {
+    const answers: unknown[] = []
+    for (const place of [{ lat: 37.808, lon: -122.41 }, null]) {
+      ledgerHas({
+        receipt: receipt({ archivedAt: undefined, s3EventKey: undefined }),
+        revision: { ...editedText('Ferry dock, rewritten.'), ...editedPlace(place) },
+      })
+      const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+      expect(result.statusCode).toBe(200)
+      answers.push(parseBody(result))
+    }
+    expect(answers).toMatchObject([
+      { text: 'Ferry dock, rewritten.', place: { lat: 37.808, lon: -122.41 } },
+      { text: 'Ferry dock, rewritten.', place: null },
+    ])
     expect(s3Mock.calls()).toHaveLength(0)
   })
 
+  it('gives an edited text without the place while the archiver has not stored the event', async () => {
+    ledgerHas({
+      receipt: receipt({ archivedAt: undefined, s3EventKey: undefined }),
+      revision: { ...editedText('Ferry dock, rewritten.'), ...editedTime('2026-07-02T14:30:00.000Z') },
+    })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: null,
+      type: 'note',
+      text: 'Ferry dock, rewritten.',
+      createdAt: '2026-07-02T14:30:00.000Z',
+      edited: true,
+      deleted: false,
+    })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('gives an edited text without the place when the archived envelope cannot be read', async () => {
+    ledgerHas({ receipt: receipt(), revision: editedText('Ferry dock, rewritten.') })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    const answer = parseBody(result)
+    expect(answer).toMatchObject({ text: 'Ferry dock, rewritten.', createdAt: '2026-07-02T15:06:00.000Z' })
+    expect(answer).not.toHaveProperty('place')
+  })
+
   it.each([
-    ['an edit that only moved the event', 'note', { newCreatedAt: '2026-07-02T15:00:00.000Z', timeEditedAt: '2026-07-03T08:00:00.000Z' }],
-    ['a blank rename of a trip', 'trip_start', { text: '  ', editedAt: '2026-07-03T08:00:00.000Z' }],
-    ['a text edit of a type that keeps its text', 'trip_end', { text: 'rewritten', editedAt: '2026-07-03T08:00:00.000Z' }],
-    ['a delete of a type that cannot be deleted', 'trip_start', { deletedAt: '2026-07-03T08:00:00.000Z' }],
-  ])('reads the archived text past %s', async (_case, type, revision) => {
+    ['a blank rename of a trip', 'trip_start', editedText('  ')],
+    ['a text edit of a type that keeps its text', 'trip_end', editedText('rewritten')],
+    ['a new time for a type that keeps its time', 'trip_end', editedTime('2026-07-02T14:30:00.000Z')],
+    ['a new place for a type that keeps its place', 'trip_end', editedPlace({ lat: 37.808, lon: -122.41 })],
+    ['a removed place of a position', 'location', editedPlace(null)],
+    ['a delete of a type that cannot be deleted', 'trip_start', { deletedAt: EDITED_AT }],
+  ])('gives the captured event past %s', async (_case, type, revision) => {
     ledgerHas({
       receipt: receipt({ type, tripId: TRIP, gsi1pk: `TRIP#${TRIP}` }),
       state: stateItem(),
@@ -1078,15 +1179,22 @@ describe('GET /v1/events/{eventId}', () => {
       tripId: TRIP,
       type,
       text: 'SF · Jul 2026',
+      createdAt: '2026-07-02T15:06:00.000Z',
+      place: { lat: 37.795, lon: -122.393 },
       edited: false,
       deleted: false,
     })
   })
 
-  it('answers deleted with no text for a deleted event, archived or not', async () => {
+  it('answers deleted with no text and no place for a deleted event, archived or not', async () => {
     ledgerHas({
       receipt: receipt({ archivedAt: undefined, s3EventKey: undefined }),
-      revision: { deletedAt: '2026-07-03T08:00:00.000Z', text: 'edited first' },
+      revision: {
+        deletedAt: EDITED_AT,
+        ...editedText('edited first'),
+        ...editedTime('2026-07-02T14:30:00.000Z'),
+        ...editedPlace({ lat: 37.808, lon: -122.41 }),
+      },
     })
     const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
     expect(result.statusCode).toBe(200)
@@ -1095,6 +1203,8 @@ describe('GET /v1/events/{eventId}', () => {
       tripId: null,
       type: 'note',
       text: null,
+      createdAt: '2026-07-02T14:30:00.000Z',
+      place: null,
       edited: false,
       deleted: true,
     })
@@ -1128,8 +1238,11 @@ describe('GET /v1/events/{eventId}', () => {
     expect(s3Mock.calls()).toHaveLength(0)
   })
 
-  it('409s an event the archiver has not stored yet', async () => {
-    ledgerHas({ receipt: receipt({ status: 'received', archivedAt: undefined, s3EventKey: undefined }) })
+  it.each([
+    ['unedited', undefined],
+    ['with a new time and place', { ...editedTime('2026-07-02T14:30:00.000Z'), ...editedPlace({ lat: 37.808, lon: -122.41 }) }],
+  ])('409s an event the archiver has not stored yet, %s', async (_case, revision) => {
+    ledgerHas({ receipt: receipt({ status: 'received', archivedAt: undefined, s3EventKey: undefined }), revision })
     const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
     expect(result.statusCode).toBe(409)
     expect(result.body).toBe('{"error":"not archived yet"}')

@@ -19,7 +19,7 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | `GET /v1/trips/{tripId}` | `TripsFn` | Returns one trip in the same shape. Answers `410` for a trip removed by `trip_delete` |
 | `POST /v1/trips/{tripId}/publish` | `TripsFn` | Unhides the trip and invokes the publisher asynchronously. Answers `410` for a trip removed by `trip_delete` |
 | `DELETE /v1/trips/{tripId}` | `TripsFn` | Hides the trip and removes its public files. The archive keeps its events. |
-| `GET /v1/events/{eventId}` | `TripsFn` | Returns one event's current text: its newest edit's, else the archived envelope's. Answers `409` before the archiver has stored the event, `410` when its trip was deleted |
+| `GET /v1/events/{eventId}` | `TripsFn` | Returns one event's current text, time and place: those of the newest edits, else the captured ones, from the ledger and the archived envelope. Answers `409` before the archiver has stored the event, `410` when its trip was deleted |
 | `GET /v1/health` | `HealthFn` | Returns the deployed git commit and the last dependency check |
 
 - Every route except `/v1/health` needs a bearer token with the `owner` role. The handlers check it against the hashes in `/wos/tokens` and cache that list for five minutes.

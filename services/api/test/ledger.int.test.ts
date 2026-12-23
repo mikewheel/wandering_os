@@ -717,6 +717,8 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         tripId: null,
         type: 'note',
         text: long,
+        createdAt: '2026-07-04T16:00:00.000Z',
+        place: null,
         edited: false,
         deleted: false,
       })
@@ -736,7 +738,38 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         createdAt: '2026-12-02T00:00:00.000Z',
         meta: { targetEventId: uuid(140) },
       })
-      expect(parseBody(await read(uuid(140)))).toMatchObject({ text: null, edited: false, deleted: true })
+      expect(parseBody(await read(uuid(140)))).toMatchObject({ text: null, place: null, edited: false, deleted: true })
+    })
+
+    it('gives the time and place of the newest edit of each, and null once an edit removes the place', async () => {
+      const photo = { eventId: uuid(147), type: 'photo' as const }
+      await post({ ...photo, text: 'Ferry dock', meta: { latitude: 37.795, longitude: -122.393 } })
+      await archiveSent()
+      const edit = (n: number, createdAt: string, meta: Envelope['meta']) =>
+        post({ eventId: uuid(n), type: 'event_edit', createdAt, meta: { targetEventId: uuid(147), ...meta } })
+      expect(parseBody(await read(uuid(147)))).toMatchObject({
+        createdAt: '2026-07-04T16:00:00.000Z',
+        place: { lat: 37.795, lon: -122.393 },
+      })
+
+      await edit(148, '2026-12-02T00:00:00.000Z', { place: { lat: 37.808, lon: -122.41 } })
+      // older than the edit that is stored, so only its time counts
+      await edit(149, '2026-12-01T00:00:00.000Z', {
+        newCreatedAt: '2026-07-04T17:30:00.000+02:00',
+        place: { lat: 37.75, lon: -122.45 },
+      })
+      expect(parseBody(await read(uuid(147)))).toMatchObject({
+        text: 'Ferry dock',
+        createdAt: '2026-07-04T15:30:00.000Z',
+        place: { lat: 37.808, lon: -122.41 },
+        edited: false,
+      })
+
+      await edit(150, '2026-12-03T00:00:00.000Z', { place: null })
+      expect(parseBody(await read(uuid(147)))).toMatchObject({
+        createdAt: '2026-07-04T15:30:00.000Z',
+        place: null,
+      })
     })
 
     it('reads an event whose client sent its id in capitals, before and after an edit', async () => {

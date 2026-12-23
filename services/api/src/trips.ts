@@ -12,15 +12,18 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
 import {
   bearerFrom,
-  canDelete,
-  canEditText,
   createDdbRevisionStore,
   createLogger,
+  geoOf,
   isHeld,
   readTripStates,
+  reviseEnvelope,
   verifyToken,
   withheldReason,
   type CanonicalType,
+  type Envelope,
+  type EventRevision,
+  type Place,
   type TokenEntry,
   type WithheldReason,
 } from '@wos/shared'
@@ -60,9 +63,13 @@ const UNPUBLISH_ROUTE = 'DELETE /v1/trips/{tripId}'
 const EVENT_ROUTE = 'GET /v1/events/{eventId}'
 const TRIP_PATHS = new Set(['/v1/trips', '/v1/trips/{tripId}', '/v1/trips/{tripId}/publish'])
 
+const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+
 /**
  * One event as `GET /v1/events/{eventId}` gives it to the owner: what the
- * website's editor starts from. No metadata leaves the archived envelope.
+ * website's editor starts from, and what the app shows of an event that was
+ * changed on the website. The coordinates are all that leaves the archived
+ * envelope's metadata.
  */
 export interface OwnerEvent {
   eventId: string
@@ -70,9 +77,61 @@ export interface OwnerEvent {
   type: CanonicalType
   /** The newest edit's text, else the archived envelope's; null for a deleted event. */
   text: string | null
+  /** The newest edit's time, else the captured one, in UTC. */
+  createdAt: string
+  /**
+   * The newest edit's place, else the archived envelope's; null for an event
+   * without one and for a deleted event. Left out when no edit set it and the
+   * archived envelope cannot be read.
+   */
+  place?: Place | null
   /** True when `text` comes from an edit. */
   edited: boolean
   deleted: boolean
+}
+
+const placeOf = (env: Envelope): Place | null => {
+  const geo = geoOf(env)
+  return geo && { lat: geo.lat, lon: geo.lon }
+}
+
+/** An event as the ledger alone knows it. */
+interface LedgerEvent {
+  deleted: boolean
+  createdAt: string
+  /** Undefined when no edit set it, and `place` likewise. */
+  text?: string
+  place?: Place | null
+}
+
+/**
+ * The event's receipt with its merged revision applied. `reviseEnvelope`
+ * decides which revisions count for the event's type.
+ */
+function ledgerEventOf(
+  eventId: string,
+  receipt: Record<string, unknown>,
+  revision: EventRevision | undefined,
+): LedgerEvent {
+  const captured: Envelope = {
+    schema: 1,
+    eventId,
+    type: receipt.type as CanonicalType,
+    createdAt: new Date(String(receipt.createdAt)).toISOString(),
+    tzOffsetMin: null,
+    tripId: textOf(receipt.tripId),
+    streamSessionId: null,
+    text: null,
+    meta: {},
+  }
+  const edited = reviseEnvelope(captured, revision && { ...revision, deleted: false }) ?? captured
+  return {
+    deleted: reviseEnvelope(captured, revision) === null,
+    createdAt: edited.createdAt,
+    text: edited.text ?? undefined,
+    // an edit that sets or removes the place gives the envelope a new `meta`
+    place: edited.meta === captured.meta ? undefined : placeOf(edited),
+  }
 }
 
 /**
@@ -90,8 +149,6 @@ export interface OwnerTrip {
   withheld: Exclude<WithheldReason, 'deleted'> | null
   holdReleasedAt: string | null
 }
-
-const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 
 /**
  * The owner's view of a trip's STATE row, or null for a trip that was
@@ -166,12 +223,13 @@ export interface TripsDeps {
  *   issue ONE CloudFront invalidation with the single wildcard path (free
  *   tier; per-object paths bill $0.005 each, §16.5). Retries redo the whole
  *   sweep until `takedownCompletedAt` proves it finished once.
- * - `GET /v1/events/{eventId}` — one event's current text as an `OwnerEvent`:
- *   the newest edit's text from the ledger's revision row, else the text of
- *   the archived envelope. The homepage atlas keeps an excerpt of a stray's
- *   text, so the website's editor starts from this answer. 404 for an event
- *   without a receipt row, 409 before the archiver has stored it, 410 when
- *   its trip was deleted.
+ * - `GET /v1/events/{eventId}` — one event's current text, time and place as an
+ *   `OwnerEvent`: each from the newest edit of it, in the ledger's revision
+ *   row, else as captured. The homepage atlas keeps an excerpt of a stray's
+ *   text, so the website's editor starts from this answer, and the app shows
+ *   it in place of an older copy. 404 for an event without a receipt row, 409
+ *   before the archiver has stored it, unless its text was edited already, 410
+ *   when its trip was deleted.
  *
  * DELETE is a **web-visibility verb, not a trip-lifecycle verb** (owner
  * decision, 2026-07-06): hiding a live trip pulls the page but never emits
@@ -443,13 +501,22 @@ export function createTripsHandler(deps: TripsDeps) {
       )
     ).Item
 
+  /** The event as the archiver stored it, or null before it has. */
+  const readArchived = async (receipt: Record<string, unknown>): Promise<Envelope | null> => {
+    const key = textOf(receipt.s3EventKey)
+    if (key === null) return null
+    const stored = await deps.s3.send(
+      new GetObjectCommand({ Bucket: deps.env.archiveBucket, Key: key }),
+    )
+    return JSON.parse((await stored.Body?.transformToString()) ?? '') as Envelope
+  }
+
   /**
    * The event's receipt row, its trip's STATE row and its merged revision,
    * all strongly consistent, so an edit saved a moment ago shows. The ledger
-   * holds every id in lower case. A revision counts only where
-   * `reviseEnvelope` would apply it: a delete of a type that can be deleted,
-   * and a text edit of a type that takes text, other than a blank trip name.
-   * Otherwise the text comes from the archived envelope.
+   * holds every id in lower case. The archived envelope gives the text and the
+   * place that no edit set. An edited text goes out also while that envelope
+   * is missing or unreadable, without the place.
    */
   const readEvent = async (askedId: string): Promise<ApiResult> => {
     const eventId = askedId.toLowerCase()
@@ -460,23 +527,25 @@ export function createTripsHandler(deps: TripsDeps) {
     if (tripId !== null && withheldReason(await getState(tripId)) === 'deleted') {
       return error(410, 'this trip was deleted')
     }
-    const answer = (text: string | null, edited: boolean, deleted: boolean): ApiResult =>
-      json(200, { eventId, tripId, type, text, edited, deleted } satisfies OwnerEvent)
 
     const revision = await revisions.get(tripId, eventId)
-    if (revision?.deleted && canDelete(type)) return answer(null, false, true)
-    const edit = revision?.text
-    if (edit !== undefined && canEditText(type) && !(type === 'trip_start' && edit.trim() === '')) {
-      return answer(edit, true, false)
+    const { deleted, createdAt, text: newText, place: newPlace } = ledgerEventOf(eventId, receipt, revision)
+    const answer = (text: string | null, place: Place | null | undefined): ApiResult => {
+      const edited = !deleted && newText !== undefined
+      return json(200, { eventId, tripId, type, text, createdAt, place, edited, deleted } satisfies OwnerEvent)
     }
-
-    const key = textOf(receipt.s3EventKey)
-    if (key === null) return error(409, 'not archived yet')
-    const stored = await deps.s3.send(
-      new GetObjectCommand({ Bucket: deps.env.archiveBucket, Key: key }),
-    )
-    const envelope = JSON.parse((await stored.Body?.transformToString()) ?? '') as { text?: unknown }
-    return answer(textOf(envelope.text), false, false)
+    if (deleted) return answer(null, null)
+    if (newText === undefined) {
+      const archived = await readArchived(receipt)
+      if (!archived) return error(409, 'not archived yet')
+      return answer(textOf(archived.text), newPlace === undefined ? placeOf(archived) : newPlace)
+    }
+    if (newPlace !== undefined) return answer(newText, newPlace)
+    const archived = await readArchived(receipt).catch((err: unknown) => {
+      log.warn('archived envelope unreadable', { eventId, err })
+      return null
+    })
+    return answer(newText, archived ? placeOf(archived) : undefined)
   }
 
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {

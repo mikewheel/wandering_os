@@ -109,23 +109,35 @@ The handler checks that the target's type allows each change, files the event un
 
 ### Reading an event
 
-**`GET /v1/events/{eventId}`** returns an event's current text, which the website's editor starts from. The homepage atlas keeps only the first 200 characters of a stray's text.
+**`GET /v1/events/{eventId}`** returns an event's current text, time and place. It has two readers:
+
+- the website's editor, because the homepage atlas keeps only the first 200 characters of a stray's text
+- the app's event screen, because the event may have been changed on the website
 
 ```json
-{ "eventId": "7c1d2e3f-…", "tripId": null, "type": "note", "text": "The whole note, as last edited", "edited": true, "deleted": false }
+{ "eventId": "7c1d2e3f-…", "tripId": null, "type": "note", "text": "The whole note, as last edited",
+  "createdAt": "2026-07-04T16:00:00.000Z", "place": { "lat": 37.795, "lon": -122.393 },
+  "edited": true, "deleted": false }
 ```
 
-The text is the newest edit's, from the event's revision row in the ledger, else the archived envelope's, read from the key in `s3EventKey` on the `EV#` row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id in the path may be in upper or lower case. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, and a delete of a type that can be deleted.
+| Field | Value |
+|---|---|
+| `text` | The newest edit's, else the archived envelope's. Null for an event without text |
+| `createdAt` | The newest edit's time, else the captured one, in UTC |
+| `place` | The newest edit's, else the archived envelope's coordinates. Null for an event without a place |
+| `edited` | `true` when `text` comes from an edit |
+
+The edits come from the event's revision row in the ledger, the captured time from its `EV#` row, and the archived envelope from the key in `s3EventKey` on that row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id in the path may be in upper or lower case. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, a move of a type that can move, and a delete of a type that can be deleted.
 
 | Case | Response |
 |---|---|
-| An edited event | `200` with the edit's text and `edited: true` |
-| A deleted event | `200` with `text: null` and `deleted: true` |
+| A deleted event | `200` with `text: null`, `place: null` and `deleted: true` |
 | No `EV#` row | `404 no event <id>` |
 | The archiver has not stored the event yet | `409 not archived yet`. Asking again a few seconds later works |
+| The same, with an edited text | `200`, without `place` unless an edit set it |
 | The event's trip was deleted | `410 this trip was deleted` |
 
-The response carries these six fields alone, so no device metadata leaves the archive.
+The response carries these eight fields alone. The coordinates are all it holds of the archived `meta`, so no device metadata leaves the archive.
 
 ### Deleting a trip
 
