@@ -168,7 +168,8 @@ describe('query_graph and deleted events', () => {
         rowCount: 1,
         rows: [{ id: '0197d2a6-0000-4000-8000-0000000000bb', caption: 'still here' }],
       })
-      expect(reads).toHaveLength(3) // the caller's query, the hidden trip and the smoke-test nodes
+      // the caller's query between two reads of the hidden trip, and the smoke-test nodes
+      expect(reads).toHaveLength(4)
     })
   })
 

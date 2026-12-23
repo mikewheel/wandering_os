@@ -5,6 +5,8 @@ export default defineConfig({
     include: ['test/**/*.test.ts'],
     testTimeout: 120_000,
     hookTimeout: 480_000, // container image pull on cold environments
+    // the Neo4j files each start a container, and share the graph that WOS_GRAPH_URI names
+    fileParallelism: process.env.WOS_GRAPH_URI === undefined,
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
