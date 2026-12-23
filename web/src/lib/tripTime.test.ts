@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   browserOffsetMin,
   fromLocalInputValue,
@@ -155,13 +155,17 @@ describe('fromLocalInputValue', () => {
 })
 
 describe('pickerSetsSeconds', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
   it('is false in WebKit on iOS, the one engine that knows -webkit-touch-callout', () => {
     expect(pickerSetsSeconds((property, value) => property === '-webkit-touch-callout' && value === 'none')).toBe(false)
   })
 
   it('is true in Chromium, Firefox and desktop Safari, and where CSS.supports is missing', () => {
     expect(pickerSetsSeconds(() => false)).toBe(true)
-    // jsdom has no CSS object.
+    vi.stubGlobal('CSS', {})
+    expect(pickerSetsSeconds()).toBe(true)
+    vi.stubGlobal('CSS', undefined)
     expect(pickerSetsSeconds()).toBe(true)
   })
 })

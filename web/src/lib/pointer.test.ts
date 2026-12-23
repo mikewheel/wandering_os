@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isMousePointer, prefersDirectTap } from './pointer'
 
 describe('isMousePointer', () => {
@@ -18,6 +18,8 @@ describe('isMousePointer', () => {
 })
 
 describe('prefersDirectTap', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
   it('is true on a coarse pointer (device cannot hover)', () => {
     expect(prefersDirectTap((q) => ({ matches: q === '(hover: none)' }))).toBe(true)
   })
@@ -26,7 +28,8 @@ describe('prefersDirectTap', () => {
     expect(prefersDirectTap(() => ({ matches: false }))).toBe(false)
   })
 
-  it('is false when matchMedia is unavailable (SSR/jsdom)', () => {
-    expect(prefersDirectTap(undefined)).toBe(false)
+  it('is false when the browser has no matchMedia', () => {
+    vi.stubGlobal('matchMedia', undefined)
+    expect(prefersDirectTap()).toBe(false)
   })
 })
