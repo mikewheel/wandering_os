@@ -595,6 +595,9 @@ final class EventProducer {
         defer { if carriesFixes { fixRequestAnswered() } }
         // Read now, because the owner can discard an edit that is on its way.
         let edits = events.compactMap(EventEdit.init)
+        let editedIDs = Set(edits.map(\.targetID))
+        store.requestLeft(about: editedIDs)
+        defer { store.requestAnswered(about: editedIDs) }
         // The deletion of a trip travels alone.
         let tripDeletion = events.first { $0.type == .tripDelete }
         let wasUnsent = tripDeletion?.tripDeletionState == .unsent

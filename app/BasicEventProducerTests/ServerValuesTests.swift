@@ -9,6 +9,8 @@ final class ServerValuesTests: XCTestCase {
     private var producer: EventProducer!
     /// Status returned for a request, by its envelopes. Throwing means a network error.
     private var reply: ([[String: Any]]) throws -> Int = { _ in 202 }
+    /// Runs while the next request is on its way, then clears.
+    private var onItsWay: (() async throws -> Void)?
     /// Envelopes of every request, in order.
     private var requests: [[[String: Any]]] = []
 
@@ -29,7 +31,7 @@ final class ServerValuesTests: XCTestCase {
         fixture.settings.produceURLString = "https://example.test/v1/produce"
         producer = EventProducer(settings: fixture.settings, store: store,
                                  network: { NetworkStatus(isOnline: true, isExpensive: false) },
-                                 transport: { [unowned self] _, body, _ in try respond(to: body) })
+                                 transport: { [unowned self] _, body, _ in try await respond(to: body) })
     }
 
     override func tearDown() async throws {
@@ -37,9 +39,12 @@ final class ServerValuesTests: XCTestCase {
         fixture = nil
     }
 
-    private func respond(to body: Data) throws -> (Data, URLResponse) {
+    private func respond(to body: Data) async throws -> (Data, URLResponse) {
         let envelopes = try Self.envelopes(in: body)
         requests.append(envelopes)
+        let hook = onItsWay
+        onItsWay = nil
+        try await hook?()
         return (Data(#"{"error":"no"}"#.utf8), HTTPURLResponse.stub(try reply(envelopes)))
     }
 
@@ -320,6 +325,30 @@ final class ServerValuesTests: XCTestCase {
         XCTAssertEqual(afterDiscard, captured)
         XCTAssertEqual(shown(note), values(of: captured, after: [change]), "the server has the edit after all")
         XCTAssertNil(note.serverValuesJSON)
+    }
+
+    /// The server keeps the newer edit, whichever of the two it accepts first.
+    func testAnOlderEditDiscardedOnItsWayLeavesTheNewerOne() async throws {
+        for status in [202, 400, 503] {
+            for isNewerFirst in [true, false] {
+                let note = sentNote()
+                let captured = shown(note)
+                let newer = EventChanges(text: "Tea", place: .nowhere)
+                let older = try revise(note, EventChanges(text: "Noodles", createdAt: earlier))
+                if isNewerFirst { await settle(try revise(note, newer), as: .accepted) }
+                onItsWay = { [unowned self] in
+                    store.delete(older)
+                    if !isNewerFirst { await settle(try revise(note, newer), as: .accepted) }
+                    reply = { _ in status }
+                }
+
+                await producer.send(older)
+
+                let kept = status == 202 ? [EventChanges(createdAt: earlier), newer] : [newer]
+                XCTAssertEqual(shown(note), values(of: captured, after: kept), "\(status), newer first: \(isNewerFirst)")
+                XCTAssertNil(note.serverValuesJSON)
+            }
+        }
     }
 
     /// An event whose answer was lost goes out again. It carries what it was

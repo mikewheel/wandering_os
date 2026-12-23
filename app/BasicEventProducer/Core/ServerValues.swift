@@ -2,9 +2,10 @@ import Foundation
 import SwiftData
 
 /// The text, time and place the server has for an event, as far as this phone
-/// knows. An event keeps them while an edit of it is unsent, and then shows
-/// them with the edits that are still on their way on top. When the server
-/// refuses an edit, or the owner discards one, the event goes back to them.
+/// knows. An event keeps them while an edit of it is unsent or has no answer,
+/// and shows them with the edits that are still on their way on top. When the
+/// server refuses an edit, or the owner discards one, the event goes back to
+/// them.
 struct ServerValues: Codable, Equatable {
     /// One value, and when the accepted edit that set it was made. The server
     /// merges each field on its own and keeps the newest edit of it, whatever
@@ -93,8 +94,8 @@ struct EventEdit {
 }
 
 extension Event {
-    /// Nil while no edit of the event is unsent: the server then has the
-    /// event's own values.
+    /// Nil when the server has the event's own values, as far as this phone
+    /// knows.
     var serverValues: ServerValues? {
         get { serverValuesJSON.flatMap { try? JSONDecoder().decode(ServerValues.self, from: Data($0.utf8)) } }
         set {
@@ -153,9 +154,28 @@ extension EventStore {
         return (try? context.fetch(starts))?.first(where: \.isStored)
     }
 
+    /// A request with edits of these events leaves the phone.
+    func requestLeft(about eventIDs: Set<UUID>) {
+        for id in eventIDs { requestsInFlight[id, default: 0] += 1 }
+    }
+
+    /// The request has its answer, or will get none. An event that no other
+    /// request and no unsent edit is about then drops its stored values.
+    func requestAnswered(about eventIDs: Set<UUID>) {
+        for id in eventIDs {
+            requestsInFlight[id, default: 1] -= 1
+            if requestsInFlight[id] == 0 { requestsInFlight[id] = nil }
+        }
+        let settled = eventIDs.filter { requestsInFlight[$0] == nil }.compactMap(event(withId:))
+            .filter { $0.serverValuesJSON != nil }
+        guard !settled.isEmpty else { return }
+        let edited = Set(unsentEdits().map(\.targetID))
+        for event in settled where !edited.contains(event.id) { event.serverValues = nil }
+        save()
+    }
+
     /// The server has accepted these edits. The caller saves this together with
-    /// the edits' own change, so a relaunch finds both or neither. An event has
-    /// no stored values here when its only edit was discarded on its way.
+    /// the edits' own change, so a relaunch finds both or neither.
     func serverAccepted(_ edits: [EventEdit]) {
         for edit in edits {
             acceptedEdits[edit.targetID, default: 0] += 1
@@ -181,7 +201,7 @@ extension EventStore {
             if shown.text != event.text { event.text = shown.text }
             if shown.createdAt != event.createdAt { event.createdAt = shown.createdAt }
             if shown.metadata != event.metadata { event.metadata = shown.metadata }
-            if edits.isEmpty { event.serverValues = nil }
+            if edits.isEmpty, requestsInFlight[id] == nil { event.serverValues = nil }
             if event.type == .tripStart, let tripId = event.tripId, let name = event.text, trips.name(for: tripId) != name {
                 trips.renameTrip(tripId, to: name)
             }
