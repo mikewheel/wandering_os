@@ -176,10 +176,14 @@ const removeButton = () => screen.queryByRole('button', { name: 'Remove place' }
 /** Presses the edit dialog's Remove place, for `saveEdit`. */
 const removePlace = () => fireEvent.click(removeButton()!)
 
-/** Deletes the event on screen with its Delete button and the dialog's Delete. */
+/**
+ * Deletes the event on screen with its Delete button and the dialog's Delete,
+ * pressed half a second after the question opens, when a person has read it.
+ */
 async function deleteCard(button: string) {
   fireEvent.click(screen.getByRole('button', { name: button }))
   const dialog = screen.getByRole('alertdialog', { name: `${button.replace('Delete', 'Delete this')}?` })
+  await advance(500)
   await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
   await advance(0)
   expect(screen.queryByRole('alertdialog')).toBeNull()
