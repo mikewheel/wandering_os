@@ -209,6 +209,18 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(notes.map(\.status), [.failed, .sent, .failed, .sent, .failed, .sent])
     }
 
+    /// An event removed or cancelled while the pass runs says nothing about the server.
+    func testAnEventLeftOutBetweenTwoServerErrorsDoesNotHideThem() async {
+        let producer = makeProducer()
+        let notes = (0..<4).map { store.create(type: .note, text: "\($0)") }
+        reply = { [unowned self] _ in
+            if requests.count == 1 { store.delete(notes[1]) }
+            return 503
+        }
+        await producer.resendDue()
+        XCTAssertEqual(sentTexts(), ["0", "2"])
+    }
+
     func testOneRefusedEventDoesNotStopAPass() async {
         let producer = makeProducer()
         let bad = store.create(type: .note, text: "bad")
@@ -419,6 +431,18 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(requests.count, 0)
     }
 
+    func testANoteOnItsWayOffersNoCancel() async {
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "Note")
+        var isOffered: Bool?
+        reply = { _ in
+            isOffered = producer.canCancelUpload(note)
+            return 202
+        }
+        await producer.trySend(note)
+        XCTAssertEqual(isOffered, false)
+    }
+
     /// The server has the photo, and the cancel cuts off its answer. The server
     /// knows a repeat by its id.
     func testAPhotoCancelledAfterItReachedTheServerKeepsItsID() async {
@@ -483,6 +507,36 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(resent.status, .sent)
     }
 
+    /// The end of a cancelled request leaves the request that followed it in
+    /// reach of the button.
+    func testTheRequestAfterACancelledOneCanBeCancelledToo() async {
+        var answers: [CheckedContinuation<Void, Never>] = []
+        var wereCancelled: [Bool] = []
+        let producer = EventProducer(settings: fixture.settings, store: store,
+                                     network: { [unowned self] in network },
+                                     transport: { _, _, _ in
+                                         await withCheckedContinuation { answers.append($0) }
+                                         wereCancelled.append(Task.isCancelled)
+                                         throw URLError(.cancelled)
+                                     },
+                                     cancelRequest: { _ in },
+                                     now: { [unowned self] in clock })
+        let photo = makePhoto()
+        let first = producer.submit(photo)
+        await waitUntil("the photo is on its way") { answers.count == 1 }
+        producer.cancelUpload(photo)
+        let second = Task { await producer.send(photo) }
+        await waitUntil("the photo is on its way again") { answers.count == 2 }
+        answers[0].resume()
+        await first.value
+
+        producer.cancelUpload(photo)
+        answers[1].resume()
+        await second.value
+        XCTAssertEqual(wereCancelled, [true, true])
+        XCTAssertEqual(photo.lastError, EventProducer.uploadCancelledMessage)
+    }
+
     // MARK: Batches
 
     func testOneBadFixDoesNotHoldBackItsBatch() async {
@@ -516,6 +570,15 @@ final class EventProducerTests: XCTestCase {
         reply = { $0.count == 1 ? 500 : 400 }
         await producer.trySendBatch((0..<4).map { _ in store.create(type: .locationStream) })
         XCTAssertEqual(requests.map(\.count), [4, 1, 1], "the server went down meanwhile")
+    }
+
+    func testARefusedBatchThatMeetsADeadServerEndsThePass() async {
+        let producer = makeProducer()
+        for index in 0..<3 { store.edit(fixture.attempted(.note, text: "Old"), text: "\(index)") }
+        store.create(type: .note, text: "Behind them")
+        reply = { $0.count > 1 ? 400 : 503 }
+        await producer.resendDue()
+        XCTAssertEqual(requests.map(\.count), [3, 1, 1])
     }
 
     /// The answers to the events of a refused batch count for the pass like any other.
