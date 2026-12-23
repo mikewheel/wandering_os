@@ -21,7 +21,7 @@ A Lambda function that answers messages starting with `@bot`. It collects the re
 1. `parseTrigger` ([trigger.ts](src/trigger.ts)) picks the mode: `reply` or `interview`. `bot_reply` events are skipped, so the bot cannot answer itself.
 2. `isDeleted` looks the question up in the ledger table. If it was deleted while the job waited, by itself or with its trip, the job ends.
 3. `reserveDailySlot` ([cap.ts](src/cap.ts)) adds one to the day's counter. When the cap is reached the job ends. The first message of the day over the cap gets a fixed reply that says so; later ones get none.
-4. [trip.ts](src/trip.ts) reads the trip and its last 20 events from the graph.
+4. [trip.ts](src/trip.ts) reads the trip and its last 20 events from the graph. An event without coordinates takes the place of the fix it is anchored to, the nearest in time when overlapping graph writes left it several.
 5. Coordinates inside privacy zones are removed or masked, because the reply is published.
 6. `renderContext` ([context.ts](src/context.ts)) writes one line per event and drops the oldest lines beyond 16,000 characters.
 7. If the message has a photo, [images.ts](src/images.ts) fetches it, rotates it upright and shrinks it to at most 1,568 pixels.
@@ -157,10 +157,11 @@ Set in [infra/lib/bot-stack.ts](../../infra/lib/bot-stack.ts).
 npm test --workspace services/responder
 ```
 
-Everything external is replaced, so the tests need no Anthropic credential, AWS account or Docker.
+The tests need no Anthropic credential and no AWS account. [test/trip.int.test.ts](test/trip.int.test.ts) needs Docker or `WOS_GRAPH_URI`; everything else external is replaced.
 
 | Test | Checks |
 |---|---|
+| [test/trip.int.test.ts](test/trip.int.test.ts) | An event with two anchors counts once among the last events, at the place of the nearer fix, against a Neo4j container |
 | [test/provider.test.ts](test/provider.test.ts) | The exact model request and the options the client is built with, against a stub of the SDK |
 | [test/provider.wire.test.ts](test/provider.wire.test.ts) | The HTTP requests the real SDK sends for the token exchange and the model call, against the stand-in for `api.anthropic.com` in [test/fake-anthropic.ts](test/fake-anthropic.ts) |
 | [test/federation.test.ts](test/federation.test.ts) | The STS request and the timeouts |

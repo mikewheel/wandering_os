@@ -62,6 +62,10 @@ export interface Ledger {
 export interface ReceivedEvent {
   type: CanonicalType
   tripId: string | null
+  /** ISO-8601, as captured */
+  createdAt?: string
+  /** Whether it came with coordinates. Absent on a row from before the API recorded it. */
+  located?: boolean
 }
 
 /** ISO-8601 times from the trip's trip_start and trip_end. */
@@ -159,7 +163,12 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
           ConsistentRead: true,
         }),
       )
-      return Item ? { type: Item.type as CanonicalType, tripId: Item.tripId ?? null } : undefined
+      return Item && {
+        type: Item.type as CanonicalType,
+        tripId: Item.tripId ?? null,
+        createdAt: Item.createdAt,
+        located: Item.located,
+      }
     },
 
     async getTripWindow(tripId) {

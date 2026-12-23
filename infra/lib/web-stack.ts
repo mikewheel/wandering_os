@@ -296,8 +296,11 @@ export class WebStack extends Stack {
       logGroup: lambdaLogGroup(this, 'PublisherLogs'),
       environment,
     })
-    // read: trips/index.json upsert; delete: the visibility guard's residual
-    // sweep of trips/<id>/* when a hidden trip is (mistakenly) re-published
+    // read: trips/index.json and atlas/data.json before an update, the stays in
+    // trips/<id>/data.json that a page built from the archive keeps, and which
+    // files are stored already; delete: the files of deleted events, and the
+    // visibility guard's residual sweep of trips/<id>/* when a hidden trip is
+    // (mistakenly) re-published
     this.blogBucket.grantReadWrite(this.publisherFn)
     this.blogBucket.grantDelete(this.publisherFn)
     props.core.assetsBucket.grantRead(this.publisherFn)
@@ -358,8 +361,9 @@ export class WebStack extends Stack {
         resources: [this.distribution.distributionArn],
       }),
     )
-    this.blogBucket.grantReadWrite(this.livePublisherFn) // read = skipExisting asset HEADs
-    this.blogBucket.grantDelete(this.livePublisherFn) // visibility guard residual sweep
+    // the same reads and deletes as the final-pass publisher
+    this.blogBucket.grantReadWrite(this.livePublisherFn)
+    this.blogBucket.grantDelete(this.livePublisherFn)
     props.core.assetsBucket.grantRead(this.livePublisherFn)
     this.livePublisherFn.addToRolePolicy(tagOriginals())
     props.core.archiveBucket.grantRead(this.livePublisherFn)
@@ -368,12 +372,13 @@ export class WebStack extends Stack {
     props.graph.graphSecret?.grantRead(this.livePublisherFn)
 
     // One ESM on wos.graphed.v1, where the graph-writer forwards each record
-    // once it is in the graph, so no page renders ahead of the graph, and each
-    // trip_delete before it writes its batch, so a takedown waits for no graph
-    // write. Same shape as the KafkaConsumer construct: BASIC_AUTH via the
-    // Confluent secret, failure destination on the DLT queue, OffsetLag alarm.
-    // (endpoints, group) is the ESM identity, so the group differs from the
-    // retired events/derived ESMs' groups.
+    // once it is in the graph, so no page renders ahead of the graph. Two kinds
+    // come sooner, because the publishers read them from the ledger: each
+    // trip_delete before its batch is written, and the edits and deletes of a
+    // batch whose write failed. Same shape as the KafkaConsumer construct:
+    // BASIC_AUTH via the Confluent secret, failure destination on the DLT
+    // queue, OffsetLag alarm. (endpoints, group) is the ESM identity, so the
+    // group differs from the retired events/derived ESMs' groups.
     props.bus.kafkaSecret.grantRead(this.livePublisherFn)
     props.bus.dlq.grantSendMessages(this.livePublisherFn)
     this.livePublisherFn.addToRolePolicy(

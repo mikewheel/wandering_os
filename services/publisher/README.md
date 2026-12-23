@@ -27,15 +27,23 @@ just publish --atlas                      # rebuild the homepage map from every 
 
 1. **Check visibility.** For a trip marked hidden in the ledger, held until it ends, or deleted (a `deletedAt` tombstone on its row), delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop. The result says which (`reason: 'hidden' | 'held' | 'deleted'`).
 2. **Load privacy zones** from DynamoDB, uncached, and the trip's edits and deletes from the ledger.
-3. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)), and a graph that cannot be reached counts as failed after five to eight seconds. One that goes silent after a query was sent takes two to four minutes. The archive has no index by trip, so every archived event is read, twenty-five at a time. Times and places, including those an edit set, come from here. The archive drops every event of a trip that has an archived `trip_delete`, so a deleted trip cannot be published from it.
-4. **Apply edits of the text and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet. A bot reply goes with its question when the question is deleted. The question comes from the archived reply's `meta.replyTo`, or in the graph from the reply's `REPLIES_TO` edge or else its node's `replyTo`. A stay goes when an event captured inside it with coordinates is deleted. The capture time comes from the ledger (`fixT`), from the deleted fix still in the graph unless an edit moved it, or from the delete in the archive when the trip was loaded from there. Stays the live-publisher passes in from the bus pass the same check.
+3. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)).
+   - A graph that cannot be reached counts as failed after five to eight seconds. One that goes silent after a query was sent takes two to four minutes.
+   - The archive has no index by trip, so every archived event is read, twenty-five at a time.
+   - Flink's stays are in the graph and not in the archive. A trip loaded from the archive keeps the stays that its page shows. A trip whose page was taken down has none to keep, so its stays come back with the next publish from the graph.
+   - The archive drops every event of a trip that has an archived `trip_delete`, so a deleted trip cannot be published from it.
+4. **Apply the edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet.
+   - An edited event gets its newest text, time and place. A deleted one leaves.
+   - A bot reply goes with its question when the question is deleted. The question comes from the archived reply's `meta.replyTo`, or in the graph from the reply's `REPLIES_TO` edge or else its node's `replyTo`.
+   - Once an event moves or leaves, [projection.ts](src/projection.ts) works out the order of the events, the route, its length and the places that events borrow from it, by the rules the graph-writer keeps in the graph. The page is that of the revised events, however many of the edits and deletes the graph has.
+   - A stay goes when an event captured inside it with coordinates is deleted. Its capture time comes from the ledger, or from the archive when the trip was loaded from there. Where the ledger does not say whether the event had coordinates, its place in the loaded trip does. The stays kept from the page, and those the live-publisher passes in from the bus, pass the same check.
 5. **Scrub, then simplify.** [scrub.ts](src/scrub.ts) removes or masks coordinates inside zones. [route.ts](src/route.ts) then reduces the route to 2,000 points and rounds to six decimals. Scrubbing first keeps hidden points from shaping the line.
 6. **Publish files** ([assets.ts](src/assets.ts)). Photos are re-encoded to 1,600 px and 320 px JPEGs. Voice notes and videos are copied into clean `.m4a` and `.mp4` files ([media.ts](src/media.ts)), and a video's cover art is re-encoded like a photo as its poster. A photo that fails is published with `asset: null`, and a voice note or video whose file fails is published without `media`.
-7. **Check again** for edits, deletes and a takedown that arrived during the run. A new text, time, place or delete starts over from step 3, with the trip loaded again.
+7. **Check again** for edits, deletes and a takedown that arrived during the run. A new edit or delete starts over from step 3, with the trip loaded again. So does a build that encoded a photo or cleaned a recording, because the trip goes on meanwhile; the next build has the files and is quick. The fifth build is the last. When edits or deletes arrived during that one too, the publish fails.
 8. **Write** `data.json` and `live.json`, remove the files of deleted events, then update the trip list and the atlas.
 9. **Check visibility a last time.** A trip that was hidden during step 8 is taken down as in step 1.
 
-A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, the publish fails before step 8 and the page stays as it was. A visibility read that fails in step 9 fails the publish with the new page in place, and the next run checks again.
+A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, or edits and deletes keep arriving, the publish fails before step 8 and the page stays as it was. A visibility read that fails in step 9 fails the publish with the new page in place, and the next run checks again.
 
 ## Output contract
 
@@ -85,6 +93,7 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
 
 - Coordinates are `[longitude, latitude]`.
 - `trip.tzOffsetMin` is the trip's UTC offset in minutes as its `trip_start` recorded it, or `null` when unknown, for a client that shows times in the trip's local time. The schema makes it optional, so a page without it stays valid.
+- `trip.summary` is the text of the trip's newest `trip_summary` by capture time, or `null`.
 - `coordsFrom` is `"route"` when the event has no coordinates of its own and `coords` is the route's fix nearest its time, within 15 minutes. The key is left out for a place of the event's own, for an event without a place, and on pages published before it existed. A zone's decoy keeps it, and a place that a zone dropped has none. The viewer's [edit dialog](../../web/README.md#time-and-place) reads it.
 - A place set by an edit is published like a captured one: it joins the route, and the zones mask or remove it.
 - `asset` and `media` paths are relative to `trips/<id>/`.
@@ -157,7 +166,7 @@ A browser that fetched a file before keeps its copy until the year runs out. Not
 |---|---|
 | Coordinates inside privacy zones | Dropped or masked by [scrub.ts](src/scrub.ts), using the rules in [shared](../shared/README.md#privacy-zones). The text of the event is kept |
 | Stays within 250 m of a zone | Treated as inside it |
-| Deleted events | Left out, and their photos, voice notes, videos and video posters removed from the bucket. The live-publisher also clears them from CloudFront |
+| Deleted events | Left out, and their photos, voice notes, videos and video posters removed from the bucket. CloudFront keeps its copies until the live-publisher clears them, which it does for every `event_delete` ([live-publisher](../live-publisher/README.md#files-of-a-deleted-event)) |
 | Bot replies to a deleted question | Left out with the question, on trip pages and among the homepage strays |
 | Deleted trips | Taken down like a hidden trip, and left out of an atlas rebuild, also when it lists trips from the archive. The live-publisher also clears `/trips/<id>/*` from CloudFront |
 | Stays around a deleted event with coordinates | Left out: the stay's place was computed from that event |
@@ -192,7 +201,9 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts). For the CLI, expo
 npm test --workspace services/publisher
 ```
 
-- [test/golden.int.test.ts](test/golden.int.test.ts) publishes a trip from a Neo4j container, compares the places marked `coordsFrom` with those of the archive source, and reads the question of each bot reply from the graph's trip and stray queries, with and without the `REPLIES_TO` edge. It needs Docker or `WOS_GRAPH_URI`.
+- [test/golden.int.test.ts](test/golden.int.test.ts) publishes a trip from a Neo4j container, compares the places marked `coordsFrom` with those of the archive source, and reads the question of each bot reply from the graph's trip and stray queries, with and without the `REPLIES_TO` edge. An event with two anchors and a reply with two edges to its question come back once. Random trips, whose edits and deletes the graph has only in part, give with the ledger's laid over them what the graph gives once it has them all. It needs Docker or `WOS_GRAPH_URI`.
+- [test/overlay.test.ts](test/overlay.test.ts) makes the same comparison for 400 random trips and as many sets of strays, built from envelopes, after each number of applied edits and deletes. [test/randomTrips.ts](test/randomTrips.ts) makes them.
+- [test/archiveStays.test.ts](test/archiveStays.test.ts) rebuilds a page from the archive and expects the stays it had, without one around a deleted fix or inside a new privacy zone.
 - [test/assets.exif.test.ts](test/assets.exif.test.ts) writes GPS and camera tags into a photo and checks that they are gone afterwards. It needs `exiftool` (`brew install exiftool`).
 - [test/media.exif.test.ts](test/media.exif.test.ts) does the same for voice notes and videos, including the timed location track of an iPhone clip, and for a video whose cover art carries a place and a camera: neither its poster nor its stored copy keeps them. It also needs `exiftool`. Its sample files and the scripts that made them are in [test/fixtures](test/fixtures/README.md).
 - [src/scrub.ts](src/scrub.ts) and [src/media.ts](src/media.ts) must keep 100% branch coverage.

@@ -38,10 +38,39 @@ describe('revision store (DynamoDB)', () => {
   it('records a delete once and keeps the first time on a repeat', async () => {
     ddb.on(UpdateCommand).resolves({})
     await store.record(revision({}))
-    expect(ddb.commandCalls(UpdateCommand)[0]!.args[0].input).toMatchObject({
-      Key: { pk: 'REV#trip-1', sk: TARGET },
-      UpdateExpression: 'SET deletedAt = if_not_exists(deletedAt, :at)',
-    })
+    await store.record(revision({}), {}) // nothing is known of the target
+    for (const call of ddb.commandCalls(UpdateCommand)) {
+      expect(call.args[0].input).toMatchObject({
+        Key: { pk: 'REV#trip-1', sk: TARGET },
+        UpdateExpression: 'SET deletedAt = if_not_exists(deletedAt, :deletedAt)',
+        ExpressionAttributeValues: { ':deletedAt': '2026-07-03T09:00:00.000Z' },
+      })
+    }
+  })
+
+  it.each([
+    ['came with coordinates', { t: FIX_T, located: true }, 'fixT', FIX_T],
+    ['came without coordinates', { t: FIX_T, located: false }, 'fixT', null],
+    ['has a row from before the API kept that', { t: FIX_T }, 'captureT', FIX_T],
+  ])('writes the capture time in the same update as the delete: the event %s', async (_, capture, name, value) => {
+    ddb.on(UpdateCommand).resolves({})
+    await store.record(revision({}), capture)
+    expect(ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input)).toMatchObject([
+      {
+        Key: { pk: 'REV#trip-1', sk: TARGET },
+        UpdateExpression:
+          `SET deletedAt = if_not_exists(deletedAt, :deletedAt), ${name} = if_not_exists(${name}, :${name})`,
+        ExpressionAttributeValues: { ':deletedAt': '2026-07-03T09:00:00.000Z', [`:${name}`]: value },
+      },
+    ])
+  })
+
+  it('stores no capture time with an edit', async () => {
+    ddb.on(UpdateCommand).resolves({})
+    await store.record(revision({ type: 'event_edit', text: 'fixed' }), { t: FIX_T, located: true })
+    const inputs = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input)
+    expect(inputs).toHaveLength(1)
+    expect(JSON.stringify(inputs)).not.toContain('fixT')
   })
 
   it('records an edit only when it is at least as new as the stored one', async () => {
@@ -149,14 +178,17 @@ describe('revision store (DynamoDB)', () => {
   it('records the capture time of a deleted fix once and keeps it on a repeat', async () => {
     ddb.on(UpdateCommand).resolves({})
     await store.recordDeletedFix('trip-1', TARGET.toUpperCase(), FIX_T)
-    await store.recordDeletedFix(null, TARGET, FIX_T)
+    await store.recordDeletedFix(null, TARGET, null) // it came without coordinates
     const [tripped, untripped] = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input)
     expect(tripped).toMatchObject({
       Key: { pk: 'REV#trip-1', sk: TARGET },
       UpdateExpression: 'SET fixT = if_not_exists(fixT, :t)',
       ExpressionAttributeValues: { ':t': FIX_T },
     })
-    expect(untripped!.Key).toEqual({ pk: 'REV#UNTRIPPED', sk: TARGET })
+    expect(untripped).toMatchObject({
+      Key: { pk: 'REV#UNTRIPPED', sk: TARGET },
+      ExpressionAttributeValues: { ':t': null },
+    })
   })
 
   it('reads a new time and place back, and a cleared place as null', async () => {
@@ -181,13 +213,17 @@ describe('revision store (DynamoDB)', () => {
     ddb.on(QueryCommand).resolves({
       Items: [
         { sk: 'a', deletedAt: 'x', fixT: FIX_T },
-        { sk: 'b', deletedAt: 'x', fixT: 'not a time' },
+        { sk: 'b', deletedAt: 'x', fixT: 'not a time', captureT: 'nor is this' },
+        { sk: 'c', deletedAt: 'x', fixT: null },
+        { sk: 'd', deletedAt: 'x', captureT: FIX_T },
       ],
     })
     expect(await store.get('trip-1', TARGET)).toEqual({ deleted: true, fixT: FIX_T })
     expect([...(await store.list('trip-1'))]).toEqual([
       ['a', { deleted: true, fixT: FIX_T }],
       ['b', { deleted: true }],
+      ['c', { deleted: true, fixT: null }],
+      ['d', { deleted: true, captureT: FIX_T }],
     ])
   })
 })
@@ -201,16 +237,13 @@ describe('deletedEventOf: a deleted event read from a scanned ledger row', () =>
     ...over,
   })
 
-  it('gives the event, its trip and the capture time the graph-writer recorded', () => {
-    expect(deletedEventOf(row({ fixT: FIX_T }))).toEqual({
-      eventId: TARGET,
-      tripId: 'trip-1',
-      fixT: FIX_T,
-    })
-  })
-
-  it('leaves the capture time out until it is recorded', () => {
-    expect(deletedEventOf(row())).toEqual({ eventId: TARGET, tripId: 'trip-1' })
+  it.each([
+    ['its capture time', { fixT: FIX_T }],
+    ['that it came without coordinates', { fixT: null }],
+    ['its capture time alone, on a row that leaves open whether it had coordinates', { captureT: FIX_T }],
+    ['neither, until one is recorded', {}],
+  ])('gives the event, its trip and %s', (_, captured) => {
+    expect(deletedEventOf(row(captured))).toEqual({ eventId: TARGET, tripId: 'trip-1', ...captured })
   })
 
   it('reads an event outside a trip, and a trip id with a # in it', () => {
@@ -218,13 +251,9 @@ describe('deletedEventOf: a deleted event read from a scanned ledger row', () =>
     expect(deletedEventOf(row({ pk: 'REV#road#66' }))?.tripId).toBe('road#66')
   })
 
-  it.each([
-    ['a new time', { newCreatedAt: '2026-07-02T18:30:00.000Z' }, { createdAt: '2026-07-02T18:30:00.000Z' }],
-    ['a new place', { place: { lat: 1, lon: 2 } }, { place: { lat: 1, lon: 2 } }],
-    ['a cleared place', { place: null }, { place: null }],
-    ['a new text', { text: 'fixed' }, {}],
-  ])('gives the time and place an edit set, and no text: %s', (_, edit, edited) => {
-    expect(deletedEventOf(row(edit))).toEqual({ eventId: TARGET, tripId: 'trip-1', ...edited })
+  it('leaves out what an edit set', () => {
+    const edits = { text: 'fixed', newCreatedAt: '2026-07-02T18:30:00.000Z', place: { lat: 1, lon: 2 } }
+    expect(deletedEventOf(row(edits))).toEqual({ eventId: TARGET, tripId: 'trip-1' })
   })
 
   it.each([
@@ -239,6 +268,7 @@ describe('deletedEventOf: a deleted event read from a scanned ledger row', () =>
   it('reads nothing outside DELETED_EVENT_FIELDS, so a scan can project them alone', () => {
     const full = row({
       fixT: FIX_T,
+      captureT: FIX_T,
       text: 'fixed',
       editedAt: DELETED_AT,
       newCreatedAt: '2026-07-02T18:30:00.000Z',
@@ -250,7 +280,7 @@ describe('deletedEventOf: a deleted event read from a scanned ledger row', () =>
       Object.entries(full).filter(([key]) => DELETED_EVENT_FIELDS.includes(key)),
     )
     expect(deletedEventOf(projected)).toEqual(deletedEventOf(full))
-    expect(projected).not.toHaveProperty('text')
+    expect(Object.keys(projected).sort()).toEqual(['captureT', 'deletedAt', 'fixT', 'pk', 'sk'])
   })
 })
 
@@ -298,6 +328,23 @@ describe('revision store (memory)', () => {
     expect([...(await memory.list('trip-1'))]).toEqual([[TARGET, { deleted: true, fixT: FIX_T }]])
     expect(await memory.get(null, TARGET)).toBeUndefined()
     expect((await memory.list(null)).size).toBe(0)
+  })
+
+  it('matches the DynamoDB store: what a delete says of the capture, and the first value of each', async () => {
+    const memory = createMemoryRevisionStore()
+    const deleted = async (tripId: string, ...captures: Parameters<typeof memory.record>[1][]) => {
+      for (const capture of captures) await memory.record(revision({ tripId }), capture)
+      return memory.get(tripId, TARGET)
+    }
+    const located = { t: FIX_T, located: true }
+    const unlocated = { t: FIX_T, located: false }
+    expect(await deleted('located', located, undefined)).toEqual({ deleted: true, fixT: FIX_T })
+    expect(await deleted('unlocated', undefined, unlocated, located)).toEqual({ deleted: true, fixT: null })
+    expect(await deleted('older', { t: FIX_T }, { t: FIX_T + 1 })).toEqual({ deleted: true, captureT: FIX_T })
+    await memory.recordDeletedFix('older', TARGET, null)
+    expect(await memory.get('older', TARGET)).toEqual({ deleted: true, captureT: FIX_T, fixT: null })
+    await memory.record(revision({ tripId: 'edited', type: 'event_edit', text: 'fixed' }), located)
+    expect(await memory.get('edited', TARGET)).toEqual({ deleted: false, text: 'fixed' })
   })
 
   it('keeps a capture time that arrives before its delete', async () => {

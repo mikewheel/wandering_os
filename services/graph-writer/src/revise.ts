@@ -34,7 +34,7 @@ interface DeleteOutcome {
   refused?: boolean
   type?: CanonicalType
   recomputed?: RecomputedTrip
-  fixT?: number
+  fixT?: number | null
   staysRemoved?: string[]
 }
 
@@ -100,14 +100,16 @@ async function deleteReplies(
 /**
  * Remove an event's node as its delete would, whether or not the node is in
  * the graph: the spines are rejoined, its anchors move and the trip's pointers
- * are recomputed. Used for a bot reply whose question has a delete.
+ * are recomputed. Used for a bot reply whose question has a delete. A reply
+ * has no coordinates, so no stay goes with it, and the question's row in the
+ * ledger stands for both.
  */
 export async function removeEvent(
   tripId: string | null,
   eventId: string,
   ports: WriterPorts,
 ): Promise<void> {
-  await deleteTarget(tripId, eventId, { deleted: true }, ports)
+  await deleteTarget(tripId, eventId, { deleted: true, fixT: null }, ports)
 }
 
 /** Whether the merged revision gives its target a new time or place. */
@@ -160,14 +162,17 @@ async function editTarget(
 
 /**
  * Returns false when the target's type cannot be deleted. A target captured
- * with coordinates takes the stays around it along (shared/src/stays.ts). Its
- * capture time goes to the ledger before any stay is looked for: a stay stored
+ * with coordinates takes the stays around it along (shared/src/stays.ts). The
+ * ledger holds its capture time before any stay is looked for: a stay stored
  * at the same moment by the derived-topic trigger then reads the time after
- * its own commit, so one side or the other removes it. Time and coordinates
- * come from the event as the API received it, because Flink computed the
+ * its own commit, so one side or the other removes it.
+ *
+ * The API stores that time with the delete. Where the ledger still lacks it,
+ * it is stored here, from the event as the API received it: Flink computed the
  * stays from events as captured, and the node holds any later edit. The node
- * stands in for a row without them; an older row gets `located` before an
- * edit first changes the node's place (moveTarget, writeEnvelope).
+ * stands in for an `EV#` row without the time or `located`; an older row gets
+ * `located` before an edit first changes the node's place (moveTarget,
+ * writeEnvelope).
  */
 async function deleteTarget(
   tripId: string | null,
@@ -175,20 +180,22 @@ async function deleteTarget(
   revision: EventRevision,
   ports: WriterPorts,
 ): Promise<boolean> {
-  const capture = await ports.ledger.captureOf(eventId)
+  const capture = revision.fixT === undefined ? await ports.ledger.captureOf(eventId) : undefined
   const outcome = await ports.graph.transaction(async (run): Promise<DeleteOutcome> => {
     const target = await findTarget(run, tripId, eventId)
     const type = target?.type
     if (type !== undefined && !canDelete(type)) return { refused: true }
-    // A redelivered delete finds the node gone and the time already stored.
     let fixT = revision.fixT
-    if (target && (capture.located ?? coordinatesOf(target) !== null)) {
-      fixT = capture.t ?? target.t
+    if (target && capture) {
+      const located = capture.located ?? coordinatesOf(target) !== null
+      fixT = located ? (capture.t ?? target.t) : null
       await ports.revisions.recordDeletedFix(tripId, eventId, fixT)
     }
+    const removeStays = async () =>
+      typeof fixT === 'number' ? await removeStaysAround(run, tripId, fixT) : []
     if (tripId === null) {
       if (type !== undefined) await removeNode(run, eventId)
-      return { fixT, staysRemoved: fixT === undefined ? [] : await removeStaysAround(run, null, fixT) }
+      return { fixT, staysRemoved: await removeStays() }
     }
     if (target) {
       await rejoinSpines(run, tripId, eventId)
@@ -196,7 +203,7 @@ async function deleteTarget(
       await removeEmptyDay(run, eventId)
       await removeNode(run, eventId)
     }
-    const staysRemoved = fixT === undefined ? [] : await removeStaysAround(run, tripId, fixT)
+    const staysRemoved = await removeStays()
     // Recomputed even when the node is already gone: a crash after the graph
     // transaction leaves the ledger pointing to a node that no longer exists.
     return { recomputed: await recomputeTrip(run, tripId), type, fixT, staysRemoved }
@@ -206,7 +213,7 @@ async function deleteTarget(
     if (outcome.recomputed) await ports.ledger.replaceRecomputed(tripId, outcome.recomputed)
     if (outcome.type) await ports.ledger.incrementTripCount(tripId, labelForType(outcome.type), -1)
   }
-  await recordRemovedStays(ports, { tripId, eventId }, outcome.staysRemoved ?? [], outcome.fixT)
+  await recordRemovedStays(ports, { tripId, eventId }, outcome.staysRemoved ?? [], outcome.fixT ?? undefined)
   return true
 }
 

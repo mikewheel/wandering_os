@@ -84,10 +84,13 @@ In the `AWS/WAFV2` metrics, the `WebACL` dimension is the name CloudFormation gi
 | | `LivePublisherFn` | `PublisherFn` |
 | --- | --- | --- |
 | Source | [services/live-publisher](../../services/live-publisher/README.md) | [services/publisher](../../services/publisher/README.md) |
-| Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored, and each `trip_delete` before it writes the batch. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
+| Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored, a `trip_delete` before it writes the batch, and an edit or delete also when that write fails. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
 | Writes | Pages of trips that received events, at most every 45 s per trip. A trip held until it ends gets its first page from its `trip_end` batch | Every file of one trip |
 
-Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down. Live updates stop: the graph-writer forwards nothing it could not store, Lambda sends its failed batches to the dead-letter queue after 10 retries, and those events reach the pages only after `just replay`. A `trip_delete` is the exception: the graph-writer forwards it before it writes the batch, on every retry, and `LivePublisherFn` takes the page down from the trip's tombstone in the ledger.
+Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down. A page built from the archive keeps the stays it shows, because stays are not archived. New events stop reaching the pages: the graph-writer forwards an event once it has stored it, Lambda sends its failed batches to the dead-letter queue after 10 retries, and those events reach the pages only after `just replay`. What the owner changes or removes still reaches them, because the publishers read it from the ledger and the graph-writer forwards it on every retry:
+
+- a `trip_delete`, before it writes the batch. `LivePublisherFn` takes the page down from the trip's tombstone.
+- the edits and deletes of a batch it could not write. `LivePublisherFn` rebuilds the page with them from the archive, and clears a deleted event's files from CloudFront. `PublisherFn` deletes such files from the bucket only.
 
 ### The schedule
 

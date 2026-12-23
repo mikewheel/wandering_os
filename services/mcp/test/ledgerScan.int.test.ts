@@ -132,18 +132,16 @@ describe.skipIf(!dockerUp)('ledger scan (DynamoDB Local)', () => {
       }),
     )
     const revisions = createDdbRevisionStore(ddb, TABLE)
-    // a deleted fix the graph-writer has handled, and a note it has not
-    await revisions.record(revision(1, 'test-open', {}))
-    await revisions.recordDeletedFix('test-open', uuid(1), FIX_T)
+    // a deleted fix, and a delete that arrived before its event
+    await revisions.record(revision(1, 'test-open', {}), { t: FIX_T, located: true })
     await revisions.record(revision(2, 'test-open', {}))
-    // its time edited, then deleted
+    // its time edited, then deleted; its `EV#` row does not say whether it had coordinates
     await revisions.record(
       revision(3, 'test-held', { type: 'event_edit', meta: { newCreatedAt: '2026-07-10T18:00:00Z' } }),
     )
-    await revisions.record(revision(3, 'test-held', {}))
-    // its place cleared, then deleted; DynamoDB stores the cleared place as NULL
-    await revisions.record(revision(4, null, { type: 'event_edit', meta: { place: null } }))
-    await revisions.record(revision(4, null, {}))
+    await revisions.record(revision(3, 'test-held', {}), { t: FIX_T })
+    // captured without coordinates, which DynamoDB stores as NULL
+    await revisions.record(revision(4, null, {}), { t: FIX_T, located: false })
     // a new caption, and no delete
     await revisions.record(revision(5, 'test-open', { type: 'event_edit', text: 'a better caption' }))
   }, 480_000)
@@ -175,8 +173,8 @@ describe.skipIf(!dockerUp)('ledger scan (DynamoDB Local)', () => {
     expect([...deletedEvents].sort((a, b) => a.eventId.localeCompare(b.eventId))).toEqual([
       { eventId: uuid(1), tripId: 'test-open', fixT: FIX_T },
       { eventId: uuid(2), tripId: 'test-open' },
-      { eventId: uuid(3), tripId: 'test-held', createdAt: '2026-07-10T18:00:00.000Z' },
-      { eventId: uuid(4), tripId: null, place: null },
+      { eventId: uuid(3), tripId: 'test-held', captureT: FIX_T },
+      { eventId: uuid(4), tripId: null, fixT: null },
     ])
   })
 

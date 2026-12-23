@@ -62,7 +62,7 @@ flowchart TB
   b_fn -- "append or splice NEXT + TRACK" --> b_neo
   b_fn -- "@bot note -> job" --> b_bot
   b_fn -- "graphedAt + chain pointers" --> b_ddb
-  b_fn -- "each record once stored, trip_delete first" --> b_graphed
+  b_fn -- "each record once stored, trip_delete first, edits and deletes also when the write fails" --> b_graphed
 
   c_topic -- "GPS fixes (source)" --> c_flink
   c_flink -- "stays + stats, deterministic IDs" --> c_topic2

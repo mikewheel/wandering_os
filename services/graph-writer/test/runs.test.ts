@@ -260,14 +260,18 @@ describe('the log and the forward', () => {
     expect(forwarded.map((value) => (JSON.parse(value) as Envelope).eventId)).toEqual([eid(1), eid(2), eid(3)])
   })
 
-  it('forwards the records before a run that fails, which leaves no trace in the ledger', async () => {
+  it('forwards the records before a run that fails and the delete behind it, and leaves no trace of the run in the ledger', async () => {
     const { handler, memory, forwarded, lines, steps } = start({ failTransaction: 2 })
-    await expect(handler(kafkaBatch([event(0, 'note'), fix(1), fix(2), fix(3)]))).rejects.toThrow(
+    const deletion = event(4, 'event_delete', { meta: { targetEventId: eid(1) } })
+    await expect(handler(kafkaBatch([event(0, 'note'), fix(1), fix(2), fix(3), deletion]))).rejects.toThrow(
       'ServiceUnavailable',
     )
-    expect(forwarded.map((value) => (JSON.parse(value) as Envelope).eventId)).toEqual([eid(0)])
+    expect(forwarded.map((value) => (JSON.parse(value) as Envelope).eventId)).toEqual([eid(0), eid(4)])
     expect(steps).toEqual(['commit', 'pointers', 'count Note 1', 'graphed'])
     expect(memory.trips.get(TRIP)?.lastEventId).toBe(eid(0))
-    expect(lines.at(-1)).toMatchObject({ msg: 'record failed', eventId: eid(1), offset: 1 })
+    expect(lines.slice(-2)).toMatchObject([
+      { msg: 'record failed', eventId: eid(1), offset: 1 },
+      { msg: 'revision forwarded', eventId: eid(4), offset: 4 },
+    ])
   })
 })
