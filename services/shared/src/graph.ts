@@ -44,11 +44,11 @@ export function graphConfigFromEnv(env: Record<string, string | undefined> = pro
 
 export interface GraphClientOptions {
   /**
-   * How long to wait for a server that does not answer, in milliseconds (aura
-   * only). It limits each attempt to connect and the time in which a call is
-   * tried again. The last try can start a few seconds after that. A query that
-   * the server is working on is not cut short. Without the option, a call
-   * waits for 30 seconds or more.
+   * How long to try to reach the server, in milliseconds (aura only). It
+   * limits each attempt to connect and the time in which a call is tried
+   * again. The last try can start a few seconds after that. A query that was
+   * sent is not cut short, also when the server has gone silent. Without the
+   * option, a call waits for 30 seconds or more.
    */
   giveUpAfterMs?: number
 }
