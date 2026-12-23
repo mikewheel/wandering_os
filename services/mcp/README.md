@@ -106,8 +106,8 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 
 | Data | Treatment |
 |---|---|
-| Coordinates in a drop zone | Set to null; the rest of the event stays |
-| Coordinates in a mask zone | Moved to the zone's decoy point |
+| Coordinates in a drop zone | Set to null, with the altitude and accuracy; the rest of the event stays |
+| Coordinates in a mask zone | Moved to the zone's decoy point; the altitude and accuracy are set to null |
 | Stays and `query_graph` rows within 250 m of a zone | Treated as inside the zone |
 | Routes | Drop-zone points removed; a run of masked points becomes one |
 | Device metadata (`idfv`, `battery*`, `thermal*`, `lowPowerMode`, `systemVersion`, `model`) | Removed at any depth |

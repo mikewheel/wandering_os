@@ -151,6 +151,13 @@ describe.each(['friend', 'public', undefined] as const)('get_event outside every
       expect(JSON.parse(answer.text)).toEqual({ event: inTrip.node, labels: ['Event'] })
     }
   })
+
+  it('an event of a visible trip inside a privacy zone comes without its place, altitude and accuracy', async () => {
+    const inTrip = { node: nodeOf('note'), labels: ['Event', 'Note', 'Geo'], tripId: TRIP }
+    const answer = await getEvent(role, inTrip, [HOME])
+    const { event } = JSON.parse(answer.text) as { event: Row }
+    expect(event).toEqual({ ...inTrip.node, lat: null, lon: null, alt: null, hAcc: null })
+  })
 })
 
 describe('get_event outside every trip, owner tier', () => {

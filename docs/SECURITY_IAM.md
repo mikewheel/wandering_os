@@ -157,7 +157,7 @@ A token in a URL can end up in request logs and shell history, so use the header
 
 Friends and anonymous visitors never receive:
 
-- coordinates inside a privacy zone
+- coordinates inside a privacy zone, or the altitude and accuracy measured there
 - device metadata
 - the original video and audio files, which can carry GPS data. Trip pages play a copy of each voice note and video without its metadata, and show a video's cover art re-encoded without EXIF
 - deleted events and the bot replies to them
