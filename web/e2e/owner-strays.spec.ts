@@ -167,6 +167,30 @@ test('the owner edits a long stray from the homepage, starting from its whole te
   }
 })
 
+test("a note's text that arrives late opens no editor over the caption the owner is typing", async ({ page }) => {
+  await mockSiteAndApi(page)
+  let answer!: () => void
+  const held = new Promise<void>((resolve) => (answer = resolve))
+  await page.route(`**/mock-api/v1/events/${NOTE.eventId}`, async (route) => {
+    await held
+    await route.fallback()
+  })
+  await page.goto(OWNER_URL)
+  const editNote = rowOf(page, EXCERPT).getByRole('button', { name: /^(Edit note|Loading…)$/ })
+  await editNote.click()
+  await expect(editNote).toHaveText('Loading…')
+
+  await rowOf(page, PHOTO.text!).getByRole('button', { name: 'Edit caption' }).click()
+  const caption = page.getByRole('dialog', { name: 'Edit caption' }).getByRole('textbox')
+  await expect(caption).toBeFocused()
+  await caption.fill('Typed before')
+  answer()
+  await expect(editNote).toHaveText('Edit note')
+  await page.keyboard.type(' and after')
+  await expect(caption).toHaveValue('Typed before and after')
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+})
+
 test('the owner edits a caption from its map popup, which shows the new caption in place', async ({
   page,
   browserName,
