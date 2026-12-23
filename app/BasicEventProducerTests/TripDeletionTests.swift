@@ -1,3 +1,4 @@
+import SwiftData
 import XCTest
 @testable import BasicEventProducer
 
@@ -446,9 +447,31 @@ final class TripDeletionTests: XCTestCase {
         relaunch()
 
         XCTAssertEqual(deletions.count, 0)
+        XCTAssertEqual(events(of: trip).count, 0)
         XCTAssertTrue(trips.isDeleted(trip.id))
         XCTAssertNil(trips.deletionOffer(for: trip.id))
         XCTAssertEqual(trips.trip(on: trip.startedAt)?.id, trip.id, "a library item from its dates still joins it")
+    }
+
+    /// The app can be stopped after any save, and starts from what it saved.
+    func testTheAnswerAndTheRemovalAreSavedTogether() async {
+        let trip = endedTrip()
+        let context = store.context
+        var saves: [(isAccepted: Bool, eventsLeft: Int)] = []
+        let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: context,
+                                                              queue: nil) { _ in
+            MainActor.assumeIsolated {
+                let saved = (try? ModelContext(context.container).fetch(FetchDescriptor<Event>())) ?? []
+                saves.append((isAccepted: saved.contains { $0.type == .tripDelete && $0.status == .sent },
+                              eventsLeft: saved.filter { $0.type != .tripDelete }.count))
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        await producer.deleteTrip(trip.id)?.value
+
+        XCTAssertEqual(saves.filter(\.isAccepted).map(\.eventsLeft).max(), 0)
+        XCTAssertEqual(saves.filter { !$0.isAccepted }.map(\.eventsLeft).min(), 2)
     }
 
     // MARK: Refused
