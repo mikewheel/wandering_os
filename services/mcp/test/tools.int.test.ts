@@ -14,7 +14,7 @@ import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import type { LedgerScanSource } from '../src/ledgerScan.js'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
 import { containsZoneCoord } from '../src/scrub.js'
-import { ledgerOf } from './ledger.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * §15 MCP integration row, same pattern as the graph-writer harness: seed a
@@ -103,6 +103,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     server = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => [ZONE] },
+      deletedEvents: noDeletes,
       hiddenTrips: hiddenTripsFor(undefined, showsTrip),
       presign: async (s3Key) => {
         presigned.push(s3Key)
@@ -117,6 +118,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     ownerServer = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => [ZONE] },
+      deletedEvents: noDeletes,
       hiddenTrips: { load: async () => new Set<string>() },
       presign: async (s3Key) => `https://assets.test/${s3Key}`,
       role: 'owner',
@@ -174,6 +176,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const tierServer = createWosMcpServer({
       graph,
       zones: { load: async () => [ZONE] },
+      deletedEvents: noDeletes,
       hiddenTrips: hiddenTripsFor(role, ledger),
       presign: async (s3Key) => `https://assets.test/${s3Key}`,
       role,
@@ -651,6 +654,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const owner = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => [ZONE] },
+      deletedEvents: noDeletes,
       hiddenTrips: hiddenTripsFor('owner', ledgerOf([[hiddenTrip, 'hidden']])),
       presign: async (s3Key) => `https://assets.test/${s3Key}`,
       role: 'owner',
@@ -742,6 +746,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const friendServer = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => [ZONE] },
+      deletedEvents: noDeletes,
       hiddenTrips: { load: async () => new Set<string>() },
       presign: async (s3Key) => `https://assets.test/${s3Key}`,
       role: 'friend',

@@ -17,6 +17,7 @@ import {
   type TokenEntry,
 } from '@wos/shared'
 import { loadTokensFromSsm } from './auth.js'
+import { createDeletedEventSource } from './deletedEvents.js'
 import { hiddenTripsFor } from './hiddenTrips.js'
 import {
   cachedLedgerScanSource,
@@ -213,15 +214,18 @@ export interface RoleServerDeps {
 
 /**
  * Builds the server for one request in the caller's role: hidden and deleted
- * trips are withheld from every role, and held trips and trips the ledger
- * scan does not know from every role but `owner`.
+ * trips and deleted events are withheld from every role, and held trips and
+ * trips the ledger scan does not know from every role but `owner`. The
+ * servers share one lookup of the deleted events, so it runs once per scan.
  */
 export function createRoleServerFactory(deps: RoleServerDeps): (role: WosRole) => McpServer {
+  const deletedEvents = createDeletedEventSource(deps.graph, deps.ledger)
   return (role) =>
     createWosMcpServer({
       graph: deps.graph,
       zones: deps.zones,
       hiddenTrips: hiddenTripsFor(role, deps.ledger),
+      deletedEvents,
       presign: deps.presign,
       log: deps.log,
       role,

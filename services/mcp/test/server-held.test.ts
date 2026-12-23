@@ -6,7 +6,7 @@ import type { TripVisibilityState } from '@wos/shared'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
 import { hiddenTripsFor, mcpWithheldReason } from '../src/hiddenTrips.js'
 import type { LedgerScanSource } from '../src/ledgerScan.js'
-import { ledgerOf } from './ledger.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * A trip that started with "Publish while live" off is held until it ends
@@ -126,6 +126,7 @@ async function answer(role: WosRole, state: StateRow | undefined, graph: Graph, 
   const server = createWosMcpServer({
     graph,
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     hiddenTrips: hiddenTripsFor(role, ledgerWith(state)),
     presign: async (key) => `https://stub/${key}`,
     role,

@@ -11,7 +11,9 @@ import type { WosRole } from './server.js'
  * Port for the takedown overlay (UNPUBLISH plan step 4): the set of tripIds
  * this caller may not see. Injected — like ZoneSource — so scrub/tool tests
  * never need DDB. The ledger is authoritative on purpose: a graph property
- * would not survive `just replay`.
+ * would not survive `just replay`. It covers whole trips; the deleted events
+ * of the trips a caller may see come from the same scan of the ledger, through
+ * `DeletedEventSource` (deletedEvents.ts).
  */
 export interface HiddenTripSource {
   load(): Promise<Set<string>>

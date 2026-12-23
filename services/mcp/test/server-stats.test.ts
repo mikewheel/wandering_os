@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
+import { noDeletes } from './ledger.js'
 
 /**
  * graph://stats counts nodes by label and edges by type. For friends and
@@ -57,6 +58,7 @@ async function readStats(
   const server = createWosMcpServer({
     graph,
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     hiddenTrips,
     presign: async (key) => `https://stub/${key}`,
     role,

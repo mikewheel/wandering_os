@@ -508,4 +508,45 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
     expect(result.statusCode).toBe(200)
     expect(scans).toBe(1)
   })
+
+  it('withholds a deleted event from every caller, with one lookup for the requests of a scan', async () => {
+    const note = { eventId: '0197d2a6-0000-4000-8000-0000000000aa', type: 'note', t: 1, text: 'deleted' }
+    let lookups = 0
+    const deletingHandler = createMcpHandler(
+      makeDeps({
+        createServer: createRoleServerFactory({
+          graph: {
+            // the note: found by the lookup, and by get_event unless its query leaves the note out
+            read: async (_cypher, params) => {
+              if (params?.deleted) {
+                lookups += 1
+                return [{ properties: note, tripId: OPEN }]
+              }
+              return (params?.gone as string[]).includes(note.eventId)
+                ? []
+                : [{ event: note, labels: ['Event', 'Note'], tripId: OPEN }]
+            },
+          },
+          zones: { load: async () => [] },
+          ledger: ledgerOf([[OPEN, null]], [{ eventId: note.eventId, tripId: OPEN, moved: false }]),
+          presign: async (key) => `https://stub/${key}`,
+        }),
+        publicAccess: true,
+      }),
+    )
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'get_event', arguments: { eventId: note.eventId } },
+    })
+    for (const token of [undefined, FRIEND_TOKEN, OWNER_TOKEN]) {
+      const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {}
+      const result = bodyOf(await deletingHandler(makeEvent({ body, headers })))
+      expect(result).toMatchObject({
+        result: { isError: true, content: [{ text: `no event ${note.eventId} is available` }] },
+      })
+    }
+    expect(lookups).toBe(1)
+  })
 })

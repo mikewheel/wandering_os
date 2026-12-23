@@ -6,7 +6,7 @@ import type { TripVisibilityState } from '@wos/shared'
 import { createWosMcpServer, type WosRole } from '../src/server.js'
 import { hiddenTripsFor, mcpWithheldReason } from '../src/hiddenTrips.js'
 import type { LedgerScanSource } from '../src/ledgerScan.js'
-import { ledgerOf } from './ledger.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * A trip removed by trip_delete is withheld as `deleted` through its ledger
@@ -122,6 +122,7 @@ async function answers(
   const server = createWosMcpServer({
     graph: { read: async (cypher, params) => rows(cypher, params) },
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     hiddenTrips: hiddenTripsFor(role, ledgerWith(state)),
     presign: async (key) => `https://stub/${key}`,
     role,

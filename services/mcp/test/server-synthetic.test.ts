@@ -4,7 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
-import { ledgerOf } from './ledger.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * Synthetic (smoke) events carry the `:Synthetic` label (graph-writer
@@ -45,6 +45,7 @@ async function withClient(
     zones: { load: async () => [] },
     // the ledger shows the trip these tests ask about
     hiddenTrips: hiddenTripsFor(role, ledgerOf([[TRIP, null]])),
+    deletedEvents: noDeletes,
     presign: async (key) => `https://stub/${key}`,
     role,
   }

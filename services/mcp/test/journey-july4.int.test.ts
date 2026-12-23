@@ -34,7 +34,7 @@ import { publishTrip } from '../../publisher/src/core.js'
 import { memoryWebWriter } from '../../publisher/test/helpers.js'
 import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer } from '../src/server.js'
-import { ledgerOf } from './ledger.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * July 4th end-to-end journey (the route, verbatim from the field plan):
@@ -595,6 +595,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     server = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => ZONES },
+      deletedEvents: noDeletes,
       hiddenTrips: hiddenTripsFor(undefined, ledgerOf([[TRIP, null]])),
       presign: async (s3Key) => `https://assets.test/${s3Key}?X-Amz-Expires=900`,
     })
@@ -784,6 +785,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     const owner = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => ZONES },
+      deletedEvents: noDeletes,
       hiddenTrips: { load: async () => new Set<string>() },
       presign: async (s3Key) => `https://assets.test/${s3Key}?X-Amz-Expires=900`,
       role: 'owner',

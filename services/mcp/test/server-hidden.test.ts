@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { createWosMcpServer, type WosMcpDeps } from '../src/server.js'
+import { noDeletes } from './ledger.js'
 
 /**
  * UNPUBLISH plan step 4: MCP answers about a hidden trip exactly as it would
@@ -43,6 +44,7 @@ async function withClient(
 ): Promise<void> {
   const server = createWosMcpServer({
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     presign: async (key) => `https://stub/${key}`,
     ...deps,
   })
