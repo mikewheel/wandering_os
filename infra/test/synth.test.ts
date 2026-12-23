@@ -471,6 +471,23 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     )
   })
 
+  // It leaves out what the owner has deleted, which the ledger knows.
+  it.each([
+    ['api', 'ConsumeFn'],
+  ])('lets the %s stack\'s %s read the ledger, and change nothing in it', (stack, name) => {
+    const template = templates[stack]!
+    const [, fn] = Object.entries(template.findResources('AWS::Lambda::Function')).find(([id]) => id.startsWith(name))!
+    expect(JSON.stringify(fn.Properties.Environment.Variables.WOS_LEDGER_TABLE)).toContain('LedgerTable')
+    const roleId = fn.Properties.Role['Fn::GetAtt'][0] as string
+    const actions = Object.values(template.findResources('AWS::IAM::Policy'))
+      .filter((policy) => JSON.stringify(policy.Properties.Roles).includes(`"${roleId}"`))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: string | string[]; Resource: unknown }[])
+      .filter((statement) => JSON.stringify(statement.Resource).includes('LedgerTable'))
+      .flatMap((statement) => statement.Action)
+    expect(actions).toContain('dynamodb:GetItem')
+    expect(actions.filter((action) => /Put|Update|Delete|Write/.test(action))).toEqual([])
+  })
+
   it('gives the trips λ its exact statement list, and lets API Gateway invoke it on its own paths only', () => {
     const fns = templates.api!.findResources('AWS::Lambda::Function')
     const [tripsId, trips] = Object.entries(fns).find(

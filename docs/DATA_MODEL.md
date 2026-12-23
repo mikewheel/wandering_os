@@ -190,7 +190,7 @@ This is an ordinary `note`. Because its text starts with `@bot`, the graph-write
 
 The reply's `eventId` is a hash of the question's id (`botReplyIdFor` in `services/shared`), so a repeated job produces the same event. In the graph, the reply node keeps the question's id as `replyTo` (a node stored before that property was added may lack it), and it has a `REPLIES_TO` edge to the question when the question was stored first. A delete of the question deletes the reply too.
 
-The responder also writes an inbox row, which the phone fetches through `GET /v1/consume`. The sort key is the reply's `seq`, and rows expire after 30 days:
+The responder also writes an inbox row, which the phone fetches through `GET /v1/consume`. The route leaves out a reply that was deleted, by itself or with its question or trip. The sort key is the reply's `seq`, and rows expire after 30 days:
 
 ```json
 { "pk": "INBOX", "sk": "01KX6NRT8Q2W4E6R8T0Y2A4C6E", "envelope": { "…": "the reply" }, "ttl": 1786371341 }
