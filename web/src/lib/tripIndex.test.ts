@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   fixtureTripLinks,
   loadTripLinks,
-  mergeTripLinks,
   publishedTripLinks,
   type TripLink,
 } from './tripIndex'
@@ -108,51 +107,31 @@ describe('fixtureTripLinks', () => {
   })
 })
 
-describe('mergeTripLinks', () => {
-  it('keeps published trips first and dedupes by path (first wins)', () => {
-    const published: TripLink[] = [
-      { path: 'trips/jp-2026', name: 'Japan', status: 'live' },
-    ]
-    const fixtures: TripLink[] = [
-      { path: 'fixtures/sf-live', name: 'Fixture', status: 'live' },
-      { path: 'trips/jp-2026', name: 'Duplicate', status: 'archived' },
-    ]
-    expect(mergeTripLinks(published, fixtures)).toEqual([
-      { path: 'trips/jp-2026', name: 'Japan', status: 'live' },
-      { path: 'fixtures/sf-live', name: 'Fixture', status: 'live' },
-    ])
-  })
-})
-
 describe('loadTripLinks', () => {
   const jsonResponse = (body: unknown) =>
     ({ ok: true, json: async () => body }) as Response
 
-  it('reads trips/index.json alongside fixtures/index.json, published first', async () => {
-    const fetchFn = vi.fn(async (url: RequestInfo | URL) =>
-      String(url).endsWith('trips/index.json')
-        ? jsonResponse(publishedIndex)
-        : jsonResponse(fixturesIndex),
+  /** Answers `trips/index.json` with `published` (404 without one), and `fixtures/index.json` with the sample trips. */
+  const serve = (published?: unknown) =>
+    vi.fn(async (url: RequestInfo | URL) =>
+      String(url).endsWith('fixtures/index.json')
+        ? jsonResponse(fixturesIndex)
+        : published === undefined
+          ? ({ ok: false } as Response)
+          : jsonResponse(published),
     ) as unknown as typeof fetch
+
+  it('lists the published trips, without the sample trips', async () => {
+    const fetchFn = serve(publishedIndex)
     const links = await loadTripLinks('/', fetchFn)
-    expect(fetchFn).toHaveBeenCalledWith('/trips/index.json')
-    expect(fetchFn).toHaveBeenCalledWith('/fixtures/index.json')
-    expect(links.map((t) => t.path)).toEqual([
-      'trips/jp-2026',
-      'trips/sf-2026',
-      'fixtures/sf-archived',
-      'fixtures/sf-live',
-    ])
+    expect(links.map((t) => t.path)).toEqual(['trips/jp-2026', 'trips/sf-2026'])
+    expect(vi.mocked(fetchFn).mock.calls).toEqual([['/trips/index.json']])
   })
 
-  it('still lists fixtures when the published index is missing (and vice versa)', async () => {
-    const fetchFn = vi.fn(async (url: RequestInfo | URL) =>
-      String(url).endsWith('trips/index.json')
-        ? ({ ok: false } as Response)
-        : jsonResponse(fixturesIndex),
-    ) as unknown as typeof fetch
-    const links = await loadTripLinks('/', fetchFn)
-    expect(links.map((t) => t.path)).toEqual(['fixtures/sf-archived', 'fixtures/sf-live'])
+  it('lists the sample trips when no trip is published', async () => {
+    const samples = ['fixtures/sf-archived', 'fixtures/sf-live']
+    expect((await loadTripLinks('/', serve())).map((t) => t.path)).toEqual(samples)
+    expect((await loadTripLinks('/', serve({ trips: [] }))).map((t) => t.path)).toEqual(samples)
   })
 
   it('returns [] when both fetches fail outright', async () => {

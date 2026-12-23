@@ -24,8 +24,7 @@ export function FooterPrompts({ currentTripPath, mcpUrl = '' }: FooterPromptsPro
   const connectCmd = `claude mcp add --transport http wandering-os ${mcpEndpoint}`
   const CONNECT_IDX = PROMPTS.length
 
-  // Published trips (trips/index.json, publisher-maintained) merged with the
-  // committed fixtures index — either may be absent, the switcher just shrinks.
+  // The published trips, or the sample trips when none is published.
   useEffect(() => {
     let cancelled = false
     loadTripLinks(import.meta.env.BASE_URL)
@@ -81,7 +80,7 @@ export function FooterPrompts({ currentTripPath, mcpUrl = '' }: FooterPromptsPro
           </p>
         </div>
       </section>
-      {trips.length > 1 && (
+      {trips.some((t) => t.path !== currentTripPath) && (
         <nav className="trip-switcher" aria-label="Other trips">
           <h2>Trips</h2>
           <ul>
