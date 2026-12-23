@@ -9,6 +9,7 @@ import {
   resolveSecretEnv,
 } from '@wos/shared'
 import {
+  GRAPH_WAIT_MS,
   createArchiveTripSource,
   createFallbackTripSource,
   createGraphTripSource,
@@ -47,7 +48,8 @@ export function portsFromEnv(env: Record<string, string | undefined> = process.e
   const archiveBucket = env.WOS_ARCHIVE_BUCKET
   let source: TripSource | undefined
   if (graphConfigured) {
-    source = createGraphTripSource(createGraphClient(graphConfigFromEnv(env)))
+    const graph = createGraphClient(graphConfigFromEnv(env), { giveUpAfterMs: GRAPH_WAIT_MS })
+    source = createGraphTripSource(graph)
   }
   if (archiveBucket) {
     const archive = createArchiveTripSource(createS3ArchiveReader(s3, archiveBucket))

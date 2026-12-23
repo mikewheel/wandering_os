@@ -1,3 +1,4 @@
+import { createServer, type AddressInfo, type Socket } from 'node:net'
 import {
   GetObjectCommand,
   ListObjectsV2Command,
@@ -145,6 +146,29 @@ describe('just publish over trips that friends may not see yet', () => {
     await publish(['--trip', HELD, '--from-archive'])
     expect(printed).toContain(withheldMessage({ tripId: HELD, reason: 'held', deletedObjects: 0 }))
     expect([...web.keys()]).toEqual([])
+  })
+
+  it('waits five seconds for a graph that does not answer, then publishes from the archive', async () => {
+    const sockets: Socket[] = []
+    const silent = createServer((socket) => void sockets.push(socket.on('error', () => {})))
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+    vi.stubEnv('WOS_GRAPH_URI', `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const published = vi.fn()
+      void publish(['--trip', VISIBLE]).then(published, published)
+      await vi.advanceTimersByTimeAsync(4_900)
+      expect(published).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(published.mock.calls).toEqual([[undefined]])
+      expect(JSON.parse(web.get(`trips/${VISIBLE}/data.json`)!).events).toMatchObject([
+        { text: `a note in ${VISIBLE}` },
+      ])
+    } finally {
+      vi.useRealTimers()
+      for (const socket of sockets) socket.destroy()
+      silent.close()
+    }
   })
 
   it('--atlas leaves out the held trip and the one without a trip_start', async () => {

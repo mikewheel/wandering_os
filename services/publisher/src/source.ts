@@ -216,6 +216,13 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
 // S3-archive source
 // ---------------------------------------------------------------------------
 
+/**
+ * How long a publish waits for a graph that does not answer before it reads
+ * the archive instead, in milliseconds. The driver alone would wait for 30
+ * seconds or more, and an edit or delete reaches the page only after that.
+ */
+export const GRAPH_WAIT_MS = 5_000
+
 /** The archive as the source needs it — S3 in production, in-memory in tests. */
 export interface ArchiveReader {
   /** keys of `events/…/event.json` objects */

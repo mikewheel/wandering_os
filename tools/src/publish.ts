@@ -31,6 +31,7 @@ import {
   type GraphClient,
 } from '@wos/shared'
 import {
+  GRAPH_WAIT_MS,
   createArchiveStraySource,
   createArchiveTripLister,
   createArchiveTripSource,
@@ -150,7 +151,7 @@ export async function publish(argv: string[]): Promise<void> {
   let strays: StraySource | undefined
   let trips: TripLister | undefined
   if (graphConfigured) {
-    graph = createGraphClient(graphConfigFromEnv(env))
+    graph = createGraphClient(graphConfigFromEnv(env), { giveUpAfterMs: GRAPH_WAIT_MS })
     source = createGraphTripSource(graph)
     strays = createGraphStraySource(graph)
     trips = createGraphTripLister(graph)
