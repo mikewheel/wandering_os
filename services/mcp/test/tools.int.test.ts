@@ -1107,7 +1107,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         eventId: eid(base + 3),
         type: 'location',
         tripId: heldTrip,
-        createdAt: heldAt(120),
+        createdAt: heldAt(86_400), // the next day
         meta: { lat: 45.51, lon: -122.68 },
       }),
     ]
@@ -1122,7 +1122,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
       expect(await countsOf(friend.client)).toEqual(before.friend)
       const share = beyond(await countsOf(owner.client), before.owner)
-      expect(share).toMatchObject({ Trip: 1, Day: 1, Event: 4, Geo: 2, INCLUDES: 4, COVERS: 1, NEXT: 3, TRACK: 1 })
+      expect(share).toMatchObject({ Trip: 1, Day: 2, Event: 4, Geo: 2, INCLUDES: 4, COVERS: 2, NEXT: 4, TRACK: 1 })
       // A trip that friends may see counts for them as it does for the owner.
       expect(beyond(await countsOf(friendOnceReleased.client), before.friend)).toEqual(share)
     } finally {
