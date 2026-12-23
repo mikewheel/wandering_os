@@ -129,7 +129,8 @@ test('a hidden trip: a visitor sees the failure and the gear, and no Re-publish'
 
   const alert = page.getByRole('alert')
   await expect(alert).toContainText(`Couldn't load “trips/${TRIP_ID}”`)
-  await expect(alert).toContainText('Try the archived fixture or the live fixture.')
+  await expect(alert).toContainText('Reload the page to try again, or see all trips.')
+  await expect(alert.getByRole('link')).toHaveAttribute('href', '/')
   await expect(page.getByRole('button', { name: 'Owner mode' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
   await expect(page.getByText(/Re-publish|unpublished/)).toHaveCount(0)
