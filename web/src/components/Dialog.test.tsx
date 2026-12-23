@@ -509,8 +509,10 @@ describe('Dialog and the page behind it', () => {
   })
 
   describe('in a browser with a visual viewport', () => {
-    // A phone in portrait. jsdom lays nothing out: `clientHeight` is 0 there.
+    // A phone in portrait. jsdom lays nothing out: `clientHeight` is 0 there,
+    // and it has no `scrollIntoView`.
     const page = { clientHeight: 667 }
+    const scrollIntoView = vi.fn()
     let viewport: EventTarget & Record<'offsetLeft' | 'offsetTop' | 'width' | 'height' | 'scale', number>
 
     beforeEach(() => {
@@ -524,12 +526,18 @@ describe('Dialog and the page behind it', () => {
       })
       Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
       Object.defineProperty(root, 'clientHeight', { configurable: true, get: () => page.clientHeight })
+      Object.defineProperty(Element.prototype, 'scrollIntoView', {
+        configurable: true,
+        value: scrollIntoView,
+      })
     })
 
     afterEach(() => {
       cleanup()
       Reflect.deleteProperty(window, 'visualViewport')
       Reflect.deleteProperty(root, 'clientHeight')
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      scrollIntoView.mockReset()
     })
 
     const change = (to: Partial<Record<'offsetLeft' | 'offsetTop' | 'width' | 'height' | 'scale', number>>) => {
@@ -573,6 +581,32 @@ describe('Dialog and the page behind it', () => {
       // Under a pinch zoom the bar takes fewer of the page's pixels.
       change({ height: 379, scale: 2 })
       expect(fitted('height', 'covered')).toEqual(['379px', '41.5px'])
+    })
+
+    it('scrolls the field in use back into view when the keyboard opens over it', () => {
+      openDialog()
+      const field = screen.getByRole('textbox')
+      field.focus()
+      scrollIntoView.mockClear()
+
+      change({ height: 351 })
+      expect(scrollIntoView.mock.contexts).toEqual([field])
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+
+      // Closing the keyboard, a pinch and a pan of the zoomed page leave the
+      // dialog where it is scrolled to.
+      scrollIntoView.mockClear()
+      change({ height: 667 })
+      change({ width: 187.4, height: 333.3, scale: 2 })
+      change({ offsetTop: 100 })
+      expect(scrollIntoView).not.toHaveBeenCalled()
+    })
+
+    it('scrolls nothing for a keyboard that opens for a field outside the dialog', () => {
+      openDialog()
+      ;(document.activeElement as HTMLElement).blur()
+      change({ height: 351 })
+      expect(scrollIntoView).not.toHaveBeenCalled()
     })
   })
 

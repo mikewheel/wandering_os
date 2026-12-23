@@ -854,6 +854,8 @@ button:disabled {
   max-height: calc(min(var(--viewport-height, 100dvh), 100dvh) - var(--viewport-covered, 0px) - 2rem);
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* A field scrolled into view keeps its focus ring clear of the edge. */
+  scroll-padding-block: 1rem;
 }
 .dialog:focus-visible {
   /* The panel takes focus only when none of its controls can. */
