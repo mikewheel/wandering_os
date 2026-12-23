@@ -147,6 +147,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · Owner mode on the website can save: the API refused every insert, edit and delete, because the page sent the event as a file. The browser tests now read the form with the API's own parser
 - 2026-12-23 · `just diagrams` renders the architecture diagrams the same way every time, so a changed SVG means a changed source, and the test map lists the app's newer test suites
 - 2026-12-22 · The app asks the server about its trips: the Blog tab opens a held trip's page once the trip is released, and a trip deleted on another device stops recording and shows as deleted in the Outbox (merged; installed after the backend deploy)
 - 2026-12-22 · Deleting a question to `@bot` deletes its reply, also a reply stored before the question or by an older version, and a deleted trip's page comes down while the graph is paused (merged; deploys after the real-trip test)

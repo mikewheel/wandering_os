@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
+import { sentEvent } from '../test-produce'
 import type { Ev, LineString, TripMeta } from '../types'
 import { DeleteEventDialog, EditEventDialog } from './OwnerEdit'
 
@@ -68,9 +69,7 @@ afterEach(() => {
 
 /** The envelope of the `call`th request. */
 async function sent(call = 0): Promise<Record<string, unknown> & { eventId: string; meta: Record<string, unknown> }> {
-  const init = fetchMock.mock.calls[call]?.[1]
-  const part = (init?.body as FormData).get('event') as Blob
-  return JSON.parse(await part.text())
+  return sentEvent(fetchMock.mock.calls[call]?.[1])
 }
 
 /** A response the test sends by hand, standing in for a request in flight. */
