@@ -107,8 +107,9 @@ export function timeProblem(t: string, trip: Pick<TripMeta, 'startedAt' | 'ended
  *
  * Where the picker sets whole minutes, a value without seconds keeps those of
  * `original`, the event's own time, so the event's own minute picked again is
- * its own time. In the trip's last minute, or the present one, they can lie
- * past the end or `now`; the event then takes :00.
+ * its own time. In a minute where the trip starts or ends, or the present one,
+ * they can put the event outside the trip or past `now`. It then takes :00, or
+ * the trip's start or end where :00 is outside the trip too.
  */
 export function pickedTime(
   value: string,
@@ -122,8 +123,9 @@ export function pickedTime(
   if (setsSeconds) return onTheMinute
   const kept = fromLocalInputValue(value, offset, original, new Date(original).getUTCSeconds())
   if (kept === null || onTheMinute === null || Date.parse(kept) === Date.parse(original)) return kept
-  const refused = (t: string) => timeProblem(t, trip, now) !== null
-  return refused(kept) && !refused(onTheMinute) ? onTheMinute : kept
+  const inMinute = (t: string | null): t is string => t !== null && toLocalInputValue(t, offset).startsWith(value)
+  const times = [kept, onTheMinute, trip.startedAt, trip.endedAt].filter(inMinute)
+  return times.find((t) => timeProblem(t, trip, now) === null) ?? kept
 }
 
 /** The zone the time field shows: the trip's offset, or the browser's at the instant `at` when the trip has none. */

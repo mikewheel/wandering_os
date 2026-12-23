@@ -216,6 +216,23 @@ describe('pickedTime', () => {
       expect(picked('2026-06-26T11:19', NOTE_T, live, at)).toBe('2026-06-26T18:19:41.469Z')
     })
 
+    it("takes the trip's start in its first minute when its own seconds are before the start", () => {
+      // The trip starts at 9:30:20.
+      const from = { ...trip, startedAt: '2026-06-26T16:30:20.250Z' }
+      expect(picked('2026-06-26T09:30', '2026-06-26T18:03:10.100Z', from)).toBe('2026-06-26T16:30:20.250Z')
+      expect(picked('2026-06-26T09:30', NOTE_T, from)).toBe('2026-06-26T16:30:41.469Z')
+      setBrowserZone('America/New_York')
+      const unzoned = { ...from, tzOffsetMin: null }
+      expect(picked('2026-06-26T12:30', '2026-06-26T18:03:10.100Z', unzoned)).toBe('2026-06-26T16:30:20.250Z')
+    })
+
+    it("takes the trip's start or end when :00 lies outside the trip too", () => {
+      const short = { ...trip, startedAt: '2026-06-26T16:30:20.250Z', endedAt: '2026-06-26T16:30:50.000Z' }
+      expect(picked('2026-06-26T09:30', '2026-06-26T18:03:55.000Z', short)).toBe('2026-06-26T16:30:20.250Z')
+      const until = { ...trip, endedAt: '2026-06-26T19:09:00.100Z' }
+      expect(picked('2026-06-26T12:09', NOTE_T, until)).toBe('2026-06-26T19:09:00.100Z')
+    })
+
     it('leaves a minute outside the trip to be refused', () => {
       for (const value of ['2026-06-26T09:29', '2026-06-26T12:10']) {
         expect(timeProblem(picked(value)!, trip, now)).not.toBeNull()
