@@ -980,6 +980,18 @@ button:disabled {
 .place-map [data-hint='off'] .maplibregl-cooperative-gesture-screen {
   transition: none;
 }
+@media (max-width: 899px), (pointer: coarse) {
+  /* The credit's button is 24 px wide, 10 px from the map's edges. A tap just beside it would move the place. */
+  .place-map .maplibregl-ctrl-attrib-button::before {
+    content: '';
+    position: absolute;
+    inset: -10px;
+  }
+  /* The open credit reaches up to the button. */
+  .place-map .maplibregl-compact-show .maplibregl-ctrl-attrib-button::before {
+    left: 0;
+  }
+}
 /* Inside the map's rounded frame, where an outer outline would be cut off. */
 .place-map .maplibregl-canvas:focus-visible {
   outline-offset: -3px;

@@ -797,6 +797,32 @@ test.describe('on a phone', () => {
     }
   })
 
+  test("owner mode: a tap just beside the place map's credit button is the button's", async ({ page }) => {
+    await serveTiles(page)
+    await mockProduce(page)
+    await openCard(page, 2, `${OWNER_URL}&style=osm`)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const credit = dialog.getByRole('link', { name: '© OpenStreetMap contributors' })
+    const button = dialog.getByLabel('Toggle attribution')
+    await button.click({ trial: true })
+
+    const box = (await button.boundingBox())!
+    const above = { x: box.x + box.width / 2, y: box.y - 8 }
+    const before = { x: box.x - 8, y: box.y + box.height / 2 }
+    for (const beside of [above, before]) {
+      await page.mouse.click(beside.x, beside.y)
+      await expect(credit).toBeVisible()
+      // The open credit ends beside the button, and its last letters are still the link's.
+      const { width, height } = (await credit.boundingBox())!
+      await credit.click({ trial: true, position: { x: width - 2, y: height / 2 } })
+      await button.click()
+      await expect(credit).toBeHidden()
+    }
+    // On the map itself, a tap moves the place.
+    expect(await pickedPlace(page)).toEqual(PHOTO.coords)
+  })
+
   test("owner mode: the edit dialog's buttons stay above the app's tab bar", async ({ page }) => {
     // The app's tab bar floats over the end of its web view, and WebKit takes
     // it off the root's clientHeight. No browser here has one.
