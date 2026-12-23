@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { tabbableIn, tabTrapTarget } from './focusTrap'
+import { focusHolder, nothingHasFocus, tabbableIn, tabTrapTarget } from './focusTrap'
 
 describe('tabTrapTarget', () => {
   const stops = ['first', 'middle', 'last']
@@ -87,5 +87,42 @@ describe('tabbableIn', () => {
     const root = mount('<button id="inner" type="button">inner</button>')
     root.tabIndex = 0
     expect(ids(root)).toEqual(['inner'])
+  })
+})
+
+describe('nothingHasFocus', () => {
+  afterEach(() => document.body.replaceChildren())
+
+  it('holds once the control that had the focus has left the page', () => {
+    const button = document.body.appendChild(document.createElement('button'))
+    button.focus()
+    expect(nothingHasFocus()).toBe(false)
+    button.remove()
+    expect(nothingHasFocus()).toBe(true)
+  })
+})
+
+describe('focusHolder', () => {
+  afterEach(() => document.body.replaceChildren())
+
+  it('tells a control in the part, one in a dialog, and any other apart', () => {
+    document.body.innerHTML = `
+      <ul><li><button id="row">Delete…</button></li></ul>
+      <button id="gear">Owner mode</button>
+      <div role="alertdialog" aria-modal="true" tabindex="-1"><button id="cancel">Cancel</button></div>
+      <div role="alertdialog" hidden><button id="kept">Close</button></div>`
+    const list = document.querySelector('ul')
+    const holderOnce = (id: string) => {
+      document.getElementById(id)!.focus()
+      return focusHolder(list)
+    }
+    expect(focusHolder(list)).toBeNull()
+    expect(holderOnce('row')).toBe('part')
+    expect(holderOnce('gear')).toBeNull()
+    expect(holderOnce('cancel')).toBe('dialog')
+    document.querySelector<HTMLElement>('[aria-modal]')!.focus()
+    expect(focusHolder(list)).toBe('dialog')
+    expect(holderOnce('row')).toBe('part')
+    expect(focusHolder(null)).toBeNull()
   })
 })

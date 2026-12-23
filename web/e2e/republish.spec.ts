@@ -352,6 +352,41 @@ test('a hidden trip: the owner deletes it from its page, which then links to the
   await expect(page.getByRole('alert')).not.toContainText('Reload the page')
 })
 
+for (const asked of [false, true]) {
+  const when = asked ? 'while its question is open' : 'while Re-publish has the focus'
+  test(`a deleted trip: when the API says so ${when}, the focus goes to the link to the homepage`, async ({ page }) => {
+    await hiddenTrip(page)
+    const calls = await mockApi(page)
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    await page.route(`**${LOOKUP_CALL.path}`, async (route) => {
+      await answered
+      await route.fulfill({ status: 410, json: { error: 'this trip was deleted' } })
+    })
+    await page.goto(OWNER_PAGE)
+    const republish = page.getByRole('button', { name: 'Re-publish' })
+    const asks = page.getByRole('alertdialog', { name: 'Publish this trip now?' })
+    await republish.focus()
+    if (asked) {
+      await page.keyboard.press('Enter')
+      await expect(asks).toBeVisible()
+    }
+
+    const response = page.waitForResponse(`**${LOOKUP_CALL.path}`)
+    answer()
+    await response
+    if (asked) {
+      await expect(page.getByRole('alert')).not.toContainText('Reload the page')
+      await expect(asks).toBeVisible()
+      await page.keyboard.press('Escape')
+    }
+    await expect(page.getByText('This trip was deleted.')).toBeVisible()
+    await expect(republish).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Go to the homepage' })).toBeFocused()
+    expect(calls).toEqual([])
+  })
+}
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 } })
 

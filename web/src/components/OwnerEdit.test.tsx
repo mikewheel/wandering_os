@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatDayTime } from '../lib/format'
 import type { OwnerChange } from '../lib/ownerChanges'
@@ -56,6 +56,7 @@ const PLACED: Ev = { ...PHOTO, t: '2026-06-26T16:41:05.250Z', coords: [-122.3999
 /** The same photo with no place of its own, at the one the route lends it. */
 const LENT: Ev = { ...PLACED, coordsFrom: 'route' }
 const EDIT_NOTE = 'The page and the AI tools show the new text. The private archive keeps the original.'
+const REPLY_NOTE = "The bot's reply to it is deleted too."
 const MOVE_NOTE = 'The page and the AI tools show the new text, time and place. The private archive keeps the original.'
 
 type FetchArgs = [url: string, init: RequestInit]
@@ -85,12 +86,23 @@ function respondLater() {
   return (res: Response) => act(async () => respond(res))
 }
 
-function renderEdit(event: Ev | undefined = PHOTO, trip: TripMeta = TRIP) {
+/** What a page is told of its dialog. */
+const hostMocks = () => ({ onClose: vi.fn(), onLeave: vi.fn(), onFail: vi.fn<(message: string) => void>() })
+/** How the page shows its dialog: without its event once that has left the page, off the screen, and with a newer event. */
+interface Shown {
+  gone?: boolean
+  hidden?: boolean
+  now?: Ev
+}
+
+function renderEdit(event: Ev = PHOTO, trip: TripMeta = TRIP) {
   const onAccepted = vi.fn<(changes: OwnerChange[]) => void>()
-  const onClose = vi.fn()
-  const dialogFor = (shown: Ev | undefined) => (
+  const onDelete = vi.fn()
+  const host = hostMocks()
+  const dialogFor = ({ gone = false, hidden = false, now = event }: Shown = {}) => (
     <EditEventDialog
-      event={shown}
+      event={now}
+      gone={gone}
       trip={trip}
       events={[START, PLACED]}
       route={ROUTE}
@@ -98,11 +110,13 @@ function renderEdit(event: Ev | undefined = PHOTO, trip: TripMeta = TRIP) {
       apiBase={API}
       token={TOKEN}
       onAccepted={onAccepted}
-      onClose={onClose}
+      onDelete={onDelete}
+      hidden={hidden}
+      {...host}
     />
   )
-  const utils = render(dialogFor(event))
-  return { onAccepted, onClose, rerender: (next: Ev | undefined) => utils.rerender(dialogFor(next)) }
+  const utils = render(dialogFor())
+  return { ...host, onAccepted, onDelete, rerender: (shown: Shown) => utils.rerender(dialogFor(shown)) }
 }
 
 const editDialog = (name = 'Edit caption') => screen.getByRole('dialog', { name })
@@ -142,6 +156,15 @@ describe('EditEventDialog', () => {
     expect(save().disabled).toBe(false)
   })
 
+  it('counts a text that the page has got meanwhile as no change', () => {
+    const { rerender } = renderEdit()
+    type('Corrected caption')
+    rerender({ now: { ...PHOTO, text: 'Corrected caption' } })
+    expect(save().disabled).toBe(true)
+    type('Corrected caption, again')
+    expect(save().disabled).toBe(false)
+  })
+
   it('lets the owner clear a caption', () => {
     renderEdit()
     type('')
@@ -167,7 +190,8 @@ describe('EditEventDialog', () => {
 
     expect(save().textContent).toBe('Saving…')
     expect(save().disabled).toBe(true)
-    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement).disabled).toBe(false)
 
     await respond(new Response('{"duplicate":false}', { status: 202 }))
 
@@ -188,6 +212,7 @@ describe('EditEventDialog', () => {
         kind: 'text',
         eventId: PHOTO.id,
         text: 'Corrected caption',
+        from: 'Badge pickup at Moscone',
         acceptedAt: expect.any(Number),
       },
     ])
@@ -199,7 +224,7 @@ describe('EditEventDialog', () => {
     type('San Francisco, one day', 'Trip name')
     await act(async () => fireEvent.click(save()))
     expect(await sent()).toMatchObject({ text: 'San Francisco, one day', meta: { targetEventId: START.id } })
-    expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'text', eventId: START.id }])
+    expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'text', eventId: START.id, from: 'SF · Jun 2026' }])
   })
 
   it('shows a refusal in an alert, keeps the text, and turns Save back on', async () => {
@@ -258,52 +283,59 @@ describe('EditEventDialog', () => {
 
   it('says so when the event leaves the page while the dialog is open', () => {
     const { rerender, onClose } = renderEdit()
-    rerender(undefined)
+    rerender({ gone: true })
     expect(editDialog().textContent).toContain('This event is no longer on the page.')
     expect(screen.queryByRole('textbox')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('offers Delete for a type that can be deleted, and none for the trip start', () => {
-    renderEdit()
-    expect(screen.getByRole('button', { name: 'Delete photo…' })).toBeTruthy()
-    render(
-      <EditEventDialog
-        event={START}
-        trip={TRIP}
-        events={[START]}
-        route={ROUTE}
-        styleUrl="osm"
-        apiBase={API}
-        token={TOKEN}
-        onAccepted={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    )
+  it('offers Delete for a type that can be deleted, with the focus on the pressed button, and none for the trip start', () => {
+    const { onDelete } = renderEdit()
+    const remove = screen.getByRole('button', { name: 'Delete photo…' })
+    fireEvent.click(remove)
+    expect(onDelete).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(remove)
+    expect(editDialog()).toBeTruthy()
+    cleanup()
+    renderEdit(START)
     expect(within(screen.getByRole('dialog', { name: 'Rename trip' })).queryByRole('button', { name: /Delete/ })).toBeNull()
   })
 
-  it('opens the delete confirmation over the form, and Escape closes only the confirmation', () => {
-    renderEdit()
-    fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
-    const confirm = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
-    expect(document.activeElement).toBe(within(confirm).getByRole('button', { name: 'Cancel' }))
+  it.each(['Close', 'Escape'])('leaves the screen at %s while the edit runs, and hands the page its failure', async (by) => {
+    const respond = respondLater()
+    const { rerender, onClose, onLeave, onFail } = renderEdit()
+    type('Corrected caption')
+    fireEvent.click(save())
+    if (by === 'Escape') fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    else fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onLeave).toHaveBeenCalledTimes(1)
+    rerender({ hidden: true })
+    expect(screen.queryByRole('dialog')).toBeNull()
 
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(editDialog()).toBeTruthy()
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete photo…' }))
+    // The event can leave the page meanwhile.
+    rerender({ hidden: true, gone: true })
+    await respond(new Response('{"error":"nope"}', { status: 400 }))
+    expect(onFail).toHaveBeenCalledWith('Edit failed: nope')
+    expect(onClose).not.toHaveBeenCalled()
+
+    rerender({})
+    expect(field().value).toBe('Corrected caption')
+    expect(screen.getByRole('alert').textContent).toBe('Edit failed: nope')
+    await act(async () => fireEvent.click(save()))
+    expect((await sent(1)).eventId).toBe((await sent(0)).eventId)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('reports a delete confirmed from the form', async () => {
-    const { onAccepted } = renderEdit()
-    fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
-    const confirm = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
-    waitToConfirm()
-    await act(async () => fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' })))
-    expect(await sent()).toMatchObject({ type: 'event_delete', text: null, meta: { targetEventId: PHOTO.id } })
-    expect(onAccepted).toHaveBeenCalledWith([{ kind: 'delete', eventId: PHOTO.id, acceptedAt: expect.any(Number) }])
+  it('keeps the form for the answer when the event leaves the page while its edit runs', async () => {
+    const respond = respondLater()
+    const { rerender } = renderEdit()
+    type('Corrected caption')
+    fireEvent.click(save())
+    rerender({ gone: true })
+    await respond(new Response('{"error":"nope"}', { status: 400 }))
+    expect(screen.getByRole('alert').textContent).toBe('Edit failed: nope')
+    expect(field().value).toBe('Corrected caption')
   })
 })
 
@@ -382,7 +414,7 @@ describe('EditEventDialog: time and place', () => {
 
     expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T16:41:00.250Z' })
     expect(onAccepted).toHaveBeenCalledWith([
-      { kind: 'time', eventId: PLACED.id, t: '2026-06-26T16:41:00.250Z', acceptedAt: expect.any(Number) },
+      expect.objectContaining({ kind: 'time', eventId: PLACED.id, t: '2026-06-26T16:41:00.250Z' }),
     ])
   })
 
@@ -460,7 +492,13 @@ describe('EditEventDialog: time and place', () => {
     expect(envelope.text).toBeNull()
     expect(envelope.meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T17:41:05.250Z' })
     expect(onAccepted).toHaveBeenCalledWith([
-      { kind: 'time', eventId: PLACED.id, t: '2026-06-26T17:41:05.250Z', acceptedAt: expect.any(Number) },
+      {
+        kind: 'time',
+        eventId: PLACED.id,
+        t: '2026-06-26T17:41:05.250Z',
+        from: '2026-06-26T16:41:05.250Z',
+        acceptedAt: expect.any(Number),
+      },
     ])
   })
 
@@ -479,6 +517,7 @@ describe('EditEventDialog: time and place', () => {
         eventId: PLACED.id,
         coords: [-122.4058, 37.8024],
         from: [-122.399972, 37.785035],
+        lent: false,
         acceptedAt: expect.any(Number),
       },
     ])
@@ -506,6 +545,26 @@ describe('EditEventDialog: time and place', () => {
     expect(new Set(changes.map((change) => change.acceptedAt)).size).toBe(1)
   })
 
+  it('goes on with what the owner entered when the event has left the page and is there again', async () => {
+    const { rerender } = renderEdit(PLACED)
+    type('Corrected caption')
+    setTime('2026-06-26T09:50')
+    fireEvent.change(latitude(), { target: { value: '37.8024' } })
+    fireEvent.change(longitude(), { target: { value: '-122.4058' } })
+    rerender({ gone: true })
+    expect(editDialog().textContent).toContain('This event is no longer on the page.')
+    rerender({})
+    expect(field().value).toBe('Corrected caption')
+    expect(time().value).toBe('2026-06-26T09:50')
+    expect(latitude().value).toBe('37.8024')
+    expect(longitude().value).toBe('-122.4058')
+    await act(async () => fireEvent.click(save()))
+    expect(await sent()).toMatchObject({
+      text: 'Corrected caption',
+      meta: { newCreatedAt: '2026-06-26T16:50:00.250Z', place: { lat: 37.8024, lon: -122.4058 } },
+    })
+  })
+
   it('removes the place with place: null', async () => {
     const { onAccepted } = renderEdit(PLACED)
     expect(save().disabled).toBe(true)
@@ -515,7 +574,7 @@ describe('EditEventDialog: time and place', () => {
 
     expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, place: null })
     expect(onAccepted).toHaveBeenCalledWith([
-      { kind: 'place', eventId: PLACED.id, coords: null, from: PLACED.coords, acceptedAt: expect.any(Number) },
+      expect.objectContaining({ kind: 'place', eventId: PLACED.id, coords: null, from: PLACED.coords }),
     ])
   })
 
@@ -559,6 +618,7 @@ describe('EditEventDialog: time and place', () => {
           eventId: LENT.id,
           coords: [-122.4058, 37.8024],
           from: LENT.coords,
+          lent: true,
           acceptedAt: expect.any(Number),
         },
       ])
@@ -590,6 +650,28 @@ describe('EditEventDialog: time and place', () => {
     expect((await sent(1)).eventId).toBe((await sent(0)).eventId)
   })
 
+  it('leaves alone a text that the owner did not touch and the page got anew while the dialog was open', async () => {
+    const { onAccepted, rerender } = renderEdit(PLACED)
+    rerender({ now: { ...PLACED, text: 'From the phone.' } })
+    expect(save().disabled).toBe(true)
+    setTime('2026-06-26T10:41:05')
+    await act(async () => fireEvent.click(save()))
+    expect((await sent()).text).toBeNull()
+    expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'time' }])
+  })
+
+  it('sends the same event again after a failure, also when the page has got a newer text meanwhile', async () => {
+    fetchMock.mockImplementationOnce(async () => new Response('<html>bad gateway</html>', { status: 502 }))
+    const { rerender } = renderEdit(PLACED)
+    setTime('2026-06-26T10:41:05')
+    await act(async () => fireEvent.click(save()))
+    rerender({ now: { ...PLACED, text: 'From the phone.' } })
+    await act(async () => fireEvent.click(save()))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect((await sent(0)).text).toBeNull()
+    expect(await sent(1)).toEqual(await sent(0))
+  })
+
   it("shows the API's reason when it refuses a time", async () => {
     fetchMock.mockImplementationOnce(
       async () =>
@@ -607,21 +689,24 @@ describe('EditEventDialog: time and place', () => {
   })
 })
 
-function renderDelete() {
+function renderDelete(replied = false) {
   const onAccepted = vi.fn<(change: OwnerChange) => void>()
-  const onClose = vi.fn()
-  const dialogFor = (event: Ev | undefined) => (
+  const host = hostMocks()
+  const dialogFor = ({ gone = false, hidden = false }: Shown = {}) => (
     <DeleteEventDialog
-      event={event}
+      event={PHOTO}
+      gone={gone}
+      replied={replied}
       tripId={TRIP.id}
       apiBase={API}
       token={TOKEN}
       onAccepted={onAccepted}
-      onClose={onClose}
+      hidden={hidden}
+      {...host}
     />
   )
-  const utils = render(dialogFor(PHOTO))
-  return { onAccepted, onClose, rerender: (event: Ev | undefined) => utils.rerender(dialogFor(event)) }
+  const utils = render(dialogFor())
+  return { ...host, onAccepted, rerender: (shown: Shown) => utils.rerender(dialogFor(shown)) }
 }
 
 const confirmDialog = () => screen.getByRole('alertdialog', { name: 'Delete this photo?' })
@@ -635,6 +720,16 @@ describe('DeleteEventDialog', () => {
     )
     expect(document.activeElement).toBe(within(confirmDialog()).getByRole('button', { name: 'Cancel' }))
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("says that the bot's reply is deleted too when the page shows one, and nothing of a reply otherwise", () => {
+    renderDelete(true)
+    expect(confirmDialog().textContent).toContain(
+      `It leaves the page, the map and the AI tools. ${REPLY_NOTE} This cannot be undone from the website or the app.`,
+    )
+    cleanup()
+    renderDelete()
+    expect(confirmDialog().textContent).not.toContain('reply')
   })
 
   it('names the event by its first words and its time', () => {
@@ -683,11 +778,25 @@ describe('DeleteEventDialog', () => {
 
   it('says so when the event leaves the page while it asks', () => {
     const { onClose, rerender } = renderDelete()
-    rerender(undefined)
+    rerender({ gone: true })
     const gone = screen.getByRole('dialog', { name: 'Delete this photo?' })
     expect(gone.textContent).toContain('This event is no longer on the page.')
     expect(within(gone).queryByRole('button', { name: 'Delete' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the question for the answer when the event leaves the page while its delete runs', async () => {
+    const respond = respondLater()
+    const { onLeave, onFail, rerender } = renderDelete()
+    waitToConfirm()
+    fireEvent.click(deleteButton())
+    fireEvent.click(within(confirmDialog()).getByRole('button', { name: 'Close' }))
+    expect(onLeave).toHaveBeenCalledTimes(1)
+    rerender({ hidden: true, gone: true })
+    await respond(new Response('{"error":"nope"}', { status: 400 }))
+    expect(onFail).toHaveBeenCalledWith('Delete failed: nope')
+    rerender({ gone: true })
+    expect(within(confirmDialog()).getByRole('alert').textContent).toBe('Delete failed: nope')
   })
 })

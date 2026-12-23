@@ -100,6 +100,7 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
 - `media` and `transcript` are present only when the event has them, so pages published before they existed stay valid. The caption of a voice note or video is `text`, and `transcript` is the transcript the app made of its sound.
 - A video's `asset` is its poster, or `null` when the clip has no cover art or its cover art cannot be decoded. Its `media.w` and `media.h` are the display size, after rotation.
 - The trip list and the atlas carry `lastEventAt`, which the viewer uses to stop showing a silent trip as live.
+- A stray `bot_reply` has `replyTo`, the `eventId` of the stray it answers, so that the homepage can hide the reply with its question. The key is left out when the atlas does not list the question, for every other stray, and in an atlas written before the key existed.
 - `stats.events` counts every event in the trip, including location points. The `events` array holds only published types.
 - A stay's `end` is the exact end Flink gave it; `durationMin` is rounded to the minute. A stay stored before the graph kept the exact end ends at `start` plus `durationMin`.
 
@@ -168,6 +169,7 @@ A browser that fetched a file before keeps its copy until the year runs out. Not
 | Stays within 250 m of a zone | Treated as inside it |
 | Deleted events | Left out, and their photos, voice notes, videos and video posters removed from the bucket. CloudFront keeps its copies until the live-publisher clears them, which it does for every `event_delete` ([live-publisher](../live-publisher/README.md#files-of-a-deleted-event)) |
 | Bot replies to a deleted question | Left out with the question, on trip pages and among the homepage strays |
+| The question of a stray reply that the homepage does not list, such as one in a trip | The atlas names a reply's question only when it lists both |
 | Deleted trips | Taken down like a hidden trip, and left out of an atlas rebuild, also when it lists trips from the archive. The live-publisher also clears `/trips/<id>/*` from CloudFront |
 | Stays around a deleted event with coordinates | Left out: the stay's place was computed from that event |
 | A trip started with "Publish while live" off | Held: no files, and no entry in the trip list or the atlas, until `trip_end` or `POST /v1/trips/{tripId}/publish`. Its rule is `isHeld` in [shared](../shared/README.md) |
