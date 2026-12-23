@@ -26,11 +26,13 @@ struct EventChanges: Equatable {
 
     /// The fields of an edit that differ from the event and that its type
     /// allows to change. A trip's name that would become empty is left out.
-    /// Two places that agree to the picker's 6 decimals are the same place.
+    /// White space around the text makes no difference, and two places that
+    /// agree to the picker's 6 decimals are the same place.
     static func between(_ event: Event, text: String, createdAt: Date, place: Place) -> EventChanges {
         var changes = EventChanges()
         let newText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if event.type.canEditText, newText != event.text ?? "", !(event.type == .tripStart && newText.isEmpty) {
+        let oldText = (event.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if event.type.canEditText, newText != oldText, !(event.type == .tripStart && newText.isEmpty) {
             changes.text = newText
         }
         guard event.type.canMove else { return changes }

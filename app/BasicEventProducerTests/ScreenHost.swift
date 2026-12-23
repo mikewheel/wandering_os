@@ -91,6 +91,43 @@ final class ScreenHost {
         return (0..<list.numberOfSections).map(list.numberOfItems(inSection:))
     }
 
+    // MARK: What the screen says
+
+    /// The labels VoiceOver reads on screen, and whether each control can be
+    /// used. UIKit makes them once accessibility is on for the process.
+    var spoken: [(label: String, isEnabled: Bool)] {
+        _ = Self.accessibility
+        func read(_ object: NSObject) -> [(label: String, isEnabled: Bool)] {
+            let label = object.accessibilityLabel ?? ""
+            let own = label.isEmpty ? [] : [(label, !object.accessibilityTraits.contains(.notEnabled))]
+            let count = object.accessibilityElementCount()
+            let parts = count > 0 && count != NSNotFound
+                ? (0..<count).compactMap { object.accessibilityElement(at: $0) as? NSObject }
+                : (object as? UIView)?.subviews ?? []
+            return own + parts.flatMap(read)
+        }
+        return window.map(read) ?? []
+    }
+
+    /// Waits for a label with these words.
+    func says(_ words: String) async -> Bool {
+        await settle(10) { spoken.contains { $0.label.contains(words) } }
+        return spoken.contains { $0.label.contains(words) }
+    }
+
+    /// Turned on by the first test that reads the screen.
+    private static let accessibility: Void = {
+        guard let turnOn = dlsym(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+                                 "_AXSApplicationAccessibilitySetEnabled") else { return }
+        unsafeBitCast(turnOn, to: (@convention(c) (Bool) -> Void).self)(true)
+    }()
+
+    /// What the first text field on screen holds.
+    var enteredText: String? { views(UITextView.self).first?.text }
+
+    /// The time on the first date picker on screen.
+    var pickedTime: Date? { views(UIDatePicker.self).first?.date }
+
     // MARK: What the owner does
 
     /// Types into the first text field on screen.
@@ -111,6 +148,10 @@ final class ScreenHost {
         }
         return buttons
     }
+
+    /// Whether the button at the end of the navigation bar is enabled, or nil
+    /// when there is none.
+    func isBarButtonEnabled(_ title: String) -> Bool? { barButtons.first { $0.title == title }?.isEnabled }
 
     /// Waits for the button at the end of the navigation bar to be enabled.
     @discardableResult

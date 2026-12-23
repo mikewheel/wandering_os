@@ -94,6 +94,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | Test | Checks |
 |---|---|
 | [ServerValuesTests.swift](../app/BasicEventProducerTests/ServerValuesTests.swift) | An event on the phone goes back to the server's text, time and place, and a trip to its name, when an edit is refused or discarded, with the edits that still wait on top. Each pair of edits, of one field or of two, is accepted, refused and discarded in both orders. The refusal of a batch counts for none of its events, and a refused edit that is sent again and accepted brings its change back |
+| [EventDraftTests.swift](../app/BasicEventProducerTests/EventDraftTests.swift) | When the event changes while the edit sheet is open, an untouched field takes the new value, a touched one keeps what the owner entered, and Save sends only the fields the owner changed |
 | [EarlierStoreTests.swift](../app/BasicEventProducerTests/EarlierStoreTests.swift) | A store saved before the event had these attributes opens with its events |
 
 ### A distant graph keeps up with a drive

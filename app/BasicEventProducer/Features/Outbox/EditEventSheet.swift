@@ -3,7 +3,8 @@ import CoreLocation
 
 /// Change an event after capture: its text (a note, a caption, a summary or,
 /// for `trip_start`, the trip's name), and for the types that can move, its
-/// time and place. Save sends one `event_edit` with the fields that changed.
+/// time and place. Save sends one `event_edit` with the fields the owner
+/// changed (`EventDraft`).
 struct EditEventSheet: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
@@ -13,10 +14,7 @@ struct EditEventSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let event: Event
-    @State private var text: String
-    /// The time on the picker. The event takes `time`, which keeps its seconds.
-    @State private var picked: Date
-    @State private var place: EventChanges.Place
+    @State private var draft: EventDraft
     /// The end of the time range while the trip is under way.
     @State private var openedAt = Date()
 
@@ -24,9 +22,7 @@ struct EditEventSheet: View {
 
     init(event: Event) {
         self.event = event
-        _text = State(initialValue: event.text ?? "")
-        _picked = State(initialValue: event.createdAt)
-        _place = State(initialValue: event.place)
+        _draft = State(initialValue: EventDraft(event))
     }
 
     var body: some View {
@@ -45,7 +41,7 @@ struct EditEventSheet: View {
             .navigationTitle(event.type.editTitle)
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: Destination.self) { _ in
-                PlacePickerView(start: pickerStart, marked: event.coordinate) { place = $0 }
+                PlacePickerView(start: pickerStart, marked: event.coordinate) { draft.place = $0 }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -56,6 +52,7 @@ struct EditEventSheet: View {
                 }
             }
         }
+        .onChange(of: EventDraft.Values(event)) { _, values in draft.follow(values) }
     }
 
     // MARK: Sections
@@ -63,9 +60,9 @@ struct EditEventSheet: View {
     private var textSection: some View {
         Section {
             if event.type == .tripStart {
-                TextField("Trip name", text: $text)
+                TextField("Trip name", text: $draft.text)
             } else {
-                TextEditor(text: $text).frame(minHeight: event.type.canMove ? 100 : 160)
+                TextEditor(text: $draft.text).frame(minHeight: event.type.canMove ? 100 : 160)
             }
         } header: {
             if event.type.canMove { Text("Text") }
@@ -76,7 +73,7 @@ struct EditEventSheet: View {
 
     private var timeSection: some View {
         Section {
-            DatePicker("Time", selection: $picked, in: timeRange)
+            DatePicker("Time", selection: $draft.picked, in: timeRange)
                 .environment(\.timeZone, EventTimeEdit.zone(offsetMin: event.tzOffsetMin))
         } header: {
             Text("Time")
@@ -91,8 +88,8 @@ struct EditEventSheet: View {
         Section {
             LabeledContent("Place") { placeLabel }
             NavigationLink("Choose on map", value: Destination.placePicker)
-            if event.type.canClearPlace, place != .nowhere {
-                Button("Remove place", role: .destructive) { place = .nowhere }
+            if event.type.canClearPlace, draft.place != .nowhere {
+                Button("Remove place", role: .destructive) { draft.place = .nowhere }
             }
         } header: {
             Text("Place")
@@ -108,7 +105,7 @@ struct EditEventSheet: View {
     }
 
     @ViewBuilder private var placeLabel: some View {
-        if case .at(let latitude, let longitude) = place {
+        if case .at(let latitude, let longitude) = draft.place {
             Text(PlaceEdit.shown(latitude: latitude, longitude: longitude))
                 .monospacedDigit()
                 .accessibilityLabel(PlaceEdit.spoken(latitude: latitude, longitude: longitude))
@@ -123,13 +120,7 @@ struct EditEventSheet: View {
         EventTimeEdit.allowedRange(trip: event.tripId.flatMap(trips.trip(withId:)), now: openedAt)
     }
 
-    private var time: Date {
-        EventTimeEdit.resolved(picked: picked, original: event.createdAt, in: timeRange)
-    }
-
-    private var changes: EventChanges {
-        .between(event, text: text, createdAt: time, place: place)
-    }
+    private var changes: EventChanges { draft.changes(to: event, timeRange: timeRange) }
 
     /// What the zones do with a new place; nil while the place is unchanged.
     private var placeEffect: PlaceEdit.ZoneEffect? {
@@ -184,7 +175,7 @@ struct EditEventSheet: View {
     /// Where the map starts: the place in the sheet or the event's own, else
     /// the place of the event nearest in time, else the phone's last fix.
     private var pickerStart: CLLocationCoordinate2D? {
-        place.coordinate ?? event.coordinate ?? store.nearestLocatedEvent(to: event)?.coordinate
+        draft.place.coordinate ?? event.coordinate ?? store.nearestLocatedEvent(to: event)?.coordinate
             ?? location.latest?.coordinate
     }
 

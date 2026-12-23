@@ -41,7 +41,7 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
 | --- | --- |
 | `App/` | App entry point, app delegate, tab bar, capture menu |
 | `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, which types can be edited, moved or deleted, what one edit changes (`EventChanges`), `JSONValue` for free-form metadata |
-| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, deleting a trip (`TripDeletion`), live mode, privacy-zone geometry, the new time and place of an edit (`EventTimeEdit`, `PlaceEdit`), what the server has for an edited event (`ServerValues`) |
+| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, deleting a trip (`TripDeletion`), live mode, privacy-zone geometry, the fields of the edit sheet (`EventDraft`), the new time and place of an edit (`EventTimeEdit`, `PlaceEdit`), what the server has for an edited event (`ServerValues`) |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model. `Media` also prepares videos (`VideoOptimizer`, `VideoLength`) |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", the server's answer on whether a trip was released or deleted (`TripStateService`, `TripStateClient`), and the trip that was under way when a capture screen opened (`OpenedTrip`) |
@@ -143,6 +143,9 @@ The edit sheet ([EditEventSheet.swift](BasicEventProducer/Features/Outbox/EditEv
 
 - An edit carries only the fields that changed. One that changes only the time or the place has no `text`, which the server reads as
   unchanged.
+- The event can change while the sheet is open, for example when the server refuses an edit that was on its way. An untouched field then takes
+  the event's new value, a touched one keeps what you entered, and Save sends only the fields you changed
+  ([EventDraft.swift](BasicEventProducer/Core/EventDraft.swift)).
 - A new place replaces `latitude` and `longitude` in the event's `meta`, and removes the accuracy, altitude, speed, course and time of the fix
   the event was captured with.
 - The map picker ([PlacePickerView.swift](BasicEventProducer/Features/Outbox/PlacePickerView.swift)) moves the map under a fixed pin. It
@@ -456,14 +459,15 @@ xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProd
 `xcrun simctl list devices available` prints simulator ids. An id names one simulator, while a name such as "iPhone 17 Pro" can match several
 runtimes or none.
 
-[ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window and presses its buttons, for tests of what a screen does.
+[ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window, presses its buttons and reads its labels as VoiceOver
+does, for tests of what a screen does and says.
 
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
 | Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests`, `BackgroundUploaderTests` (cancelling an upload) |
 | Files over 4 MiB: upload links, progress, cancelling | `LargeAttachmentTests` |
-| Edits, deletions | `EventRevisionTests`, `ServerValuesTests` (accepted, refused and discarded edits), `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
+| Edits, deletions | `EventRevisionTests`, `ServerValuesTests` (accepted, refused and discarded edits), `EventDraftTests` (the edit sheet while its event changes), `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Stores saved before `Event` gained an attribute | `EarlierStoreTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |

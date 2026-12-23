@@ -54,12 +54,13 @@ enum EventTimeEdit {
     /// that end of the range. A pick in the original minute leaves the time
     /// unchanged.
     static func resolved(picked: Date, original: Date, in range: ClosedRange<Date>) -> Date {
-        let minute = startOfMinute(picked)
-        let originalMinute = startOfMinute(original)
-        guard minute != originalMinute else { return original }
-        let kept = minute.addingTimeInterval(original.timeIntervalSince(originalMinute))
+        guard !isSameMinute(picked, original) else { return original }
+        let kept = startOfMinute(picked).addingTimeInterval(original.timeIntervalSince(startOfMinute(original)))
         return min(max(kept, range.lowerBound), range.upperBound)
     }
+
+    /// Whether the picker shows both times alike.
+    static func isSameMinute(_ one: Date, _ other: Date) -> Bool { startOfMinute(one) == startOfMinute(other) }
 
     /// The picker's zone is a whole number of minutes from UTC, so a minute
     /// starts at the same instant there as in UTC.
