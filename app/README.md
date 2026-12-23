@@ -136,8 +136,8 @@ the event being changed.
 
 - Text can be edited on notes, locations, photos, videos, voice memos, workouts, trip names and trip summaries.
 - Every type can be deleted except a trip's start and end.
-- Notes, locations, photos, videos and voice memos can be moved to another time and place, and all of them except locations can lose their
-  place.
+- Notes, locations, photos, videos, voice memos and workouts can be moved to another time and place, and all of them except locations can
+  lose their place.
 - Edits and deletions change the published page and the AI tools. The S3 archive keeps the original.
 - Unsent ones are listed under "Edits and deletions" at the top of the Outbox, except those of a deleted trip, which sit with its events.
   Discarding one there cancels it.
@@ -548,7 +548,9 @@ that fails to answer three times.
 - The routes switch shows once the workout switch is on, so the workouts added when the workout switch goes on wait for their routes as if
   routes were on. Turning either switch off cancels the routes not yet read.
 - A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.
-- A workout can be edited and deleted like a note. Deleting it before its route is read, here or on the website, also drops the route.
+- A workout can be edited, moved and deleted like a note, here and on the website. An edit can give it a place of its own. Reading the workout
+  again from Health leaves the event as it is, and its route keeps the times and positions the watch recorded. Deleting the workout before its
+  route is read also drops the route.
 - A workout whose trip is [marked deleted](#a-trip-marked-deleted) counts as outside a trip, and stays out if a deletion that waited is
   discarded or refused later. Once the server has deleted a trip, the routes still to come to it are dropped. While the deletion waits on
   the phone they wait too, however long, because the trip can come back.

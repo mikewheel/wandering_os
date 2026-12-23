@@ -366,7 +366,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `event_edit` | none | no | New text, time or place for an earlier event, named in `meta.targetEventId`. Sent by the app and by the website's owner mode |
 | `event_delete` | none | no | Removes an earlier event everywhere except the archive, and the bot replies to it. Sent by the app and by the website's owner mode |
 | `trip_delete` | none | no | Removes a whole trip everywhere except the archive, along with the trip's events that arrive later. Sent by the app and by the website's owner mode |
-| `workout` | `:Workout` | yes | An Apple Watch workout the app imported. `meta`: `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor`, `source`. No coordinates: the `AT` fix places it |
+| `workout` | `:Workout` | yes | An Apple Watch workout the app imported. `meta`: `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor`, `source`. Sent without coordinates: the `AT` fix places it, unless an edit gives it a place |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox. Deleted with its question, `meta.replyTo` |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
 

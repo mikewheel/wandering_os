@@ -483,6 +483,78 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(importer.lastSummary, "No new workouts · 1 already added")
     }
 
+    // MARK: Edited workouts
+
+    /// A new text, time and place for a workout, as its owner can set them on
+    /// the phone and on the website.
+    private func edit(of sample: WorkoutSample) -> EventChanges {
+        EventChanges(text: "Up to the temple", createdAt: sample.start.addingTimeInterval(600),
+                     place: .at(latitude: 34.9948, longitude: 135.785))
+    }
+
+    private func assertShows(_ edit: EventChanges, _ when: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(workoutEvents.map(\.text), [edit.text], when, file: file, line: line)
+        XCTAssertEqual(workoutEvents.map(\.createdAt), [edit.createdAt], when, file: file, line: line)
+        XCTAssertEqual(workoutEvents.map(\.place), [edit.place], when, file: file, line: line)
+        XCTAssertEqual(workoutEvents.map { $0.metadata["activityType"] }, ["run"], when, file: file, line: line)
+    }
+
+    func testAnEditMadeOnTheWebsiteShowsAndHealthDoesNotUndoIt() async throws {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        queue([run])
+        await importer.setEnabled(true)
+        let event = try XCTUnwrap(workoutEvents.first)
+
+        let edit = edit(of: run)
+        store.serverAnswered(OwnerEvent(eventId: event.wireID, text: edit.text, createdAt: try XCTUnwrap(edit.createdAt),
+                                        place: edit.place, deleted: false), about: event)
+        assertShows(edit, "once the server has answered")
+
+        queue([run])
+        await importer.importNew()
+        assertShows(edit, "after the workout was read again")
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 already added")
+        XCTAssertEqual(requests.count, 1, "nothing is sent again")
+    }
+
+    func testHealthDoesNotUndoAnEditMadeOnThePhone() async throws {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        queue([run])
+        await importer.setEnabled(true)
+        let event = try XCTUnwrap(workoutEvents.first)
+
+        let edit = edit(of: run)
+        let queued = try XCTUnwrap(store.revise(event, edit, zones: zones.filter))
+        queue([run])
+        await importer.importNew()
+        assertShows(edit, "while the edit waits")
+
+        await producer.send(queued)
+        queue([run])
+        await importer.importNew()
+        assertShows(edit, "once the server has the edit")
+        XCTAssertEqual(requests.map { $0["type"] as? String }, ["workout", "event_edit"])
+    }
+
+    /// The route is what the watch recorded, whatever time the owner gives
+    /// the workout meanwhile.
+    func testTheRouteOfAMovedWorkoutKeepsTheTimesItWasRecordedAt() async throws {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        let event = try XCTUnwrap(workoutEvents.first)
+        _ = try XCTUnwrap(store.revise(event, edit(of: run), zones: zones.filter))
+
+        source.routes[run.uuid] = route(of: run)
+        await importer.importNew()
+        XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), route(of: run).map(\.timestamp))
+        XCTAssertEqual(importer.lastSummary, "Added 5 route points")
+    }
+
+    // MARK: Workouts left out
+
     func testWorkoutsOutsideATripOrFromAPhoneStayOnThePhone() async {
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         queue([workout(startingAgo: 3_600, from: "iPhone18,1")])
