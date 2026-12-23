@@ -71,8 +71,8 @@ npm run typecheck --workspaces --if-present
 ```
 
 - Unit tests run without AWS or Docker.
-- Integration tests in `shared`, `graph-writer`, `publisher` and `mcp` start Neo4j or Redpanda containers, and skip themselves when Docker is down.
-- Set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD` to run the `graph-writer`, `publisher` and `mcp` suites against an existing Neo4j. Test trips use the id prefix `test-` and are removed afterwards.
+- Integration tests in `shared`, `graph-writer`, `publisher`, `mcp` and `responder` start Neo4j or Redpanda containers, and skip themselves when Docker is down.
+- Set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD` to run the `graph-writer`, `publisher`, `mcp` and `responder` suites against an existing Neo4j. Test trips use the id prefix `test-` and are removed afterwards.
 - `publisher/test/assets.exif.test.ts` needs `exiftool` (`brew install exiftool`) and skips without it.
 - CI adds `-- --coverage`, which enforces 80% line coverage per workspace and 100% branch coverage on `shared/src/envelope.ts`, `publisher/src/scrub.ts`, `mcp/src/scrub.ts` and `graph-writer/src/labels.ts`.
 
