@@ -124,7 +124,7 @@ The graph-writer retries a batch for about ten minutes and [gives it up](../grap
 | Lacks events, and has some that the archiver has yet to store | The archive, with the same line | Pending. The next attempt comes at the end of the claim |
 | Has no such trip | The archive | Current |
 
-A batch reads the graph alone, which spares a read of the whole archive for every rebuild of a live trip. After a long outage its page lacks the events that the graph-writer gave up, until the replay.
+A batch with an event for the page reads the graph alone, which spares a read of the whole archive for every rebuild of a live trip. After a long outage its page lacks the events that the graph-writer gave up, until the replay. A trip whose `trip_end` is among them stays `archived`, because the marker keeps the end time that an archived page shows.
 
 ### Events outside a trip
 

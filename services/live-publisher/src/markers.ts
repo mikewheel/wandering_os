@@ -41,7 +41,10 @@ export interface PublishedState {
   lastPublishedAt?: string
   headEventId?: string
   stats?: LiveStatsRecord
-  /** Set once trip_end was seen, so that later pages stay archived while the graph lags. */
+  /**
+   * The trip's end, from its trip_end or from the page of a rebuild. It keeps
+   * later pages archived while the graph lacks the trip_end.
+   */
   endedAt?: string
 }
 

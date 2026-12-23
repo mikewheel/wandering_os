@@ -242,6 +242,8 @@ export interface PublishPorts {
 export interface PublishResult {
   tripId: string
   status: 'live' | 'archived'
+  /** the trip's end as the page shows it, null while it is live */
+  endedAt: string | null
   dataKey: string
   liveKey: string
   headEventId: string
@@ -468,6 +470,7 @@ export async function publishTrip(
   return {
     tripId,
     status: live.status,
+    endedAt: data.trip.endedAt,
     dataKey,
     liveKey,
     headEventId: live.headEventId,

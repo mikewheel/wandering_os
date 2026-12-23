@@ -327,15 +327,17 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     // A hidden trip gets its marker too. Capture continues while a trip is
     // hidden, and the fresh marker keeps a burst of events from repeating the
     // takedown sweep.
+    const page = result.status === 'hidden' ? undefined : result
+    const end = endedAt ?? page?.endedAt
     const stored = await recordRebuild(
       { tripId },
       job,
       {
-        ...(result.status === 'hidden' ? {} : { headEventId: result.headEventId }),
-        ...(endedAt ? { endedAt } : {}),
+        ...(page ? { headEventId: page.headEventId } : {}),
+        ...(end ? { endedAt: end } : {}),
         ...(stats ? { stats } : {}),
       },
-      result.status !== 'hidden' && result.fromFallback,
+      page?.fromFallback ?? false,
     )
     if (!stored && stats && job.statsAreNew) await deps.markers.mergeStats(tripId, stats)
 

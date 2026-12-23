@@ -408,6 +408,23 @@ describe('a page after an outage in which the graph-writer gave events up', () =
     expect(await world.markers.listPending()).toEqual([])
   })
 
+  it('stays archived when an edit rebuilds it from a graph that lacks the trip_end', async () => {
+    const world = await afterLongOutage(givenUp)
+    await ticksFor(world, 3)
+    expect(await markerOf(world)).toMatchObject({ endedAt: at(300) })
+
+    const edit = makeEnvelope({
+      eventId: eid(20), type: 'event_edit', tripId: TRIP, text: 'edited', createdAt: at(900), meta: { targetEventId: eid(2) },
+    })
+    await world.revisions.record(edit)
+    world.store.push(edit)
+    await world.handler(batchOf(edit))
+    expect(pageOf(world).events.map((event) => event.text)).toEqual(['Outage', 'edited'])
+    expect(pageOf(world).trip.endedAt).toBe(at(300))
+    expect(statuses(world)).toEqual(Array(4).fill('archived'))
+    expect(await markerOf(world)).toMatchObject({ endedAt: at(300) })
+  })
+
   it('has only what the graph has after the next batch, which does not read the archive', async () => {
     const world = await afterLongOutage([note(3)])
     await ticksFor(world, 3)
@@ -498,6 +515,15 @@ describe('an event that arrives while its page waits for the graph', () => {
 })
 
 describe('a build from the archive that loses its marker write', () => {
+  it('keeps the trip end that the archive has', async () => {
+    const end = makeEnvelope({ eventId: eid(9), type: 'trip_end', tripId: TRIP, createdAt: at(300) })
+    const world = outageWorld({ store: [...seed(), end] })
+    world.duringNextArchiveRead(() => world.markers.markPending({ tripId: TRIP }, nowIso(world)))
+    await world.handler(batchOf(seed()[1]))
+    expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'rebuild left pending', trigger: 'kafka' }))
+    expect(await markerOf(world)).toMatchObject({ endedAt: at(300), fromArchive: true })
+  })
+
   it('leaves the page pending when a batch started it', async () => {
     const late = note(3)
     const world = outageWorld({ store: [...seed(), late], unarchived: [late] })
