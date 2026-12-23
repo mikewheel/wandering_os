@@ -19,6 +19,7 @@ import {
   dropRowsWithHiddenValues,
   scrubLineStringCoords,
   scrubRows,
+  type HiddenTripValues,
 } from './scrub.js'
 import { GRAPH_SCHEMA_MD, QUERY_GRAPH_NOTES_MD } from './schema-resource.js'
 import { PROMPTS } from './prompts.js'
@@ -220,6 +221,27 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
   }
 
   const goneIds = async (): Promise<string[]> => idsOf(await deps.deletedEvents.load())
+
+  /**
+   * The identifying values that the graph holds of the withheld trips: their
+   * own properties, and those of their events, stays and days. A failed read
+   * fails the call, as when the ids cannot be loaded (§7.3).
+   */
+  const withheldTripValues = async (): Promise<HiddenTripValues> => {
+    const hidden = await deps.hiddenTrips.load()
+    const subgraph =
+      hidden.size === 0
+        ? []
+        : await read(
+            `MATCH (t:Trip) WHERE t.tripId IN $hidden
+             OPTIONAL MATCH (t)-[:INCLUDES]->(n)
+             WITH t, collect(properties(n)) AS nodes
+             OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
+             RETURN properties(t) AS trip, nodes, collect(properties(d)) AS days`,
+            { hidden: [...hidden] },
+          )
+    return collectHiddenTripValues(subgraph)
+  }
 
   /**
    * A trip's distance. `TRACK` leads through a deleted fix until the
@@ -615,9 +637,17 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       async ({ cypher, params }: { cypher: string; params?: Record<string, unknown> }) => {
         const guard = guardCypher(cypher)
         if (!guard.ok) return fail(guard.error)
-        // Loaded first: an event the graph-writer removes after the query has
-        // read it would be missing from a later lookup.
-        const gone = await deps.deletedEvents.load()
+        // Takedown post-filter #2: `scrubbed` drops the rows that carry the id
+        // of a withheld trip, but this tool's caller chooses the columns, and
+        // `MATCH (t:Trip) RETURN t.name` returns no id. So rows that carry a
+        // stored value of a withheld trip or event drop too. The values are
+        // read before the query, for what the graph-writer removes once the
+        // query has read it, and after it, for what reached a hidden trip
+        // before the query ran.
+        const withheld = [
+          collectDeletedEventValues(await deps.deletedEvents.load()),
+          await withheldTripValues(),
+        ]
         let rows: Row[]
         try {
           // Enforcement #2 happens inside GraphClient.read: aura wraps the
@@ -629,33 +659,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           const detail = err instanceof Error ? err.message : String(err)
           return fail(`query failed: ${detail}`)
         }
+        withheld.push(await withheldTripValues(), await collectSyntheticValues(read))
         // Any column here may come from a stay, so the stay margin applies to all.
         let out = await scrubbed(rows, STAY_ZONE_MARGIN_M)
-        // Takedown post-filter #2: `dropHiddenTripRows` (inside `scrubbed`)
-        // only drops rows that carry the hidden tripId STRING — but this
-        // tool's caller controls the projection, and `MATCH (t:Trip) RETURN
-        // t.name` never returns the tripId. When any trip is hidden, harvest
-        // the identifying values of the hidden subgraph (trip props, event/
-        // geo/stay props, covered days' props) and drop rows carrying one. A
-        // harvest failure fails the call — closed, like the hidden-set loader
-        // (§7.3).
-        const hidden = await deps.hiddenTrips.load()
-        if (hidden.size > 0) {
-          const subgraph = await read(
-            `MATCH (t:Trip) WHERE t.tripId IN $hidden
-             OPTIONAL MATCH (t)-[:INCLUDES]->(n)
-             WITH t, collect(properties(n)) AS nodes
-             OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
-             RETURN properties(t) AS trip, nodes, collect(properties(d)) AS days`,
-            { hidden: [...hidden] },
-          )
-          out = dropRowsWithHiddenValues(out, collectHiddenTripValues(subgraph))
-        }
-        // Deleted events and smoke-test events: the other tools leave them out
-        // in their own queries, but this caller can project `e.text` with no
-        // id or label in the row, so drop rows carrying one of their values.
-        out = dropRowsWithHiddenValues(out, collectDeletedEventValues(gone))
-        out = dropRowsWithHiddenValues(out, await collectSyntheticValues(read))
+        for (const values of withheld) out = dropRowsWithHiddenValues(out, values)
         // rowCount reflects what leaves, not what matched — a count gap would
         // itself leak that something was taken down.
         return ok({ rowCount: out.length, rows: out })
