@@ -14,7 +14,17 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
     var lastError: String?
 
     @ObservationIgnored private var recorder: AVAudioRecorder?
-    @ObservationIgnored private var timer: Timer?
+    /// Moves `elapsed` along during a recording.
+    @ObservationIgnored private(set) var timer: Timer?
+
+    /// The screen can close during a recording, which ends with it. The run
+    /// loop would keep the timer, and other apps' sound would stay off.
+    isolated deinit {
+        guard let timer else { return }
+        timer.invalidate()
+        recorder?.stop()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
 
     func requestPermission() async -> Bool {
         await withCheckedContinuation { continuation in
@@ -75,7 +85,7 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
         elapsed = 0
     }
 
-    private func startTimer() {
+    func startTimer() {
         timer?.invalidate()
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in

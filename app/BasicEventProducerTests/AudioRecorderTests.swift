@@ -20,6 +20,17 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertEqual(AudioRecorder.clockWithLimit(1_800), "30:00 / 30:00")
     }
 
+    /// The screen drops its recorder when it closes, also during a recording.
+    func testTheClockStopsWithItsRecorder() throws {
+        var recorder: AudioRecorder? = AudioRecorder()
+        recorder?.startTimer()
+        let clock = try XCTUnwrap(recorder?.timer)
+        XCTAssertTrue(clock.isValid)
+
+        recorder = nil
+        XCTAssertFalse(clock.isValid, "it goes on for as long as the app runs")
+    }
+
     func testARecordingThatRanToTheLimitSaysSo() {
         let recorder = AudioRecorder()
         recorder.recordedDuration = 1_799.8
