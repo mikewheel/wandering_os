@@ -253,6 +253,7 @@ just replay --trip <id> --reset
 - `--reset` removes `graphedAt` from the events in scope, and the chain pointers and counts of their trips. Without it the writer skips events it has already graphed.
 - The writer stores a trip's hold (PRD §9.3) from the replayed `trip_start` and its `endedAt` from the replayed `trip_end`, so a replay rebuilds both. A release of the hold (`holdReleasedAt`) exists only in the ledger, like `visibility`, and `--reset` keeps all three.
 - The result is the same whether the database is empty or still holds the trip. With the trip still there, its late fixes are written one at a time, so a long backlog takes longer.
+- An event that arrives while a replay into a kept graph runs can leave an edge too many in `NEXT`, `TRACK` or `FIRST`, and the trip's distance then counts a stretch of the route twice. A move or a delete that arrives then can also leave an edge missing. Another replay repairs both.
 - Every consumer sees the replayed events. The archiver and live-publisher rewrite identical files. With `--reset`, `@bot` events queue their jobs again and the responder converges on the same reply.
 - Edits come back with their events: the replay records the archived edits and deletes in the ledger first, so each event is written at its edited time and place.
 - Stays come from Flink and are absent from the archive. Run the Flink job during the replay to regenerate them.
