@@ -509,6 +509,7 @@ While AuraDB is paused, the graph-writer tries each batch of up to 25 events for
 - An edit, a deleted event or a deleted trip changes the published pages once every batch ahead of it in its Kafka partition has been given up. A partition holds the events of several trips. The wait takes minutes, or hours while one of these trips is being recorded.
 - **Re-publish** applies an edit or a deleted event without that wait, but CloudFront can keep serving a deleted file until the wait is over. **Unpublish** takes the whole page down at once, cached files included.
 - After the resume, the replay in §18.5 brings what was given up into the graph. Until that replay, MCP leaves out what was deleted and shows the old text, time and place of what was edited.
+- A page that an edit or a deleted event changed during the pause comes from the S3 archive. Within six hours of the resume the live-publisher builds it again from the graph. It then lacks the captures that were given up, until the replay.
 
 ## 17. Fresh-account limits
 

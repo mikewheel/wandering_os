@@ -69,6 +69,7 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 | graph-writer, a reply to a deleted question | [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) | Changes nothing |
 | live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
 | live-publisher, scheduled tick | [schedule.test.ts](../services/live-publisher/test/schedule.test.ts) | Finds the page rebuilt, or claimed by the first delivery, and skips it |
+| live-publisher, a batch while the graph does not answer | [graph-outage.test.ts](../services/live-publisher/test/graph-outage.test.ts) | Leaves the page from the archive as it is, and pending. A tick builds it from the graph once |
 | live-publisher, a `trip_delete` | [trip-delete-graph-down.test.ts](../services/live-publisher/test/trip-delete-graph-down.test.ts) | Finds the page gone and sends the same CloudFront invalidation request, which CloudFront answers with the first invalidation |
 | live-publisher, an edit or delete | [revisions-graph-down.test.ts](../services/live-publisher/test/revisions-graph-down.test.ts) | Writes the same page and sends the same CloudFront invalidation request, which CloudFront answers with the first invalidation |
 | live-publisher, a held trip | [held.test.ts](../services/live-publisher/test/held.test.ts) | Writes nothing while the trip is held, and identical files for `trip_end` |
@@ -99,6 +100,10 @@ The publishers lay the ledger's edits and deletes over the trip they load.
 - [golden.int.test.ts](../services/publisher/test/golden.int.test.ts) does the same for a few random trips against Neo4j, before and after the graph-writer has applied the rest.
 - [handler.test.ts](../services/graph-writer/test/handler.test.ts) and [revisions-graph-down.test.ts](../services/live-publisher/test/revisions-graph-down.test.ts) take the graph away. The graph-writer forwards the edits and deletes of the batch it cannot write, and the live-publisher rebuilds the trip's page and the homepage with them from the archive, and removes a deleted photo from the bucket and from CloudFront.
 - [archiveStays.test.ts](../services/publisher/test/archiveStays.test.ts) rebuilds a page from the archive, which has no stays. The page has to keep those it showed, except one around a deleted fix or inside a new privacy zone.
+
+### A page built while the graph is down is built again
+
+[graph-outage.test.ts](../services/live-publisher/test/graph-outage.test.ts) silences the graph while the archive lacks the last captures of a trip. The live-publisher publishes the page from the archive and keeps it pending. Ticks try the graph again at growing intervals, up to six hours, and one answer puts the missing captures on the page and ends the attempts. The same holds for the homepage, for events and deletes that arrive meanwhile, and for two rebuilds that overlap. A trip that is taken down leaves nothing pending.
 
 ### A distant graph keeps up with a drive
 
@@ -182,7 +187,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `services/api` | Every route: `produce`, `uploads`, `consume`, `zones`, `trips`, `live` |
 | `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips, events outside trips, deleted events, the ledger scan |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down, and a second build for what arrived while photos and recordings were processed |
-| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
+| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, pages built from the archive during a graph outage, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, STS and DynamoDB are mocked, and the trip's last events are read from a Neo4j container |
 | `tools` | Replay, publish, trace, token management, photo import, smoke test, diagram renders |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
