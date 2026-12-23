@@ -51,6 +51,18 @@ describe.skipIf(!dockerUp && !external)('a write cut short after any of its stat
       [event(6, 'event_edit', at(5, 18), { meta: { targetEventId: eid(720_003), newCreatedAt: at(1, 18) } })],
     ],
     ['a run of fixes that goes on past midnight', [fix(7, at(3, 6, 50)), fix(8, at(3, 7, 10)), fix(9, at(3, 7, 20))]],
+    [
+      'a run of late fixes that begins a new day between two others',
+      [fix(12, at(1, 7, 20)), fix(10, at(1, 6, 50)), fix(11, at(1, 7, 10))],
+    ],
+    [
+      'a run of late fixes on a new day before the first event',
+      [fix(14, at(0, 6, 40)), fix(13, at(0, 6, 30)), fix(15, at(0, 6, 50))],
+    ],
+    [
+      'a run of late fixes between the last fix and a note',
+      [fix(17, at(2, 18, 52)), fix(18, at(2, 18, 54)), fix(16, at(2, 18, 50))],
+    ],
   ])('%s is repaired on redelivery', async (_, batch) => {
     const setUp = async () => {
       await removeTrip(h.graph, TRIP)
@@ -65,7 +77,8 @@ describe.skipIf(!dockerUp && !external)('a write cut short after any of its stat
     })
 
     const uncut = await setUp()
-    await deliverInBatches(uncut, batch, batch.length)
+    const { processed } = await deliverInBatches(uncut, batch, batch.length)
+    expect(processed.map((line) => line.runSize ?? 1)).toEqual(batch.map(() => batch.length))
     const want = await read(uncut)
 
     const each = statementByStatement(h.graph)
@@ -77,7 +90,7 @@ describe.skipIf(!dockerUp && !external)('a write cut short after any of its stat
       const ports = await setUp()
       const cut = { ...ports, graph: statementByStatement(h.graph, limit).graph }
       await expect(deliverInBatches(cut, batch, batch.length)).rejects.toThrow('cut short')
-      await deliverInBatches(ports, batch, limit % 2 === 0 ? 1 : batch.length)
+      await deliverInBatches(ports, batch, [batch.length, 1, 2][limit % 3]!)
       expect([limit, await read(ports)]).toEqual([limit, want])
     }
   })

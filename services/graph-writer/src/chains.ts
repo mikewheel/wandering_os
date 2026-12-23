@@ -131,6 +131,14 @@ const byTime = (a: Pick<ChainNode, 't' | 'seq'>, b: Pick<ChainNode, 't' | 'seq'>
   a.t - b.t || (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0)
 
 /**
+ * Whether the node lies between the neighbours that `findNeighbors` returned
+ * for another one. No other event of the trip lies there, so the two nodes
+ * have the same neighbours, in `NEXT` and in `TRACK`.
+ */
+export const liesBetween = (node: ChainNode, { pred, succ }: Neighbors): boolean =>
+  (!pred || byTime(pred, node) < 0) && (!succ || byTime(node, succ) < 0)
+
+/**
  * Splice nodes that have the same neighbours between those, in the order of
  * `(t, seq)`: in `NEXT`, and the ones with coordinates in `TRACK`.
  *

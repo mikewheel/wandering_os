@@ -3,8 +3,12 @@ import { anchorNode } from './anchors.js'
 import {
   appendNode,
   fileUnderDay,
+  findNeighbors,
+  liesBetween,
   movedPointers,
   placeDay,
+  spliceNodes,
+  takeFirst,
   type ChainNode,
   type TripPointers,
 } from './chains.js'
@@ -21,11 +25,16 @@ import {
 
 /**
  * Runs of location fixes. On a drive the app sends fixes faster than a distant
- * graph can commit them one at a time, so new fixes that follow each other at
- * the end of their trip are stored in one transaction. It holds the statements
- * writeEnvelope issues for each of them, in the same order, with those for the
- * trip's node and the place of a day issued once, and leaves the same graph
- * and the same ledger.
+ * graph can commit them one at a time, and after a stretch without signal it
+ * sends hundreds at once. New fixes that follow each other in a batch are
+ * therefore stored in one transaction in two cases:
+ *
+ * - at the end of their trip, each at or after the one before it
+ * - late, all of them in one gap, between the same two events of the trip
+ *
+ * The transaction holds the statements writeEnvelope issues for each fix, with
+ * those for the trip's node, the place of a day and the ends of the gap issued
+ * once, and leaves the same graph and the same ledger.
  */
 
 /** Whether a fix can share a transaction with others: it has a trip and coordinates, and asks the bot nothing. */
@@ -60,9 +69,9 @@ interface RunStep {
 /**
  * Write fixes that can join runs, all of one trip and each there once, in the
  * order given. Yields as soon as a run is stored and marked, so that the caller
- * knows how far it came when a later one fails. A fix that is graphed already,
- * has an edit or a delete, or lies before the end of its trip ends the run, and
- * so does a deleted trip. writeEnvelope takes it from there.
+ * knows how far it came when a later one fails. A run ends before a fix that is
+ * graphed already, has an edit or a delete, or belongs elsewhere in the trip.
+ * writeEnvelope takes a fix that is left alone, and those of a deleted trip.
  */
 export async function* writeFixes(
   fixes: Envelope[],
@@ -79,9 +88,9 @@ export async function* writeFixes(
     const state = (await ports.ledger.getTripState(env.tripId!)) ?? { tripId: env.tripId! }
     const steps = runAtFront(waiting, state)
     if (steps.length > 1) {
-      await storeRun(steps, state, ports)
-      waiting.splice(0, steps.length)
-      yield { count: steps.length, outcome: 'graphed' }
+      const count = await storeRun(steps, state, ports)
+      waiting.splice(0, count)
+      yield { count, outcome: 'graphed' }
     } else {
       const outcome = await writeEnvelope(env, ports)
       waiting.shift()
@@ -98,17 +107,27 @@ async function lookUp(env: Envelope, ports: WriterPorts): Promise<KnownFix> {
   return { env, graphed, revised: revision !== undefined }
 }
 
-/** The fixes at the front that are new, unchanged, and each at the end of the trip once the one before is stored. */
+/** Whether the fix lies before the trip's last event. */
+const isLate = ({ moved }: RunStep): boolean => moved.lastEventId === undefined
+
+/** The pointers that the fixes move, taken together. */
+const movedBy = (steps: RunStep[]): TripPointers =>
+  Object.assign({}, ...steps.map(({ moved }) => moved)) as TripPointers
+
+/**
+ * The new and unchanged fixes at the front that can share a transaction: each
+ * at the end of the trip once the one before it is stored, or all of them late.
+ */
 function runAtFront(waiting: KnownFix[], state: TripState): RunStep[] {
   const steps: RunStep[] = []
   if (state.deletedAt !== undefined) return steps
   let last: TripPointers = state
   for (const { env, graphed, revised } of waiting) {
     const node = chainNodeOf(env)
-    const moved = movedPointers(last, node)
-    if (graphed || revised || moved.lastEventId === undefined) break
-    steps.push({ env, node, last, moved })
-    last = { ...last, ...moved }
+    const step = { env, node, last, moved: movedPointers(last, node) }
+    if (graphed || revised || isLate(step) !== isLate(steps[0] ?? step)) break
+    steps.push(step)
+    last = { ...last, ...step.moved }
   }
   return steps
 }
@@ -117,24 +136,41 @@ function runAtFront(waiting: KnownFix[], state: TripState): RunStep[] {
  * One transaction for the run, then its ledger writes. The pointers go before
  * the graphed marks: a fix marked graphed that the pointers do not know would
  * be lost to the chains.
+ *
+ * Only the graph knows which gap the first late fix lies in, so the transaction
+ * reads it and stops before the first fix outside it. Returns the number of
+ * fixes stored, at least one.
  */
-async function storeRun(steps: RunStep[], state: TripState, ports: WriterPorts): Promise<void> {
+async function storeRun(steps: RunStep[], state: TripState, ports: WriterPorts): Promise<number> {
   const { tripId } = state
-  await ports.graph.transaction(async (run) => {
-    ensureTrip(run, steps[0]!.env, state)
+  const first = steps[0]!
+  const stored = await ports.graph.transaction(async (run) => {
+    const gap = isLate(first) ? await findNeighbors(run, tripId, first.node) : undefined
+    ensureTrip(run, first.env, state)
+    const fixes: RunStep[] = []
     const days = new Set<string>()
-    for (const { env, node, last } of steps) {
+    // In the order of arrival: a day keeps the offset of the first event filed under it.
+    for (const step of steps) {
+      const { env, node, last } = step
+      if (gap && !liesBetween(node, gap)) break
       const day = localDayOf(env.createdAt, env.tzOffsetMin, state.tz)
       includeEvent(run, tripId, env)
       fileUnderDay(run, tripId, env.eventId, day, env.tzOffsetMin ?? state.tz ?? null)
-      appendNode(run, tripId, node, last)
+      if (!gap) appendNode(run, tripId, node, last)
       anchorNode(run, tripId, node)
+      fixes.push(step)
       days.add(day)
     }
+    if (gap) {
+      spliceNodes(run, fixes.map(({ node }) => node), gap)
+      const { firstEventId } = movedBy(fixes)
+      if (firstEventId !== undefined) takeFirst(run, tripId, firstEventId)
+    }
     for (const day of days) placeDay(run, tripId, day)
+    return fixes
   })
-  const moved: TripPointers = Object.assign({}, ...steps.map((step) => step.moved))
-  await ports.ledger.updateTripState({ tripId, ...moved })
-  await ports.ledger.incrementTripCount(tripId, labelForType('location'), steps.length)
-  await Promise.all(steps.map(({ env }) => ports.ledger.markGraphed(env.eventId)))
+  await ports.ledger.updateTripState({ tripId, ...movedBy(stored) })
+  await ports.ledger.incrementTripCount(tripId, labelForType('location'), stored.length)
+  await Promise.all(stored.map(({ env }) => ports.ledger.markGraphed(env.eventId)))
+  return stored.length
 }

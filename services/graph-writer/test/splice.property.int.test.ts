@@ -162,18 +162,27 @@ describe.skipIf(!dockerUp && !external)(
       await expectChains(tripId, blueprint)
     })
 
-    /** Kafka hands the events over in batches, in which fixes can be stored together (src/runs.ts). */
+    /**
+     * Kafka hands the events over in batches, in which fixes can be stored
+     * together (src/runs.ts), also when a replay sends them to a graph that
+     * still holds the trip.
+     */
     const expectSameInBatches = async (tripId: string, received: Envelope[], blueprint: Blueprint[]) => {
       const deliver = async (size: number) => {
         await removeTrip(h.graph, tripId)
         const ports = h.makePorts()
-        await deliverInBatches(ports, received, size)
-        await expectChains(tripId, blueprint)
-        return {
+        const read = async () => ({
           graph: await readGraph(h.graph, tripId),
           state: await ports.ledger.getTripState(tripId),
           counts: [...ports.ledger.counts].sort(),
-        }
+        })
+        await deliverInBatches(ports, received, size)
+        await expectChains(tripId, blueprint)
+        const delivered = await read()
+        await resetForReplay(ports, tripId)
+        await deliverInBatches(ports, received, size)
+        expect([size, await read()]).toEqual([size, delivered])
+        return delivered
       }
       const oneByOne = await deliver(1)
       for (const size of [4, 9, 25]) expect([size, await deliver(size)]).toEqual([size, oneByOne])

@@ -61,7 +61,7 @@ Events are ordered by `t`, the device's `createdAt` in epoch milliseconds, or th
 3. deletes the edges out of the predecessor and into the successor: in an intact chain, the edge between them, and on a replay into a kept graph, also an edge the fast path drew between the two ends of a gap from the reset pointers
 4. links predecessor → new event → successor and recomputes `dtSec` and `meters`
 
-It does this for `NEXT`, then for `TRACK` among located events. `FIRST` moves when the new event is the earliest. [src/anchors.ts](src/anchors.ts) then anchors an event without coordinates to its nearest fix, or lets a new fix take over the anchors of nearby events it is nearer to. A moved event is linked again with the same steps.
+It does this for `NEXT`, then for `TRACK` among located events. Late location fixes that belong between the same two events can go in [as one stretch](#runs-of-location-fixes). `FIRST` moves when the new event is the earliest. [src/anchors.ts](src/anchors.ts) then anchors an event without coordinates to its nearest fix, or lets a new fix take over the anchors of nearby events it is nearer to. A moved event is linked again with the same steps.
 
 **Days.** Every write files its event under its local day and puts that day between the trip's last day before it and first day after it. Nothing changes when the day is already there, so the writer does not have to know whether it is new.
 
@@ -73,22 +73,31 @@ The database can be on another continent, about 90 ms away, and a write takes as
 |---|---|
 | An event at the end of its trip, a stay, or an event without a trip | 3 |
 | A late event | 4 |
-| A run of location fixes, up to a whole batch | 3 |
+| A run of location fixes at the end of the trip, up to a whole batch | 3 |
+| A run of late location fixes, up to a whole batch | 4 |
 
 An edit, a move or a delete waits for what it reads step by step and takes more.
 
 ### Runs of location fixes
 
-On a drive the app sends fixes faster than the graph can commit them one by one. `writeFixes` stores consecutive fixes in one transaction, a run. Every fix in a run:
+On a drive the app sends fixes faster than the graph can commit them one by one. After a stretch without signal it sends hundreds at once, and all of them are late when a note with a later time was added on the website meanwhile. `writeFixes` stores consecutive fixes in one transaction, a run. Every fix in a run:
 
 - is a `location` or `location_stream` event with coordinates that asks the bot nothing
 - belongs to the same trip, which is not deleted, and follows the fix before it in the batch with no other record in between
 - is new to the graph, occurs once, and has no edit or delete in the ledger
-- lies at or after the fix before it by `(t, seq)`; the first, at or after the trip's last event
 
-`writeEnvelope` handles every other record in its turn, so the order of the batch is kept.
+By `(t, seq)`, a run has one of two places in its trip:
 
-The transaction holds the statements `writeEnvelope` issues for each fix, in the same order, with those for the `:Trip` node and the place of a day issued once. After the commit the ledger gets the trip's pointers in one update, then `count_Location` rises by the size of the run, then every fix gets its `graphedAt`. The graph and the ledger end as if the fixes had been written one at a time.
+| Place | Fixes | Links |
+|---|---|---|
+| The end of the trip | Each lies at or after the one before it; the first, at or after the trip's last event | From each fix to the next, starting at the ledger's pointers |
+| One gap | All lie before the trip's last event, between the same two stored events or before the first one, in any order | Predecessor → fixes in the order of `(t, seq)` → successor, with the neighbours of the first fix, which all of them share |
+
+The ends of a gap are read inside the transaction. The run stops before the first fix that lies outside them, and the next run starts with that fix, so a backlog on both sides of a stored note takes two runs. `writeEnvelope` handles every other record in its turn, and the order of the batch is kept.
+
+The transaction holds the statements `writeEnvelope` issues for each fix, in the order of arrival, with those for the `:Trip` node, the place of a day and the ends of a gap issued once. After the commit the ledger gets the trip's pointers in one update, then `count_Location` rises by the size of the run, then every fix gets its `graphedAt`. The graph and the ledger end as if the fixes had been written one at a time.
+
+A late fix that is already in the graph, as after a crash before its `graphedAt` or on a replay into a kept graph, is an end of the gap for the fixes around it. Such fixes are written one at a time.
 
 ## Edits and deletes
 
@@ -206,7 +215,7 @@ The handler logs a `batch` line with every event id before it writes, `trip_dele
 | Crash point | Handling |
 |---|---|
 | After the graph commit, before `graphedAt` | On redelivery the event is already the head of the chain, so the fast path skips the edge writes and avoids a self-loop |
-| After a run commits, before every fix has its `graphedAt` | The pointers are written before any mark, so no fix counts as graphed that the chain does not know. The redelivery writes the fixes without a mark again, alone or in other runs. The pointers have passed all but the last of them, which are spliced into the places they already have |
+| After a run commits, before every fix has its `graphedAt` | The pointers are written before any mark, so no fix counts as graphed that the chain does not know. The redelivery writes the fixes without a mark again, alone or in other runs. Those that the pointers have passed are spliced into the places they already have |
 | After the count, before `graphedAt` | The redelivery counts the event, or each fix of the run, again |
 | Between two statements on Neptune, which commits each on its own | Every statement can be repeated, and the redelivery issues them all again, those that place a new day included |
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
@@ -239,7 +248,7 @@ just replay --trip <id> --reset
 
 - `--reset` removes `graphedAt` from the events in scope, and the chain pointers and counts of their trips. Without it the writer skips events it has already graphed.
 - The writer stores a trip's hold (PRD §9.3) from the replayed `trip_start` and its `endedAt` from the replayed `trip_end`, so a replay rebuilds both. A release of the hold (`holdReleasedAt`) exists only in the ledger, like `visibility`, and `--reset` keeps all three.
-- The result is the same whether the database is empty or still holds the trip.
+- The result is the same whether the database is empty or still holds the trip. With the trip still there, its late fixes are written one at a time, so a long backlog takes longer.
 - Every consumer sees the replayed events. The archiver and live-publisher rewrite identical files. With `--reset`, `@bot` events queue their jobs again and the responder converges on the same reply.
 - Edits come back with their events: the replay records the archived edits and deletes in the ledger first, so each event is written at its edited time and place.
 - Stays come from Flink and are absent from the archive. Run the Flink job during the replay to regenerate them.
@@ -270,10 +279,10 @@ npm test --workspace services/graph-writer
 
 - The `*.int.test.ts` files need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs of the writer.
-- [test/splice.property.int.test.ts](test/splice.property.int.test.ts) inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is then replayed into the kept graph and checked again, and delivered through the handler in batches of several sizes. A further case sends a late event again after a new one has taken the place next to it. Run it after any change to the splice.
-- [test/runs.int.test.ts](test/runs.int.test.ts) delivers a trip in batches of several sizes and compares its whole graph and its ledger with those of one event per batch: in eight orders of arrival over four days, with duplicates, with edits, deletes and stays around the fixes, with a `trip_delete` in the batch, and with crashes at every ledger write followed by a redelivery with other batch boundaries. It also checks that fixes without an offset, as the v0.1.0 app sends them, are filed under the trip's local day, in a run and one at a time.
+- [test/splice.property.int.test.ts](test/splice.property.int.test.ts) inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is also delivered through the handler in batches of several sizes, and every delivery is replayed into the kept graph and checked again. A further case sends a late event again after a new one has taken the place next to it. Run it after any change to the splice.
+- [test/runs.int.test.ts](test/runs.int.test.ts) delivers a trip in batches of several sizes and compares its whole graph and its ledger with those of one event per batch: in eight orders of arrival over four days, with late backlogs in one gap and in several, with duplicates, with edits, deletes and stays around the fixes, with a `trip_delete` in the batch, and with crashes at every ledger write, of a run at the end of the trip and of a late one, followed by a redelivery with other batch boundaries. It also stores a run whose transaction the server asks to repeat, and new fixes that arrive during a replay into a kept graph, and checks that fixes without an offset, as the v0.1.0 app sends them, are filed under the trip's local day, in a run and one at a time.
 - [test/runs.test.ts](test/runs.test.ts) checks which fixes form a run, what a run writes to the ledger, its log lines, and what is forwarded when a record fails.
-- [test/round-trips.test.ts](test/round-trips.test.ts) counts the round trips of each kind of new event and of a batch of location fixes, with a graph that answers everything issued so far at once. It also checks that no statement that stores an event matches two unconnected nodes in one clause, which would lengthen its answer. Edits, moves and deletes are not counted.
+- [test/round-trips.test.ts](test/round-trips.test.ts) counts the round trips of each kind of new event and of batches of location fixes, in order and late, with a stand-in graph that answers everything issued so far at once. It also checks that no statement that stores an event matches two unconnected nodes in one clause, which would lengthen its answer. Edits, moves and deletes are not counted.
 - [test/cut-short.int.test.ts](test/cut-short.int.test.ts) commits every statement on its own, as Neptune does, stops a write after each of them, delivers the batch again and compares the whole graph.
 - [test/revisions.int.test.ts](test/revisions.int.test.ts) compares a trip with edits, moves and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip, also into a kept graph with two late or moved events in one gap. A move is also delivered twice, interrupted before the ledger write, cut short after each of its statements with every statement committed on its own, followed by a text edit and followed by a delete, and a moved fix hands the events anchored to it to the nearest fix. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
 - [test/handler.test.ts](test/handler.test.ts) forwards a `trip_delete` with its tombstone before any record of the batch is written, also on every retry of a batch that a graph refusing every call fails, and forwards one already graphed without writing the tombstone of a restored trip again. It forwards the edits and deletes of a batch whose write fails on every retry, behind the records stored before the failure, and again with the batch once it is written.
