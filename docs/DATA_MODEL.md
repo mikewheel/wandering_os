@@ -322,7 +322,7 @@ Deleting the fix from 12:50 removes the lunch stay as well, because Flink comput
 
 ### Later: deleting the whole trip
 
-One event removes a trip and everything in it. The app sends it for a trip that has ended, once the owner has confirmed:
+One event removes a trip and everything in it. The app and the website's owner mode send it for a trip that has ended, once the owner has confirmed:
 
 ```json
 { "type": "trip_delete", "eventId": "f1b6…", "tripId": "9c2f4a71-…", "createdAt": "2026-07-20T09:02:44.310Z",
@@ -334,7 +334,7 @@ One event removes a trip and everything in it. The app sends it for a trip that 
 3. The live-publisher takes the page down without waiting for its debounce, removes the trip from `trips/index.json` and `atlas/data.json`, and clears `/trips/9c2f4a71-…/*` from CloudFront. It reads only the tombstone, so this also happens while the graph is unreachable; in that case the trip leaves the graph when a replay sends the event again.
 4. The archiver stores the event. The archive keeps the trip's events, and the assets bucket keeps its photos, voice notes and videos. A replay writes `deletedAt` again from the archived `trip_delete` and sends none of the trip's other events, so the trip stays deleted.
 
-The phone that sent the `trip_delete` removes its own copies of the trip's events once the API has accepted it. Another phone learns of the deletion when `GET /v1/trips/{tripId}` answers `410`: it stops recording the trip, keeps the trip's unsent events and sends none of them. An event that it sends before then goes to the archive and is ignored everywhere else.
+The phone that sent the `trip_delete` removes its own copies of the trip's events once the API has accepted it. A phone that did not send it learns of the deletion when `GET /v1/trips/{tripId}` answers `410`: it stops recording the trip, keeps the trip's unsent events and sends none of them. An event that it sends before then goes to the archive and is ignored everywhere else.
 
 ## Reference
 
@@ -359,7 +359,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
 | `event_edit` | none | no | New text, time or place for an earlier event, named in `meta.targetEventId`. Sent by the app and by the website's owner mode |
 | `event_delete` | none | no | Removes an earlier event everywhere except the archive, and the bot replies to it. Sent by the app and by the website's owner mode |
-| `trip_delete` | none | no | Removes a whole trip everywhere except the archive, along with the trip's events that arrive later. Sent by the website's owner mode |
+| `trip_delete` | none | no | Removes a whole trip everywhere except the archive, along with the trip's events that arrive later. Sent by the app and by the website's owner mode |
 | `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox. Deleted with its question, `meta.replyTo` |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
