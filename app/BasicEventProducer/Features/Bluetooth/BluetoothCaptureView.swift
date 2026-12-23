@@ -6,6 +6,7 @@ struct BluetoothCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Environment(\.dismiss) private var dismiss
+    @OpenedTrip private var openedTrip
 
     @State private var bluetooth = BluetoothService()
 
@@ -91,6 +92,7 @@ struct BluetoothCaptureView: View {
                 "byteCount": .int(bluetooth.capturedByteCount),
                 "characteristics": .array(bluetooth.subscribedCharacteristics.map { .string($0) }),
             ],
+            trip: .capture(openedDuring: openedTrip),
             blob: (data, "application/octet-stream", "bin")
         )
         producer.submit(event)

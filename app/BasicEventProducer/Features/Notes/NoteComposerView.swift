@@ -8,6 +8,7 @@ struct NoteComposerView: View {
     @Environment(LocationStreamEngine.self) private var engine
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(\.dismiss) private var dismiss
+    @OpenedTrip private var openedTrip
 
     @State private var text = ""
     @State private var includeLocation = true
@@ -50,7 +51,8 @@ struct NoteComposerView: View {
            let geotag = await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore) {
             metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
         }
-        let event = store.create(type: .note, text: trimmed, metadata: metadata)
+        let event = store.create(type: .note, text: trimmed, metadata: metadata,
+                                 trip: .capture(openedDuring: openedTrip))
         producer.submit(event)
         isBusy = false
         dismiss()

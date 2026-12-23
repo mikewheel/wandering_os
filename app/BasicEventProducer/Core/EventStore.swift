@@ -11,6 +11,9 @@ final class EventStore {
     /// The trip recorded on a new event.
     enum TripStamp {
         case active
+        /// The trip of a capture whose screen opened during the given trip
+        /// (`TripManager.tripForCapture`).
+        case capture(openedDuring: UUID?)
         /// A given trip, or none.
         case fixed(UUID?)
     }
@@ -87,6 +90,7 @@ final class EventStore {
         if settings.attachDeviceContext, !type.isChange { meta["device"] = .object(DeviceContext.snapshot()) }
         let tripId: UUID? = switch trip {
         case .active: trips.activeTrip?.id
+        case .capture(let opened): trips.tripForCapture(openedDuring: opened)
         case .fixed(let id): id
         }
         let event = Event(type: type, createdAt: createdAt, text: text,

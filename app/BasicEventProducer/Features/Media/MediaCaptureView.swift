@@ -14,6 +14,7 @@ struct MediaCaptureView: View {
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(TripManager.self) private var trips
     @Environment(\.dismiss) private var dismiss
+    @OpenedTrip private var openedTrip
 
     @State private var pendingImage: UIImage?
     @State private var pendingVideoURL: URL?
@@ -138,7 +139,7 @@ struct MediaCaptureView: View {
     private func libraryPlan() -> LibraryCapturePlan? {
         origin.map {
             LibraryCapturePlan(origin: $0, includeLocation: includeLocation,
-                               filter: zoneStore.filter, trips: trips)
+                               filter: zoneStore.filter, trips: trips, openedDuring: openedTrip)
         }
     }
 
@@ -189,7 +190,7 @@ struct MediaCaptureView: View {
             nil
         }
         let createdAt = plan?.createdAt ?? Date()
-        let trip: EventStore.TripStamp = plan.map { .fixed($0.trip?.id) } ?? .active
+        let trip: EventStore.TripStamp = plan.map { .fixed($0.trip?.id) } ?? .capture(openedDuring: openedTrip)
 
         if let image = selectedImage, let jpeg = encodedJPEG(from: image) {
             var metadata: [String: JSONValue] = [

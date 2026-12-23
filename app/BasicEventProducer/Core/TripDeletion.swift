@@ -54,6 +54,14 @@ extension TripManager {
     func keepsHere(_ event: Event) -> Bool {
         event.type != .tripDelete && isDeleted(event.tripId)
     }
+
+    /// The trip of a capture saved now: the one under way, else the one its
+    /// screen opened during, if that trip is marked deleted. The capture then
+    /// stays on this phone. With no trip it would be sent, and show among the
+    /// strays on the homepage.
+    func tripForCapture(openedDuring opened: UUID?) -> UUID? {
+        activeTrip?.id ?? (isDeleted(opened) ? opened : nil)
+    }
 }
 
 extension EventStore {
