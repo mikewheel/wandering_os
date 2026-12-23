@@ -97,13 +97,6 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Look and feel
 
 1. **Polish the UI** · Decide. Candidates and where the code is: [UI_POLISH.md](docs/plans/UI_POLISH.md).
-2. **Small faults of the website on a phone** · Claude. Finished when each is fixed, with a test where one can catch it:
-   - in the owner's popup of a stray capture the basemap menu covers the first line of the text, and a popup taller than the map loses its top on a small phone;
-   - in the edit dialog, the Time field is 21 px wider than its column on iOS;
-   - the map credit stays open over the edit dialog's small map until a drag folds it;
-   - "Use two fingers to move the map" covers a correct two-finger drag when the second finger lands a moment late;
-   - the arrows above the iPhone's keyboard leave an open dialog and reach the page's basemap menu;
-   - an arrow key pressed within about a tenth of a second after a trip page draws is lost, on a computer too.
 
 ## Claude and MCP
 
@@ -153,6 +146,10 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · On a phone the whole popup of a stray capture shows on the homepage's map, with Edit and Delete in view and the basemap menu clear of it, and a tap in the list brings the map onto the screen
+- 2026-12-23 · In the website's edit dialog on an iPhone the Time field keeps to its column, the map credit starts folded, "Use two fingers" no longer covers a correct gesture, and the arrows above the keyboard stay in the dialog
+- 2026-12-23 · The arrow keys move through a trip page's events as soon as the page shows
+- 2026-12-23 · An email arrives when a publish from the website or the app has failed three times and Lambda gives up on it. Before, only the function's log showed it
 - 2026-12-23 · The tests that run against a Neo4j of your own remove what they wrote, so a second run on the same graph passes, and the tests against a container have two minutes each, also on a busy machine
 - 2026-12-23 · The alarm on failing page rebuilds also fires when the live-publisher does not start, as after a deploy with a broken bundle, or runs out of memory, and the dashboard lists such runs of every function
 - 2026-12-23 · CI also runs when a change touches only `bootstrap/`, the `justfile`, `tsconfig.base.json` or the API's form parser, and the test that runs a `just` recipe is no longer skipped there

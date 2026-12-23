@@ -121,11 +121,7 @@ async function openPhotoPopup(page: Page): Promise<Locator> {
   return popup
 }
 
-/**
- * Whether `part` of the popup lies within the map. The map eases to the
- * stray, as far below its centre as the popup above it needs to fit, or, in a
- * map shorter than the popup, as the owner's buttons at its bottom need.
- */
+/** Whether `part` of the popup lies within the map, which eases until the whole popup does. */
 async function inMap(page: Page, part: Locator): Promise<boolean> {
   const map = (await page.getByRole('region', { name: 'Atlas map' }).boundingBox())!
   const box = (await part.boundingBox())!

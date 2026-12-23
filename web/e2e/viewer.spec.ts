@@ -21,10 +21,6 @@ test('live mode: follow → scrub back → detach → "Jump to live" reattaches'
   // On load a live trip follows the head.
   await expect(page.getByTestId('live-pill')).toContainText('LIVE · following')
   await expect(counter).toHaveText(`Event ${head} / ${head}`)
-  // The URL names the card right after the page starts to listen for keys, a few
-  // milliseconds after the card shows. A key pressed before that is lost.
-  const headId = live.events[head - 1]!.id
-  await expect(page).toHaveURL(new RegExp(`#e=${headId}$`))
 
   // Arrow back = time-traveling: the pill yields to the reattach chip.
   await page.keyboard.press('ArrowLeft')
@@ -45,7 +41,23 @@ test('live mode: follow → scrub back → detach → "Jump to live" reattaches'
   await expect(page.getByTestId('jump-to-live')).toHaveCount(0)
 
   // The URL hash tracked the head event — brush-link's hash effect.
-  await expect(page).toHaveURL(new RegExp(`#e=${headId}$`))
+  await expect(page).toHaveURL(new RegExp(`#e=${live.events[head - 1]!.id}$`))
+})
+
+test('an arrow key pressed as soon as the card is drawn moves to the next event', async ({ page }) => {
+  // The observer runs right after the page has put the card in the document,
+  // before the browser draws it and before the page builds its map.
+  await page.addInitScript(() => {
+    new MutationObserver((_changes, observer) => {
+      if (!document.querySelector('[data-testid="event-counter"]')) return
+      observer.disconnect()
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    }).observe(document, { childList: true, subtree: true })
+  })
+  await page.goto('/?trip=fixtures/sf-archived')
+
+  await expect(page.getByTestId('event-counter')).toHaveText(`Event 2 / ${archived.events.length}`)
+  await expect(page).toHaveURL(new RegExp(`#e=${archived.events[1]!.id}$`))
 })
 
 test('deep link #e=<eventId> restores the event card and map position', async ({ page }) => {

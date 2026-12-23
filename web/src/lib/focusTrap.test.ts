@@ -55,16 +55,17 @@ describe('tabbableIn', () => {
   }
   const ids = (root: HTMLElement) => tabbableIn(root).map((el) => el.id)
 
-  it('lists links, form controls and tabindex="0" elements in document order', () => {
+  it('lists links, form controls, the <summary> of a <details> and tabindex="0" elements in document order', () => {
     const root = mount(`
       <a id="link" href="#x">link</a>
       <input id="input" />
       <select id="select"><option>one</option></select>
       <textarea id="textarea"></textarea>
+      <details><summary id="summary">summary</summary>folded</details>
       <div id="widget" tabindex="0">widget</div>
       <button id="button" type="button">button</button>
     `)
-    expect(ids(root)).toEqual(['link', 'input', 'select', 'textarea', 'widget', 'button'])
+    expect(ids(root)).toEqual(['link', 'input', 'select', 'textarea', 'summary', 'widget', 'button'])
   })
 
   it('skips what Tab skips', () => {

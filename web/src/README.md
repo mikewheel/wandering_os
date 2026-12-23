@@ -83,11 +83,24 @@ A 410 from `requestTrip` or to a Re-publish (`onGone`) ends the wait too. A line
 
 In `styles.css` the list takes the `owner` area of the atlas grid, under the map. Below 900 px the cells stack in page order: the map, the list, the side panel.
 
+## A stray's popup on the homepage
+
+`AtlasMap` in [components/AtlasView.tsx](components/AtlasView.tsx) opens a stray's popup from its marker and from its row in the list, and keeps all of it in the map (`sizePopup` and `easeToPopup`).
+
+| Behavior | Detail |
+|---|---|
+| Place | Above its stray. The map eases once to put the stray as far below the center as the popup needs, and leaves the top 44 px (`POPUP_TOP`) to the basemap menu. A map that shows most of the world also zooms in, until there is enough of the world above and below the stray (`zoomWithRoomAbove` and `zoomWithRoomBelow` in [lib/place.ts](lib/place.ts)). |
+| Height | At most what the map has room for, which `sizePopup` hands to `styles.css` as `--popup-room`. A tall photo or video shrinks first, down to 6 rem, and a photo lower than that keeps its own height. Then the capture (`.atlas-popup-capture`) scrolls, and the owner's buttons stay in view below it. While it scrolls it has a tab stop, since Safari gives a scrolling element none. Screen readers name it after the stray's type. |
+| Later changes | It fits again when a `ResizeObserver` sees the popup or the owner's part of it change size, as when the buttons arrive or a line appears under them, when its thumbnail has loaded, and after an edit of its text. When the map changes size, the popup's height follows, and the map eases to it again unless the reader has moved or zoomed the map. |
+| What it lies over | The basemap menu, the zoom buttons and the trip card (`z-index`) |
+| Opened from the list | The page scrolls the map into view, which on a phone lies above the list. |
+| Focus | Moves to the popup's close button. When the popup closes with the focus in it, the focus goes back to the row or the marker that opened it. |
+
 ## Owner changes to strays on the homepage
 
 With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([components/StrayOwner.tsx](components/StrayOwner.tsx)) under each stray's row, and in the popup of the stray whose popup is open.
 
-1. `strayPopupContent` ends the popup with an empty `.atlas-popup-owner` element. `AtlasMap` reports the open popup's stray and that element through `onPopup`, and `AtlasView` renders the stray's buttons into it with a portal. The popup opens above its stray, and `AtlasMap` eases the map to put the stray as far below the centre as the popup needs to fit (`popupShift`), again each time a `ResizeObserver` sees the popup change size. In a map shorter than the popup, the popup's top is cut off and its buttons stay in view.
+1. `strayPopupContent` ends the popup with an empty `.atlas-popup-owner` element. `AtlasMap` reports the open popup's stray and that element through `onPopup`, and `AtlasView` renders the stray's buttons into it with a portal.
 2. Edit asks `requestEvent` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/events/<id>` and opens `StrayEditDialog` on the answer's text, unless focus has moved to a control outside the stray's buttons. Delete opens `DeleteEventDialog` with `tripId={null}`. `StrayDialogs` draws both for the whole page, from the list that [hooks/useOwnerDialogs.ts](hooks/useOwnerDialogs.ts) keeps, so a request outlasts the popup it was sent from. While its dialog is closed, the line under the "Stray captures" heading says how it goes (`linesOf`), and the stray's buttons have the same next to them without the name.
 3. `AtlasView` keeps the accepted changes (`recordStrayChange`) and renders `applyStrayChanges` from [lib/strayChanges.ts](lib/strayChanges.ts) over the fetched atlas, for the list, the count, the markers and the popup. An edit changes the open popup's text in place (`refreshStrayPopup`), which keeps its player and its buttons, and a delete closes it. A delete also hides the bot's reply to the stray, and settles when the atlas has neither (`leavesWith` in [lib/ownerChanges.ts](lib/ownerChanges.ts), shared with the trip page).
 4. Each poll of the atlas, unless a newer one has answered before it, drops the changes it shows, and those it has not shown within `OVERLAY_TTL_MS` (`settleStrayChanges`). The page keeps the second kind aside until an atlas shows them, or another text than `from`, and the line under the "Stray captures" heading says how many there are (`strayCatchUpStatus`). A row's "Saved" line goes with the change (`editPending`).
@@ -136,7 +149,8 @@ On the page, an event with a place change has no `coordsFrom`: a new place is it
 | A value without seconds | `pickerSetsSeconds` in `lib/tripTime.ts` tells WebKit on iOS, whose picker sets whole minutes, from the other browsers by a CSS property. There the event keeps its own seconds; elsewhere the value names :00. |
 | The note under the field | `zoneLabel` and `readerTime` in `lib/tripTime.ts` |
 | Times the API refuses | `timeProblem` in `lib/tripTime.ts`: before the trip's start, after its end, or in the future |
-| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only the owner's own moves, which carry an `originalEvent`, change the place. A zoom keeps it, and so does the picker's own `jumpTo`. |
+| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Its credit starts folded to MapLibre's button, as the map behind the dialog has shown the same one. Only the owner's own moves, which carry an `originalEvent`, change the place. A zoom keeps it, and so does the picker's own `jumpTo`. |
+| The hint "Use two fingers to move the map" | [lib/touchHint.ts](lib/touchHint.ts) sets `data-hint` on the map's element, and `styles.css` draws it over MapLibre's own hint. It appears for a one-finger drag 200 ms after the finger lands, stays away from a second finger that lands sooner and from a tap, however long the finger rests, and goes at once when a second finger lands later. |
 | Remove place, or the line that the event follows the route | `canRemove` and `lent` of `PlacePicker`, from `canClearPlace(type)` and the event's `coordsFrom` when the dialog opened |
 | Where the picker opens, typed and pasted coordinates, rounding, comparing places | [lib/place.ts](lib/place.ts) |
 | The request | `buildEditEnvelope` in `lib/owner.ts` leaves out the keys of fields that stay, and sends `text: null` when the text stays |
@@ -150,7 +164,7 @@ The map follows the list it is given: [lib/markerDiff.ts](lib/markerDiff.ts) tur
 The index of the selected event is the only selection state. [lib/brushLink.ts](lib/brushLink.ts) is a reducer that owns it, along with whether the viewer is following a live trip.
 
 1. Marker clicks, the card, the timeline, the keyboard and `#e=` links call `nav(index, source)`. A live poll calls `sync`. Playing a voice note or video, or opening an owner dialog from the card, calls `hold`, which stops following a live trip so that new events do not replace the card that is playing or being edited.
-2. [hooks/useBrushLink.ts](hooks/useBrushLink.ts) runs the reducer. When the selected event changes, it updates the URL, pans the map if the event is off screen, and preloads the neighboring photos.
+2. [hooks/useBrushLink.ts](hooks/useBrushLink.ts) runs the reducer. When the selected event changes, it updates the URL, pans the map if the event is off screen, and preloads the neighboring photos. It starts to listen for keys in a layout effect, before the browser draws the page. An ordinary effect would wait until the map is built, up to 135 ms after the page shows.
 3. `Viewer` passes the new index to the map, card and timeline.
 
 The hook reaches the map through the two-method interface in [lib/mapPort.ts](lib/mapPort.ts), so tests run without WebGL.
@@ -171,14 +185,15 @@ What the shell does:
 | Behavior | Detail |
 |---|---|
 | Semantics | The `role` it is given, `aria-modal="true"`, and `aria-labelledby` pointing at the heading it renders from `title` |
-| Focus | Moves to `initialFocus`, or the first control, on open. Returns to the element that had focus when the dialog closes. |
+| Focus | Moves to `initialFocus`, or the first control, on open. Returns to the element that had focus when the dialog closes. A dialog that shows in the update that closes or hides another takes its place, and returns the focus to the other's opener. |
 | Tab | Tab and Shift+Tab, with or without Option, move to the next or previous control and wrap at the ends. The shell moves focus on every press, since Safari's own Tab skips buttons and links. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
 | Escape | Calls `onClose`, also while `busy` is set |
 | Off the screen | `hidden` takes the dialog off the page and keeps its content mounted. It lets go of the focus, the keys, the page and `aria-modal` until it shows again. |
+| Behind the dialog | Every other child of `<body>` is `inert` while the dialog is open: the page, and a dialog that opened this one. Nothing there takes focus or a tap, or shows to a screen reader. The arrows above the iPhone's keyboard move focus without a key press, so the Tab handler alone would let them reach the page. |
 | A dialog over a dialog | A dialog can open another, such as a confirmation over a form. Tab and Escape act on the one that opened last, which is drawn on top. One that comes back on the screen counts as opened again. |
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
-| Page behind | Does not scroll while any dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. `overscroll-behavior: none` on `<html>` stops the bounce that WebKit allows on a pinch-zoomed page, so a pull at the top cannot reach the Blog tab's pull-to-refresh. The first dialog to open sets these, and the last to close puts back the page's own values. |
+| Scrolling behind | The page does not scroll while any dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. `overscroll-behavior: none` on `<html>` stops the bounce that WebKit allows on a pinch-zoomed page, so a pull at the top cannot reach the Blog tab's pull-to-refresh. The first dialog to open sets these, and the last to close puts back the page's own values. |
 | Size | The backdrop covers the visual viewport, which the phone keyboard and pinch zoom make smaller than the window. Its size is capped at the window's, so it shrinks as soon as the window does. The panel is at most that height less 2 rem and scrolls inside, so its buttons stay above the keyboard. The Blog tab's tab bar floats over the end of the web view, and the panel ends above it: the bar's height is the visual viewport's less the root's `clientHeight`. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
 | Keyboard over a field | When the viewport gets shorter, the field in use scrolls back into view. A pinch zoom scrolls nothing. |
 
@@ -260,12 +275,13 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `owner.ts` | Owner requests: insert, edit (text, time, place), delete, trip delete, publish, unpublish, the trip list, one trip, and one event's whole text. A refused request throws `OwnerRequestError`, which carries the status; `saysTripDeleted` reads a 410, and `failureOf` adds to the message what the action was about. Also which trips may be deleted, and what the question before Re-publish says. |
 | `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
 | `ownerRules.ts` | Which cards the owner can edit, move or delete, the button labels, and an event's name in a question or status line |
-| `place.ts` | Coordinates typed or pasted into the place picker, rounding to six decimals, comparing places, and where the picker opens |
+| `place.ts` | Coordinates typed or pasted into the place picker, rounding to six decimals, comparing places, where the picker opens, and the zoom that has room for a popup above a place |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `republish.ts` | The trip a `trips/<id>` path names, and when the page looks for a re-published trip |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `strayChanges.ts` | The owner's accepted edits and deletes of strays drawn over the fetched atlas, and when an atlas shows them |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
+| `touchHint.ts` | When the place map's hint on two fingers shows |
 | `tripIndex.ts` | Loads the footer's trip list |
 | `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, whether the browser's picker sets seconds, the zone note, and the times the API refuses |
 

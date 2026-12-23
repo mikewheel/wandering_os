@@ -37,6 +37,9 @@ const openPanels: HTMLElement[] = []
 /** The inline styles of `<html>` from before the first open dialog locked the page. */
 let unlockedPage: { overflow: string; gutter: string; overscroll: string } | null = null
 
+/** The children of `<body>` that the open dialogs have made inert. */
+const madeInert = new Set<Element>()
+
 /**
  * Registers an open dialog and returns the function that unregisters it.
  * The first dialog to open locks the page behind, and the last to close
@@ -47,12 +50,53 @@ let unlockedPage: { overflow: string; gutter: string; overscroll: string } | nul
 function registerOpen(panel: HTMLElement): () => void {
   if (openPanels.length === 0) lockPage()
   openPanels.push(panel)
+  updateInert()
   return () => {
     const at = openPanels.lastIndexOf(panel)
     if (at !== -1) openPanels.splice(at, 1)
     if (openPanels.length === 0) unlockPage()
+    updateInert()
   }
 }
+
+/**
+ * Makes everything behind the dialog on top `inert`: the page, and a dialog
+ * under another one. Nothing in there takes focus or shows to a screen
+ * reader. The arrows above the iPhone's keyboard, which move focus without a
+ * key press, then stay in the dialog.
+ */
+function updateInert(): void {
+  for (const el of madeInert) el.removeAttribute('inert')
+  madeInert.clear()
+  const top = openPanels.at(-1)
+  if (!top) return
+  for (const el of document.body.children) {
+    if (el.contains(top) || el.hasAttribute('inert')) continue
+    el.setAttribute('inert', '')
+    madeInert.add(el)
+  }
+}
+
+/**
+ * The openers of the dialogs that the update being drawn closes or hides. A
+ * dialog that shows in the same update takes the place of one, as a note does
+ * for the question of a delete once the event has left the page.
+ */
+const openersLeft: HTMLElement[] = []
+
+/**
+ * The element that a dialog showing now gives the focus back to: the one that
+ * has it, or the opener of the dialog whose place this one takes, as the focus
+ * went with that dialog.
+ */
+function openerNow(): HTMLElement | null {
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active !== document.body && canFocus(active)) return active
+  return openersLeft.findLast(canFocus) ?? null
+}
+
+/** Whether an element is on the page, and neither in a dialog off the screen nor behind one that is open. */
+const canFocus = (el: Element): boolean => el.isConnected && el.closest('[hidden], [inert]') === null
 
 /** The dialog that opened last, which is drawn on top, gets the keys. */
 const isOnTop = (panel: HTMLElement): boolean => openPanels[openPanels.length - 1] === panel
@@ -98,6 +142,8 @@ function unlockPage(): void {
  * - Escape calls `onClose`, also while `busy` is set.
  * - A dialog can open another, such as a confirmation over a form. Tab and
  *   Escape act on the one that opened last.
+ * - What lies behind the dialog on top is `inert` until it closes: the page,
+ *   and a dialog that opened another. Nothing there takes focus.
  * - The page behind does not scroll or bounce while any dialog is open.
  * - While `busy` disables the focused control, focus waits on the panel, so
  *   key presses keep reaching the dialog, and returns to the control after.
@@ -137,24 +183,38 @@ export function Dialog({
     if (openPanels.some(isBefore)) document.body.append(backdrop)
   }, [hidden])
 
-  // Focus in on open, back to the opener on close.
-  useEffect(() => {
+  // What lies behind is locked, the opener included, and focus moves in. As a
+  // layout effect this holds from the first paint of the dialog until the
+  // update that takes it away. A passive effect runs after the paint, so a tap
+  // on the page just after the dialog has gone would do nothing. A dialog that
+  // comes back can have been inert behind another, and takes no focus before
+  // the lock.
+  const openerRef = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel || hidden) return
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const opener = openerNow()
+    openerRef.current = opener
+    const unregister = registerOpen(panel)
     ;(initialFocus?.current ?? tabbableIn(panel)[0] ?? panel).focus()
     return () => {
-      if (opener?.isConnected) opener.focus()
+      unregister()
+      if (opener) openersLeft.push(opener)
     }
     // Runs each time the dialog shows: the opener is whatever had focus at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hidden])
 
-  // Locks the page while any dialog is open, and tells the key handler below
-  // which dialog is on top.
+  // Focus goes back to the opener. This waits until the closed dialogs have
+  // left the page, so that an opener inside one of them is passed over. So is
+  // one behind a dialog that took this one's place and has the focus by then.
   useEffect(() => {
-    const panel = panelRef.current
-    return panel && !hidden ? registerOpen(panel) : undefined
+    if (hidden) return
+    return () => {
+      openersLeft.length = 0
+      const opener = openerRef.current
+      if (opener && canFocus(opener)) opener.focus()
+    }
   }, [hidden])
 
   // The backdrop covers the visible part of the page. On a phone the keyboard

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { StrictMode, useRef, useState, type FormEvent } from 'react'
+import { StrictMode, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog } from './Dialog'
 
@@ -593,6 +593,232 @@ describe('Dialog off the screen', () => {
     rerender(<HidingHost hidden busy />)
     rerender(<HidingHost hidden={false} busy />)
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }))
+  })
+})
+
+describe('Dialog that takes the place of another in one update', () => {
+  type Shown = 'form' | 'question' | 'note'
+
+  /**
+   * An edit form, the question of a delete that opened from it, and the note
+   * that stands in for either once the event has left the page. The form
+   * waits off the screen under the note, with what is typed into it.
+   */
+  function Page({ shown, card = true }: { shown: Shown[]; card?: boolean }) {
+    const has = (dialog: Shown) => shown.includes(dialog)
+    return (
+      <>
+        {card && <button type="button">Edit note</button>}
+        {(has('form') || has('question')) && (
+          <Dialog role="dialog" title="Edit note" hidden={has('note') && !has('question')} onClose={vi.fn()}>
+            <textarea aria-label="Note" />
+            <button type="button">Delete note…</button>
+          </Dialog>
+        )}
+        {has('question') && !has('note') && (
+          <Dialog role="alertdialog" title="Delete this note?" onClose={vi.fn()}>
+            <button type="button">Cancel</button>
+          </Dialog>
+        )}
+        {has('note') && (
+          <Dialog role="dialog" title="Gone" onClose={vi.fn()}>
+            <button type="button">Close</button>
+          </Dialog>
+        )}
+      </>
+    )
+  }
+
+  const opener = () => screen.getByRole('button', { name: 'Edit note' })
+  const deleteButton = () => screen.getByRole('button', { name: 'Delete note…' })
+  const close = () => screen.getByRole('button', { name: 'Close' })
+
+  /** Opens the dialogs one after the other, each from its focused opener. */
+  function open(...dialogs: Shown[]) {
+    const { rerender } = render(<Page shown={[]} />)
+    const show = (...shown: Shown[]) => rerender(<Page shown={shown} />)
+    const showWithoutCard = (...shown: Shown[]) => rerender(<Page shown={shown} card={false} />)
+    opener().focus()
+    show('form')
+    if (dialogs.includes('question')) {
+      deleteButton().focus()
+      show('form', 'question')
+    }
+    return { show, showWithoutCard }
+  }
+
+  it('keeps the focus, and gives it to the opener of the dialog before it on close', () => {
+    const { show } = open('form', 'question')
+    show('form', 'question', 'note')
+    expect(document.activeElement).toBe(close())
+    show('form')
+    expect(document.activeElement).toBe(deleteButton())
+  })
+
+  it('hands the opener on again when the first dialog comes back', () => {
+    const { show } = open('form', 'question')
+    show('form', 'question', 'note')
+    show('form', 'question')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    show('form')
+    expect(document.activeElement).toBe(deleteButton())
+    show()
+    expect(document.activeElement).toBe(opener())
+  })
+
+  it('remembers the opener of a dialog that waits off the screen', () => {
+    const { show } = open('form')
+    show('form', 'note')
+    expect(document.activeElement).toBe(close())
+    show('form')
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Note' }))
+    show()
+    expect(document.activeElement).toBe(opener())
+  })
+
+  it('passes over an opener that left with the dialog it was in', () => {
+    const { show } = open('form', 'question')
+    show('note')
+    expect(document.activeElement).toBe(close())
+    show()
+    expect(document.activeElement).toBe(opener())
+  })
+
+  it('has no opener when it opens later with the focus nowhere', () => {
+    const { show } = open('form')
+    show()
+    opener().blur()
+    show('form')
+    show()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('leaves the focus to the page when no opener is left', () => {
+    const { showWithoutCard } = open('form', 'question')
+    showWithoutCard('note')
+    expect(document.activeElement).toBe(close())
+    showWithoutCard()
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+describe('Dialog and the focus of what lies behind it', () => {
+  // jsdom focuses an element inside an inert one. Browsers do not.
+  beforeEach(() => {
+    const { focus } = HTMLElement.prototype
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+      if (this.closest('[inert]') === null) focus.call(this, options)
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('lets nothing on the page take focus while it is open, and hands focus back on close', () => {
+    // The arrows above the iPhone's keyboard move focus without a key press,
+    // so the Tab handler hears nothing of them.
+    const { opener } = openDialog()
+    opener.focus()
+    expect(document.activeElement).toBe(field())
+    save().focus()
+    expect(document.activeElement).toBe(save())
+
+    fireEvent.click(cancel())
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('puts the dialog under a confirmation behind it too', () => {
+    const { opener, edit } = openNested()
+    const note = screen.getByLabelText('Note')
+    const deleteButton = screen.getByRole('button', { name: 'Delete' })
+    for (const behind of [note, opener]) {
+      behind.focus()
+      expect(document.activeElement).toBe(deleteButton)
+    }
+
+    // Back in the edit dialog, which still has the page behind it.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete note…' }))
+    opener.focus()
+    expect(document.activeElement).not.toBe(opener)
+    note.focus()
+    expect(document.activeElement).toBe(note)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(edit()).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('hands focus back to the page when both dialogs close in the same update', () => {
+    const { opener, edit, confirm } = openNested()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(confirm()).toBeNull()
+    expect(edit()).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('frees the page under StrictMode, which runs each effect twice', () => {
+    render(
+      <StrictMode>
+        <Host />
+      </StrictMode>,
+    )
+    const opener = screen.getByRole('button', { name: 'Open' })
+    opener.focus()
+    fireEvent.click(opener)
+    opener.focus()
+    expect(document.activeElement).toBe(field())
+    fireEvent.click(cancel())
+    expect(document.activeElement).toBe(opener)
+    expect(document.querySelector('[inert]')).toBeNull()
+  })
+
+  it('starts in the update that draws the dialog and ends in the one that takes it away', () => {
+    // A passive effect would run after the paint: a dialog that shows would
+    // lack focus, and a tap on a page that shows no dialog would do nothing.
+    const drawn: string[] = []
+    function Page() {
+      const [open, setOpen] = useState(false)
+      const openerRef = useRef<HTMLButtonElement>(null)
+      useLayoutEffect(() => {
+        const page = openerRef.current?.closest('[inert]') ? 'inert' : 'free'
+        drawn.push(`page ${page}, focus in ${document.activeElement?.getAttribute('aria-label') ?? 'the page'}`)
+      })
+      return (
+        <>
+          <button type="button" ref={openerRef} onClick={() => setOpen(true)}>
+            Open
+          </button>
+          {open && (
+            <Dialog role="dialog" title="Rename trip" onClose={() => setOpen(false)}>
+              <input aria-label="Trip name" />
+            </Dialog>
+          )}
+        </>
+      )
+    }
+    render(<Page />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    fireEvent.keyDown(field(), { key: 'Escape' })
+    expect(drawn).toEqual([
+      'page free, focus in the page',
+      'page inert, focus in Trip name',
+      'page free, focus in the page',
+    ])
+  })
+
+  it('leaves inert what the page itself had made inert', () => {
+    const banner = document.createElement('div')
+    banner.setAttribute('inert', '')
+    document.body.append(banner)
+    try {
+      openDialog()
+      fireEvent.click(cancel())
+      expect(Array.from(document.querySelectorAll('[inert]'))).toEqual([banner])
+    } finally {
+      banner.remove()
+    }
   })
 })
 

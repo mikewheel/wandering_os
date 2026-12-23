@@ -14,12 +14,12 @@ flowchart TB
     graphStack@{ icon: "logos:aws-lambda", form: "square", label: "WosGraphStack:<br>graph-writer,<br>its lag alarm", h: 48 }
     botStack@{ icon: "logos:aws-lambda", form: "square", label: "WosBotStack:<br>responder,<br>its lag alarm", h: 48 }
     mcpStack@{ icon: "logos:aws-lambda", form: "square", label: "WosMcpStack:<br>MCP function", h: 48 }
-    webStack@{ icon: "logos:aws-cloudfront", form: "square", label: "WosWebStack: publisher,<br>live-publisher, its lag alarm,<br>RebuildFailureAlarm, distribution,<br>web ACL name", h: 48 }
+    webStack@{ icon: "logos:aws-cloudfront", form: "square", label: "WosWebStack: publisher,<br>live-publisher, its lag alarm,<br>RebuildFailureAlarm,<br>PublishFailureAlarm,<br>distribution, web ACL name", h: 48 }
     coreStack@{ icon: "logos:aws-dynamodb", form: "square", label: "WosCoreStack:<br>ledger table,<br>BillingAlarm", h: 48 }
     imports["CloudFormation imports:<br>function and log group names, alarm ARNs,<br>API id, queue name, distribution id, web ACL name"]
     flinkName["MSF_APP_NAME constant<br>(no import from WosFlinkStack)"]
     traceQuery["tools/src/trace-query.ts:<br>the query just trace runs"]
-    dashboard@{ icon: "logos:aws-cloudwatch", form: "square", label: "Dashboard wos-overview:<br>7 rows, 47 metric entries,<br>9 alarms, last 7 days", h: 48 }
+    dashboard@{ icon: "logos:aws-cloudwatch", form: "square", label: "Dashboard wos-overview:<br>7 rows, 47 metric entries,<br>10 alarms, last 7 days", h: 48 }
     query@{ icon: "logos:aws-cloudwatch", form: "square", label: "Saved query WosTrace:<br>14 function log groups<br>and the API access log", h: 48 }
   end
 

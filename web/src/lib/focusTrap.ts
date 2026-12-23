@@ -4,12 +4,13 @@
  * the focus, for a page that takes a focused control away.
  */
 
-const CANDIDATES = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]'
+const CANDIDATES = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]'
 
 /**
  * The elements inside `root` that Tab stops on, in document order: links, form
- * controls and anything with a `tabindex` of 0 or more. Disabled controls and
- * anything under `hidden` or `inert` are left out.
+ * controls, the `<summary>` that opens a `<details>`, and anything with a
+ * `tabindex` of 0 or more. Disabled controls and anything under `hidden` or
+ * `inert` are left out.
  */
 export function tabbableIn(root: ParentNode): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(CANDIDATES)).filter(
