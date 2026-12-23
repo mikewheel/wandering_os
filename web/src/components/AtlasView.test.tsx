@@ -633,6 +633,12 @@ describe('strayPopupContent', () => {
     expect(capture.nextElementSibling!.className).toBe('atlas-popup-owner')
   })
 
+  it('names the part that scrolls after what the stray is', () => {
+    const capture = strayPopupContent(stray('v1'), '/atlas/').querySelector('.atlas-popup-capture')!
+    expect(capture.getAttribute('role')).toBe('group')
+    expect(capture.getAttribute('aria-label')).toBe('Video')
+  })
+
   it('plays a stray voice note in its popup', () => {
     const root = strayPopupContent(stray('a1'), '/atlas/')
     const player = root.querySelector('audio')!

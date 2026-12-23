@@ -137,8 +137,8 @@ function strayPlayer(stray: AtlasStrayEntry, media: Media, assetBase: string): H
 /**
  * Popup body built with textContent only — stray text can never inject markup.
  * The capture comes first, in an element that scrolls when the map has too
- * little room for it. An empty element follows, which owner mode fills with
- * Edit and Delete.
+ * little room for it, named for when it takes focus. An empty element follows,
+ * which owner mode fills with Edit and Delete.
  */
 export function strayPopupContent(stray: AtlasStrayEntry, assetBase: string): HTMLElement {
   const root = document.createElement('div')
@@ -146,6 +146,8 @@ export function strayPopupContent(stray: AtlasStrayEntry, assetBase: string): HT
   root.dataset.eventId = stray.eventId
   const capture = document.createElement('div')
   capture.className = 'atlas-popup-capture'
+  capture.setAttribute('role', 'group')
+  capture.setAttribute('aria-label', typeLabel(stray.type))
   root.appendChild(capture)
   const media = playableMedia(stray.type, stray.media)
   if (media) {
