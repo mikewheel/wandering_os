@@ -33,8 +33,9 @@ just publish --atlas                      # rebuild the homepage map from every 
 6. **Publish files** ([assets.ts](src/assets.ts)). Photos are re-encoded to 1,600 px and 320 px JPEGs. Voice notes and videos are copied into clean `.m4a` and `.mp4` files ([media.ts](src/media.ts)), and a video's cover art is re-encoded like a photo as its poster. A photo that fails is published with `asset: null`, and a voice note or video whose file fails is published without `media`.
 7. **Check again** for edits, deletes and a takedown that arrived during the run. A new text, time, place or delete starts over from step 3, with the trip loaded again.
 8. **Write** `data.json` and `live.json`, remove the files of deleted events, then update the trip list and the atlas.
+9. **Check visibility a last time.** A trip that was hidden during step 8 is taken down as in step 1.
 
-A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, the publish fails and nothing is written.
+A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, the publish fails before step 8 and the page stays as it was. A visibility read that fails in step 9 fails the publish with the new page in place, and the next run checks again.
 
 ## Output contract
 
@@ -146,6 +147,7 @@ A browser that fetched a file before keeps its copy until the year runs out. Not
 `trips/index.json` and `atlas/data.json` list every visible trip, so publishes of different trips, the live-publisher's strays, `just publish --atlas` and the API's `DELETE /v1/trips/{tripId}` change the same files.
 
 - Each write sends the ETag of its read as `If-Match` ([src/updateJson.ts](src/updateJson.ts)). When another write came first, the file is read and changed again. A publish that started before another trip was taken down therefore keeps that trip off the list.
+- A takedown hides the trip in the ledger before it changes any file. A publish of the same trip that is writing at that moment finds it hidden after its last write, and takes it down again.
 - `just publish --atlas` loads every trip before it writes the map. It asks the ledger again at the write, so a trip taken down in the meantime stays off the map. An entry that a publish added or changed in the meantime stays as that publish wrote it.
 - After three lost writes the publish fails. Lambda runs a Kafka batch and an asynchronous publish again. `just publish` prints the error, and you run it again.
 

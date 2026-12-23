@@ -258,7 +258,7 @@ export interface PublishResult {
   mediaPublished: number
 }
 
-/** The takedown outcome: nothing was written; residual objects were removed. */
+/** The takedown outcome: the trip has no page and is on neither list. */
 export interface HiddenTripResult {
   tripId: string
   status: 'hidden'
@@ -292,11 +292,13 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * minutes, and an unpublish landing inside that window must not be overwritten
  * by the publish that started before it (the re-check runs after the asset
  * writes, so the takedown branch also sweeps photos published during the
- * build). Duplicate delivery stays a no-op: the residual delete finds nothing
- * and the index/atlas `changed` gates skip the write. A FAILING visibility
- * read throws and fails the whole publish (fail CLOSED — the ESM/CLI retries);
- * it must never silently proceed as visible, or a transient throttle could
- * re-expose an owner-hidden trip.
+ * build). A third read follows the last write, for an unpublish that ran while
+ * the files were written: its sweep missed the ones written after it, and the
+ * takedown branch removes them. Duplicate delivery stays a no-op: the residual
+ * delete finds nothing and the index/atlas `changed` gates skip the write. A
+ * FAILING visibility read throws and fails the whole publish (fail CLOSED — the
+ * ESM/CLI retries); it must never silently proceed as visible, or a transient
+ * throttle could re-expose an owner-hidden trip.
  *
  * Edits and deletes are read from the ledger the same way, before and after
  * the build, and a change between the two starts the build over from a fresh
@@ -424,9 +426,8 @@ export async function publishTrip(
   // The homepage atlas (§9.7) is maintained beside the index, derived from
   // the ALREADY-scrubbed `data` this publish just produced — never from
   // pre-scrub snapshots. The strays half has a writer of its own (the
-  // live-publisher), which updateAtlas' conditional write keeps. A hidden trip
-  // never reaches here — the guards above route it through `takedown()`, which
-  // removes it from the atlas — so this arm always upserts the visible entry.
+  // live-publisher), which updateAtlas' conditional write keeps. A trip found
+  // hidden above never reaches here: `takedown()` removes it from the atlas.
   const { changed: atlasUpdated } = await updateAtlas(
     ports.writer,
     (existing) =>
@@ -438,6 +439,12 @@ export async function publishTrip(
       ),
     ports.log,
   )
+
+  // The API's DELETE hides the trip in the ledger, then empties the page and
+  // takes the trip off both lists. When it did so between two of the writes
+  // above, the later ones are still public.
+  const withheldSince = await withheld()
+  if (withheldSince) return takedown(withheldSince)
 
   ports.log?.info('published', {
     tripId,
