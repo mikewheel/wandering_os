@@ -803,7 +803,7 @@ describe('Viewer: a dialog closed while its request runs', () => {
       await advance(0)
       await takeHeadAway()
       const question = screen.getByRole('alertdialog')
-      expect(dialogs()).toEqual([question])
+      expect(screen.getByRole('dialog').compareDocumentPosition(question)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
       expect(question.contains(document.activeElement)).toBe(true)
 
       await answer.drop()
@@ -819,10 +819,76 @@ describe('Viewer: a dialog closed while its request runs', () => {
       await openTrip(LIVE_PAGE)
       openFormAndAsk()
       await takeHeadAway()
-      expect(dialogs()).toHaveLength(1)
-      expect(dialogs()[0]!.textContent).toContain('This event is no longer on the page.')
+      const question = screen.getByRole('dialog', { name: 'Delete this photo?' })
+      expect(question.contains(screen.getByText('This event is no longer on the page.'))).toBe(true)
+      expect(question.contains(document.activeElement)).toBe(true)
       answerDialog('Close')
       expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+    })
+
+    it.each(['only asked', 'sent and failed'])(
+      'goes back to the form as it was from a delete that was %s when its event has left the page and come back',
+      async (state) => {
+        await openTrip(LIVE_PAGE)
+        openFormAndAsk()
+        if (state === 'sent and failed') {
+          waitToConfirm()
+          const answer = holdEvent()
+          answerDialog('Delete')
+          await advance(0)
+          await answer.drop()
+        }
+        await takeHeadAway()
+        site.published = live
+        await advance(POLL_MS)
+        const question = screen.getByRole('alertdialog')
+        expect(screen.getByRole('dialog').compareDocumentPosition(question)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+        expect(question.contains(document.activeElement)).toBe(true)
+        answerDialog('Cancel')
+        expect(dialogs()).toHaveLength(1)
+        expect(caption().value).toBe(CAPTION)
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete photo…' }))
+      },
+    )
+
+    it('keeps the dialog of a running edit closed when its event leaves under the question of a delete', async () => {
+      await openTrip(LIVE_PAGE)
+      const edit = holdEvent()
+      await saveAndLeave()
+      press('Delete photo')
+      await takeHeadAway()
+      expect(ownerStatus()).toBe(`Saving ${eventName(live.events.at(-1)!)}…`)
+      await edit.drop()
+      expect(ownerStatus()).toBe('')
+      answerDialog('Close')
+      expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+
+      // Once a file has the event again, its button leads to what the owner typed.
+      site.published = live
+      await advance(POLL_MS)
+      fireEvent.click(navButton('Next event'))
+      expect(ownerStatus()).toMatch(/^Edit of .+: couldn't reach the API/)
+      press('Edit caption')
+      expect(caption().value).toBe(CAPTION)
+    })
+
+    it('keeps the dialog of a failed edit closed when its event leaves while a delete of it runs', async () => {
+      await openTrip(LIVE_PAGE)
+      const edit = holdEvent()
+      await saveAndLeave()
+      await edit.drop()
+      expect(ownerStatus()).toMatch(/^Edit of .+: couldn't reach the API/)
+      press('Delete photo')
+      waitToConfirm()
+      const removal = holdEvent()
+      answerDialog('Delete')
+      await advance(0)
+      await takeHeadAway()
+      await removal.accept()
+      expect(dialogs()).toEqual([])
+      expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
       expect(document.activeElement).toBe(screen.getByTestId('event-card'))
     })
 

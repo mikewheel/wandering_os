@@ -23,7 +23,7 @@ const FINAL_NOTE = 'This cannot be undone from the website or the app. The priva
 interface DialogEvent {
   /** The event as the page has it now, or as it was when it left. */
   event: Ev
-  /** The event has left the page. */
+  /** The event has left the page, and this dialog is the one to say so. */
   gone: boolean
 }
 

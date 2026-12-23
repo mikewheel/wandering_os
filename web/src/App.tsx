@@ -358,15 +358,16 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     }
     const host = current ? kept : { ...kept, onClose: closeGone }
     if (action.kind === 'edit') {
-      // The question asked over the form says what becomes of an event that has left the page.
-      if (!current && dialogs.isShown(dialogKey({ kind: 'delete', event }))) return null
+      // While the question of a delete is open, it says that the event has left the page.
+      // A note from the edit dialog under it would open on top of it.
+      const asked = dialogs.isShown(dialogKey({ kind: 'delete', event }))
       return (
         <EditEventDialog
           key={key}
           {...request}
           {...host}
           event={event}
-          gone={!current}
+          gone={!current && !asked}
           trip={view.trip}
           events={events}
           route={data.route}
