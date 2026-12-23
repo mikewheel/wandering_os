@@ -3,6 +3,7 @@ import { geoOf, haversineMeters, type Envelope } from '@wos/shared'
 import { writeEnvelope } from '../../graph-writer/src/writer.js'
 import { startHarness, dockerUp, type Harness } from '../../graph-writer/test/harness.js'
 import type { AssetStore } from '../src/assets.js'
+import { createComparingStraySource, createComparingTripSource } from '../src/compare.js'
 import {
   buildSnapshotFromEnvelopes,
   createGraphStraySource,
@@ -488,6 +489,10 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
         }
         // an overlay of what the graph has changes nothing, its own length of the route included
         expect(reviseSnapshot(after, ledger), tripId).toEqual(after)
+        // the comparison finds no event of the archive missing, and takes the graph's answer
+        const archive: TripSource = { load: async () => ({ ...archived, staysIncomplete: true }) }
+        const compared = createComparingTripSource(source, archive, async () => ledger)
+        expect(await compared.load(tripId), tripId).toEqual(after)
       }
     })
 
@@ -501,7 +506,15 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
           (await source.loadStrays()).strays.filter(({ id }) => own.has(id)),
         )
         expect(reviseStrays(behind, ledger)).toEqual(after)
-        expect(after).toEqual(strayEventsFromEnvelopes([...strays.events, ...strays.revisions]))
+        const archived = strayEventsFromEnvelopes([...strays.events, ...strays.revisions])
+        expect(after).toEqual(archived)
+        // the graph has the strays of the other tests as well, which the comparison returns
+        const compared = createComparingStraySource(
+          source,
+          { loadStrays: async () => ({ strays: archived }) },
+          async () => ledger,
+        )
+        expect(await compared.loadStrays()).toEqual(await source.loadStrays())
       }
     })
   })

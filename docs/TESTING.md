@@ -105,7 +105,7 @@ The publishers lay the ledger's edits and deletes over the trip they load.
 
 [graph-outage.test.ts](../services/live-publisher/test/graph-outage.test.ts) silences the graph while the archive lacks the last captures of a trip. The live-publisher publishes the page from the archive and keeps it pending. Ticks try the graph again at growing intervals, up to six hours, and one answer puts the missing captures on the page and ends the attempts. The same holds for the homepage, for events and deletes that arrive meanwhile, and for two rebuilds that overlap. A trip that is taken down leaves nothing pending.
 
-After an outage longer than the graph-writer's retries, the graph lacks events until a replay. The page has to keep those events, the end of the trip included. [compare.test.ts](../services/publisher/test/compare.test.ts) covers which of the two sources a trip and the homepage come from: when either lacks an event or a location fix, when a delete has reached only one of them, and when one cannot be read.
+After an outage longer than the graph-writer's retries, the graph lacks events until a replay. The page has to keep those events, the end of the trip included. [compare.test.ts](../services/publisher/test/compare.test.ts) covers which of the two sources a trip and the homepage come from: when either lacks an event or a location fix, when a delete has reached only one of them, and when one cannot be read. [golden.int.test.ts](../services/publisher/test/golden.int.test.ts) runs the comparison on random trips in Neo4j, where it has to find every archived event.
 
 ### A distant graph keeps up with a drive
 
