@@ -52,8 +52,9 @@ export class WebStack extends Stack {
   readonly livePublisherFn: NodejsFunction
   readonly livePublisherLagAlarm: cloudwatch.Alarm
   /** Rebuilds of the live-publisher keep failing or timing out. */
-  readonly publishFailureAlarm: cloudwatch.Alarm
   readonly rebuildFailureAlarm: cloudwatch.Alarm
+  /** Lambda gave up on a publish. */
+  readonly publishFailureAlarm: cloudwatch.Alarm
   /** The web ACL's name, the `WebACL` dimension of its AWS/WAFV2 metrics. */
   readonly webAclName: string
 
