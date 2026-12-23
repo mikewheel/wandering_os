@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { nothingHasFocus } from '../lib/focusTrap'
+import { focusHolder, nothingHasFocus } from '../lib/focusTrap'
 import { formatTripDates } from '../lib/format'
 import {
   failureOf,
@@ -90,7 +90,9 @@ function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTri
  *   withholds. Once the section has shown, it stays when its last trip
  *   leaves, and says no trip is hidden or held.
  * - When an answer or a delete removes the row that has focus, focus goes to
- *   the heading, unless the owner has moved it elsewhere.
+ *   the heading, unless the owner has moved it elsewhere. The page scrolls to
+ *   the heading only when the question was on the screen: the owner can have
+ *   scrolled on while an answer was out.
  */
 export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListProps) {
   const [list, setList] = useState<ListState>({ kind: 'loading' })
@@ -109,8 +111,8 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   const tripsRef = useRef<readonly OwnerTrip[]>([])
   const sectionRef = useRef<HTMLElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
-  // Focus was in the section when the answer that redraws it arrived.
-  const hadFocusRef = useRef(false)
+  // What had focus when an answer or a delete redrew the section.
+  const hadFocusRef = useRef<ReturnType<typeof focusHolder>>(null)
   const headingId = useId()
 
   useEffect(() => {
@@ -144,7 +146,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   useEffect(() => {
     if (!answer || asking > 0) return
     setAnswer(null)
-    hadFocusRef.current = sectionRef.current?.contains(document.activeElement) ?? false
+    hadFocusRef.current = focusHolder(sectionRef.current)
     setList(answer)
     if (answer.kind === 'refused') return
     const { trips, askedAt } = answer
@@ -164,9 +166,9 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   // A row that leaves takes focus with it, and browsers leave focus on
   // <body>. Put it on the heading, which stays, unless the owner has moved on.
   useEffect(() => {
-    if (!hadFocusRef.current) return
-    hadFocusRef.current = false
-    if (nothingHasFocus()) headingRef.current?.focus()
+    const had = hadFocusRef.current
+    hadFocusRef.current = null
+    if (had && nothingHasFocus()) headingRef.current?.focus({ preventScroll: had === 'part' })
   }, [list, deleted])
 
   const awaitingRepublish = [...notes.values()].some((note) => note.accepted)
@@ -197,7 +199,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   // answer that waited for the confirmation is dropped, so the line about the
   // delete stays until the next one, which finds nothing to say about the trip.
   const onDeleted = (trip: OwnerTrip) => () => {
-    hadFocusRef.current = !nothingHasFocus()
+    hadFocusRef.current = focusHolder(sectionRef.current)
     tripsRef.current = tripsRef.current.filter((t) => t.tripId !== trip.tripId)
     setAnswer(null)
     setDeleted((prev) => new Set(prev).add(trip.tripId))

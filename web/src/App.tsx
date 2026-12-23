@@ -13,7 +13,7 @@ import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
 import { useOwnerDialogs, type OwnerDialog } from './hooks/useOwnerDialogs'
 import { useRefetchSchedule } from './hooks/useRefetchSchedule'
-import { nothingHasFocus } from './lib/focusTrap'
+import { focusHolder, nothingHasFocus } from './lib/focusTrap'
 import { formatDayTime } from './lib/format'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
@@ -223,8 +223,12 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   }, [ownerStatus])
 
   // Runs after the closing dialog has handed focus back, so the card keeps it.
+  // The owner can have scrolled on since they closed the dialog, so only a
+  // dialog that was on the screen scrolls the page to the card.
   useEffect(() => {
-    if (cardFocus && (cardFocus.always || nothingHasFocus())) cardRef.current?.focus()
+    if (cardFocus && (cardFocus.always || nothingHasFocus())) {
+      cardRef.current?.focus({ preventScroll: !cardFocus.always })
+    }
   }, [cardFocus])
 
   useEffect(() => {
@@ -293,6 +297,8 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     }
   }
   const onTripDeleted = () => {
+    // The owner's buttons under the card go, and so does an open dialog.
+    if (focusHolder(cardRef.current?.parentElement)) setCardFocus({ always: false })
     tripDeletedRef.current = true
     setTripDeleted(true)
     dialogs.clear()

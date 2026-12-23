@@ -864,6 +864,18 @@ describe('Viewer: deleting the trip from the gear', () => {
       expect(screen.getByText(DELETED)).toBeTruthy()
     })
 
+    it.each([
+      ['takes the focus of a button that leaves with the delete', 'Edit caption', true],
+      ['leaves the focus on a button that stays', 'Next event', false],
+    ])('%s', async (_case, name, moves) => {
+      await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+      const answer = await deleteAndLeave()
+      const button = screen.getAllByRole('button', { name })[0]!
+      button.focus()
+      await answer.accept()
+      expect(document.activeElement).toBe(moves ? screen.getByTestId('event-card') : button)
+    })
+
     it("keeps the failure of a delete beside what became of the owner's changes", async () => {
       await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
       const answer = await deleteAndLeave()

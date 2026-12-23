@@ -172,8 +172,16 @@ test('the list of hidden trips: a delete goes on after its question is closed, a
   await row.getByRole('button', { name: 'Delete…' }).click()
   await question.getByRole('button', { name: 'Delete trip' }).click()
   await question.getByRole('button', { name: 'Close' }).click()
+  await expect(row.getByRole('button', { name: 'Deleting…' })).toBeFocused()
+
+  // The row takes the focus along when it goes, and the page stays where the owner has scrolled to.
+  const heading = list.getByRole('heading', { name: 'Hidden and held trips' })
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  await expect(heading).not.toBeInViewport()
   await api.answer(202, { duplicate: false })
   await expect(row).toHaveCount(0)
+  await expect(heading).toBeFocused()
+  await expect(heading).not.toBeInViewport()
   await expect(list.getByRole('status')).toContainText(`${TRIP.name} (`)
   await expect(list.getByRole('status')).toContainText('is deleted. Its page goes within a minute.')
   expect(api.calls).toHaveLength(2)
@@ -264,6 +272,50 @@ test("a trip's page: an edit goes on after its dialog is closed, and a failed on
     meta: { targetEventId: photo.id, place: { lat: place[1], lon: place[0] } },
   })
   expect(api.calls[1]).toEqual(api.calls[0])
+})
+
+test("a trip's page: a delete of the trip goes on after its question is closed, and the page stays where it was scrolled to", async ({
+  page,
+}) => {
+  const api = await heldApi(page)
+  await page.goto(TRIP_URL)
+  const panel = page.locator('.owner-panel')
+  const question = page.getByRole('alertdialog', { name: `Delete ${TRIP.name}?` })
+
+  await page.getByRole('button', { name: 'Owner mode (on)' }).click()
+  await panel.getByRole('button', { name: 'Delete trip…' }).click()
+  await question.getByRole('button', { name: 'Delete trip' }).click()
+  await question.getByRole('button', { name: 'Close' }).click()
+  await expect(panel.getByRole('button', { name: 'Deleting…' })).toBeFocused()
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  await api.answer(202, { duplicate: false })
+  const home = panel.getByRole('link', { name: 'Go to the homepage' })
+  await expect(home).toBeFocused()
+  await expect(home).not.toBeInViewport()
+  await expect(page.locator('.card-pane').getByRole('button')).toHaveText(['‹', '›'])
+  expect(api.calls).toHaveLength(1)
+})
+
+test("a trip's page: a delete goes on after its question is closed, and the page stays where it was scrolled to", async ({
+  page,
+}) => {
+  const photo = archived.events[1]!
+  const api = await heldApi(page)
+  await page.goto(`${TRIP_URL}#e=${photo.id}`)
+  const card = page.getByTestId('event-card')
+  const question = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+
+  await page.locator('.card-pane').getByRole('button', { name: 'Delete photo' }).click()
+  await question.getByRole('button', { name: 'Delete' }).click()
+  await question.getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByRole('button', { name: 'Delete photo' })).toBeFocused()
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  await expect(card).not.toBeInViewport()
+  await api.answer(202, { duplicate: false })
+  await expect(card).toBeFocused()
+  await expect(card).not.toBeInViewport()
+  await expect(card).not.toContainText(photo.text!)
+  expect(api.calls).toHaveLength(1)
 })
 
 test("a trip's page: a delete asked in the edit dialog takes the dialog along, and comes back over it", async ({ page }) => {

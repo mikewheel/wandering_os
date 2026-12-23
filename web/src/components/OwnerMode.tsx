@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
 import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
 import { homeHref } from '../lib/atlas'
-import { nothingHasFocus } from '../lib/focusTrap'
+import { focusHolder, nothingHasFocus } from '../lib/focusTrap'
 import { formatTime } from '../lib/format'
 import {
   buildInsertEnvelope,
@@ -170,9 +170,10 @@ export function TripAdminActions({
   const deleteEnvelopeRef = useRef<TripDeleteEnvelope | null>(null)
   // A second press can come before the render that shows the first.
   const publishingRef = useRef(false)
+  const rowRef = useRef<HTMLDivElement>(null)
   const homeRef = useRef<HTMLAnchorElement>(null)
-  // Something had focus when the API accepted the delete.
-  const hadFocusRef = useRef(false)
+  // What had focus when the API accepted the delete.
+  const hadFocusRef = useRef<ReturnType<typeof focusHolder>>(null)
 
   const running = publishing ? 'publish' : left ? asked : null
 
@@ -201,10 +202,12 @@ export function TripAdminActions({
 
   // The row's buttons leave with the delete, and a question gives its focus
   // back to one of them. The link that replaces them takes the focus they had.
+  // The owner can have scrolled on since they closed the question.
   useEffect(() => {
-    if (!deleted || asking || !hadFocusRef.current) return
-    hadFocusRef.current = false
-    if (nothingHasFocus()) homeRef.current?.focus()
+    if (!deleted || asking) return
+    const had = hadFocusRef.current
+    hadFocusRef.current = null
+    if (had && nothingHasFocus()) homeRef.current?.focus({ preventScroll: had === 'part' })
   }, [deleted, asking])
 
   /** Sends a request, which the page hears of, and waits for the answer. The caller shows a rejection. */
@@ -249,7 +252,7 @@ export function TripAdminActions({
   const deleteTrip = async () => {
     deleteEnvelopeRef.current ??= buildTripDeleteEnvelope({ tripId, now: new Date() })
     await send('delete', postEvent({ apiBase, token, envelope: deleteEnvelopeRef.current }))
-    hadFocusRef.current = !nothingHasFocus()
+    hadFocusRef.current = focusHolder(rowRef.current)
     setDeleted(true)
     onDeleted?.()
   }
@@ -288,7 +291,7 @@ export function TripAdminActions({
   const name = tripName ?? 'this trip'
 
   return (
-    <div className="owner-trip-admin">
+    <div ref={rowRef} className="owner-trip-admin">
       {deleted ? (
         <p className="owner-hint" role="status">
           {DELETED_NOTE} <HomeLink ref={homeRef} />

@@ -120,7 +120,7 @@ On a weak connection an answer can take the full 35 seconds. While a request run
 
 - The button of an event, a gap or a stray shows its dialog again, with the request that runs or why it failed, and with the text, time and place as they were left. A retry that changes none of them sends the same event. The status line keeps a failure until the dialog shows again or the event leaves the page.
 - A trip's button reads "Publishing…", "Hiding…" or "Deleting…" until the answer is in, and none of the trip's buttons takes a press meanwhile. A failure stays until the trip's next request.
-- A change that goes through behind a closed dialog shows on the page, and leaves the selected card, the map and the focus where they are.
+- A change that goes through behind a closed dialog shows on the page, and leaves the selected card, the map, the scroll position and the focus where they are. When it takes the focused button away, the focus goes to the card, the list's heading or the link to the homepage, and the page does not scroll there.
 - Closing a delete asked in the edit dialog closes both.
 - A dialog closed less than half a second after its request failed hands the failure to the page too (`UNREAD_MS` in [src/hooks/useDialogRequest.ts](src/hooks/useDialogRequest.ts)): the press was meant for the running request.
 
