@@ -8,14 +8,12 @@ import {
   type AtlasTrip,
   type DataJson,
   type LonLat,
-  type PublishedAsset,
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords } from './scrub.js'
 import { TRIPS_INDEX_KEY, parseTripsIndex } from './tripsIndex.js'
 import { buildPublishedTrip, type WebWriter } from './core.js'
-import { publishEventMedia, type AssetStore, type PublishedMediaFiles } from './assets.js'
-import type { MediaKind } from './media.js'
+import { createPageFiles, type AssetStore } from './assets.js'
 import {
   buildWithRevisions,
   deletedAssetKeys,
@@ -23,7 +21,7 @@ import {
   reviseStrays,
   type RevisionLoader,
 } from './revisions.js'
-import type { StrayEvent, StraySource, TripLister, TripSource } from './source.js'
+import type { StraySource, TripLister, TripSource } from './source.js'
 import { updateJson } from './updateJson.js'
 
 /**
@@ -244,20 +242,7 @@ export async function publishAtlasStrays(
   ports: AtlasStrayPorts,
 ): Promise<{ strays: number; changed: boolean }> {
   const zones = await ports.loadZones()
-  const encoded = new Map<string, Promise<PublishedAsset | null>>()
-  const publishAsset = (id: string, s3Key: string): Promise<PublishedAsset | null> => {
-    const asset = encoded.get(id) ?? ports.assets.publishPhoto(ATLAS_ASSET_DIR, id, s3Key)
-    encoded.set(id, asset)
-    return asset
-  }
-  const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
-  const publishMedia = (row: StrayEvent, kind: MediaKind): Promise<PublishedMediaFiles | null> => {
-    const files =
-      cleaned.get(row.id) ??
-      publishEventMedia(ports.assets, ATLAS_ASSET_DIR, row.id, row.s3Key, kind, ports.log)
-    cleaned.set(row.id, files)
-    return files
-  }
+  const pageFiles = createPageFiles(ports.assets, ATLAS_ASSET_DIR, ports.log)
   const { result: strays, revisions } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
     async (current) => {
@@ -267,9 +252,13 @@ export async function publishAtlasStrays(
       for (const row of reviseStrays(rows, current)) {
         const coords = scrubEventCoords(row.lat, row.lon, zones)
         const published =
-          row.type === 'photo' && row.s3Key !== null ? await publishAsset(row.id, row.s3Key) : null
+          row.type === 'photo' && row.s3Key !== null
+            ? await pageFiles.photo(row.id, row.s3Key)
+            : null
         const files =
-          row.type === 'audio' || row.type === 'video' ? await publishMedia(row, row.type) : null
+          row.type === 'audio' || row.type === 'video'
+            ? await pageFiles.media(row.id, row.s3Key, row.type)
+            : null
         // a video's poster takes the place of a photo
         const image = published ?? files?.poster ?? null
         built.push({
@@ -285,6 +274,7 @@ export async function publishAtlasStrays(
       }
       return built
     },
+    pageFiles.made,
   )
 
   const { changed } = await updateAtlas(

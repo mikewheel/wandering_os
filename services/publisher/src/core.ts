@@ -16,12 +16,7 @@ import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
 import { removeFromTripsIndex, updateTripsIndex, upsertTripsIndex } from './tripsIndex.js'
 import { atlasTripEntryFrom, parseAtlas, updateAtlas, upsertAtlasTrip } from './atlas.js'
-import {
-  publishEventMedia,
-  tripAssetDir,
-  type AssetStore,
-  type PublishedMediaFiles,
-} from './assets.js'
+import { createPageFiles, tripAssetDir, type AssetStore, type PublishedMediaFiles } from './assets.js'
 import type { MediaKind } from './media.js'
 import {
   buildWithRevisions,
@@ -301,10 +296,12 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * throttle could re-expose an owner-hidden trip.
  *
  * Edits and deletes are read from the ledger the same way, before and after
- * the build, and a change between the two starts the build over from a fresh
- * snapshot. The photos and voice notes of deleted events leave the web
- * bucket once the new data.json no longer names them, and a stay leaves the
- * page when a deleted event with coordinates was captured inside it.
+ * the build. A change between the two starts the build over from a fresh
+ * snapshot, and so does a build that encoded a photo or cleaned a recording,
+ * because the trip goes on meanwhile (`buildWithRevisions`). The photos and
+ * voice notes of deleted events leave the web bucket once the new data.json
+ * no longer names them, and a stay leaves the page when a deleted event with
+ * coordinates was captured inside it.
  */
 export async function publishTrip(
   tripId: string,
@@ -352,26 +349,7 @@ export async function publishTrip(
   const zones = await ports.loadZones()
 
   const assetDir = tripAssetDir(tripId)
-  // each photo is encoded once, however often the page is rebuilt
-  const encoded = new Map<string, Promise<PublishedAsset | null>>()
-  const publishAsset = (event: SnapshotEvent): Promise<PublishedAsset | null> => {
-    const asset =
-      encoded.get(event.id) ?? ports.assets.publishPhoto(assetDir, event.id, event.s3Key!)
-    encoded.set(event.id, asset)
-    return asset
-  }
-  // and each voice note and video cleaned once
-  const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
-  const publishMedia = (
-    event: SnapshotEvent,
-    kind: MediaKind,
-  ): Promise<PublishedMediaFiles | null> => {
-    const files =
-      cleaned.get(event.id) ??
-      publishEventMedia(ports.assets, assetDir, event.id, event.s3Key, kind, ports.log)
-    cleaned.set(event.id, files)
-    return files
-  }
+  const files = createPageFiles(ports.assets, assetDir, ports.log)
   const {
     result: { data, live },
     revisions,
@@ -380,13 +358,19 @@ export async function publishTrip(
     // Each attempt reads the trip again, for what arrived while the last one built.
     async (current) => {
       const snapshot = await ports.source.load(tripId)
-      return buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, {
-        ...opts,
-        // The graph-writer forwards the stays it drops, so a stay from the bus passes the same check.
-        newStays: reviseStays(opts.newStays ?? [], snapshot, current),
-        publishMedia,
-      })
+      return buildPublishedTrip(
+        reviseSnapshot(snapshot, current),
+        zones,
+        (event) => files.photo(event.id, event.s3Key!),
+        {
+          ...opts,
+          // The graph-writer forwards the stays it drops, so a stay from the bus passes the same check.
+          newStays: reviseStays(opts.newStays ?? [], snapshot, current),
+          publishMedia: (event, kind) => files.media(event.id, event.s3Key, kind),
+        },
+      )
     },
+    files.made,
   )
   const assetsPublished = data.events.filter((event) => event.asset !== null).length
   const mediaPublished = data.events.filter((event) => event.media !== undefined).length

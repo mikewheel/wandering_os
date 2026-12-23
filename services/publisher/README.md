@@ -35,11 +35,11 @@ just publish --atlas                      # rebuild the homepage map from every 
    - A stay goes when an event captured inside it with coordinates is deleted. Its capture time comes from the ledger, or from the archive when the trip was loaded from there. Where the ledger does not say whether the event had coordinates, its place in the loaded trip does. Stays the live-publisher passes in from the bus pass the same check.
 5. **Scrub, then simplify.** [scrub.ts](src/scrub.ts) removes or masks coordinates inside zones. [route.ts](src/route.ts) then reduces the route to 2,000 points and rounds to six decimals. Scrubbing first keeps hidden points from shaping the line.
 6. **Publish files** ([assets.ts](src/assets.ts)). Photos are re-encoded to 1,600 px and 320 px JPEGs. Voice notes and videos are copied into clean `.m4a` and `.mp4` files ([media.ts](src/media.ts)), and a video's cover art is re-encoded like a photo as its poster. A photo that fails is published with `asset: null`, and a voice note or video whose file fails is published without `media`.
-7. **Check again** for edits, deletes and a takedown that arrived during the run. A new text, time, place or delete starts over from step 3, with the trip loaded again.
+7. **Check again** for edits, deletes and a takedown that arrived during the run. A new edit or delete starts over from step 3, with the trip loaded again. So does a build that encoded a photo or cleaned a recording, because the trip goes on meanwhile; the next build has the files and is quick. The fifth build is the last. When edits or deletes arrived during that one too, the publish fails.
 8. **Write** `data.json` and `live.json`, remove the files of deleted events, then update the trip list and the atlas.
 9. **Check visibility a last time.** A trip that was hidden during step 8 is taken down as in step 1.
 
-A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, the publish fails before step 8 and the page stays as it was. A visibility read that fails in step 9 fails the publish with the new page in place, and the next run checks again.
+A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, or edits and deletes keep arriving, the publish fails before step 8 and the page stays as it was. A visibility read that fails in step 9 fails the publish with the new page in place, and the next run checks again.
 
 ## Output contract
 

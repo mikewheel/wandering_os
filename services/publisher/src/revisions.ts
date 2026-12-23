@@ -25,26 +25,36 @@ export type Revisions = ReadonlyMap<string, EventRevision>
 /** Reads the merged edits and deletes of one trip, or of untripped events when tripId is null. */
 export type RevisionLoader = (tripId: string | null) => Promise<Revisions>
 
-/** How often a publish starts over because an edit or delete arrived while it was building. */
-export const REVISION_ATTEMPTS = 5
+/** How often one publish builds its page at most. */
+const MAX_BUILDS = 5
 
 /**
- * Build from the current edits and deletes, then check that none arrived
- * meanwhile. Encoding photos takes minutes, and a page built before a delete
- * or a move must not overwrite the one published after it.
+ * Builds a page from the current edits and deletes, and builds it again when
+ * the result may be out of date:
+ * - an edit or delete arrived during the build. A page without it must not
+ *   overwrite the one published after it, so the last build throws.
+ * - the build made files, which `filesMade` counts. That can take minutes, in
+ *   which the trip goes on. The next build has the files and is quick. The
+ *   last build counts, whatever it made.
  */
 export async function buildWithRevisions<T>(
   load: () => Promise<Revisions>,
   build: (revisions: Revisions) => Promise<T>,
+  filesMade: () => number = () => 0,
 ): Promise<{ result: T; revisions: Revisions }> {
   let revisions = await load()
-  for (let attempt = 0; attempt < REVISION_ATTEMPTS; attempt += 1) {
+  for (let builds = 1; ; builds += 1) {
+    const before = filesMade()
     const result = await build(revisions)
     const latest = await load()
-    if (isDeepStrictEqual(revisions, latest)) return { result, revisions }
+    const last = builds === MAX_BUILDS
+    if (isDeepStrictEqual(revisions, latest)) {
+      if (last || filesMade() === before) return { result, revisions }
+    } else if (last) {
+      throw new Error(`revisions kept changing during ${MAX_BUILDS} builds`)
+    }
     revisions = latest
   }
-  throw new Error(`revisions kept changing during ${REVISION_ATTEMPTS} builds`)
 }
 
 /** The edits of an event that the ledger holds, or null when it or the question it answers was deleted. */

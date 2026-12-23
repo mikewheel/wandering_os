@@ -176,7 +176,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 |---|---|
 | `services/api` | Every route: `produce`, `uploads`, `consume`, `zones`, `trips`, `live` |
 | `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips, events outside trips, deleted events, the ledger scan |
-| `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
+| `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down, and a second build for what arrived while photos and recordings were processed |
 | `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, STS and DynamoDB are mocked, and the trip's last events are read from a Neo4j container |
 | `tools` | Replay, publish, trace, token management, photo import, smoke test, diagram renders |
