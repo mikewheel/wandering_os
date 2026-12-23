@@ -54,7 +54,10 @@ export interface TripAdminActionsProps {
   ended?: boolean
   /** The Delete button's text. Defaults to "Delete trip…". */
   deleteLabel?: string
-  /** Re-publish asks first, because it may put the trip on the site while it is live. */
+  /**
+   * Re-publish asks first, because it may put the trip on the site while it
+   * is live. After an Unpublish it asks for a live trip without this too.
+   */
   confirmPublish?: boolean
   /** What the question before Re-publish says publishing does. Defaults to `PUBLISH_LIVE`. */
   publishBody?: string
@@ -71,26 +74,29 @@ export interface TripAdminActionsProps {
    */
   onAsking?: (asking: boolean) => void
   /**
-   * Keeps the trip_delete for actions that a closing panel unmounts. Left
-   * out, the actions keep it while they are mounted.
+   * Keeps what was sent for the trip, for actions that a closing panel
+   * unmounts. Left out, the actions keep it while they are mounted.
    */
-  deleteRecord?: TripDeleteRecord
+  record?: TripActionRecord
   /** Id of the element that names the trip, for a page that lists several. */
   describedBy?: string
 }
 
-/** A trip's `trip_delete`, kept by a parent that outlives `TripAdminActions`. */
-export interface TripDeleteRecord {
+/** What the actions have sent for a trip, kept by a parent that outlives `TripAdminActions`. */
+export interface TripActionRecord {
   /**
-   * Built on the first confirmed delete and sent again by each retry, so the
-   * API reads a retry as a duplicate. It counts only for the trip it names.
+   * The `trip_delete`, built on the first confirmed delete and sent again by
+   * each retry, so the API reads a retry as a duplicate. It counts only for
+   * the trip it names.
    */
-  envelope: TripDeleteEnvelope | null
+  deleteEnvelope: TripDeleteEnvelope | null
   /** The API accepted the envelope. */
-  accepted: boolean
+  deleteAccepted: boolean
+  /** The trip an Unpublish was sent for, until the API accepts a Re-publish. */
+  unpublished: string | null
 }
 
-const newDeleteRecord = (): TripDeleteRecord => ({ envelope: null, accepted: false })
+const newActionRecord = (): TripActionRecord => ({ deleteEnvelope: null, deleteAccepted: false, unpublished: null })
 
 const DELETE_TRIP_NOTE =
   'Its page, its homepage entry and its answers in MCP go. The private archive keeps its events. ' +
@@ -108,12 +114,15 @@ export const PUBLISH_LIVE = 'It will show on the site while it is live.'
  * screen reports each request it gets through `onPublish`.
  *
  * - Re-publish of a trip that may be held until it ends asks first
- *   (`confirmPublish`): publishing releases the hold.
+ *   (`confirmPublish`): publishing releases the hold. Re-publish of a live
+ *   trip after an Unpublish asks too, also when the Unpublish failed, which
+ *   can be after it hid the trip.
  * - Delete, for a trip that has ended, sends a `trip_delete` after a
  *   confirmation. The envelope is built once, so a retry reaches the API as
  *   a duplicate. Once the API accepts it, the row says so and links to the
- *   homepage in place of its buttons. A parent that unmounts the actions
- *   keeps the envelope, and whether the API accepted it, in `deleteRecord`.
+ *   homepage in place of its buttons.
+ * - A parent that unmounts the actions keeps the envelope, whether the API
+ *   accepted it, and the Unpublish in `record`.
  *
  * The confirmations are in-page `ConfirmDialog`s. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing
@@ -133,14 +142,16 @@ export function TripAdminActions({
   onPublish,
   onDeleted,
   onAsking,
-  deleteRecord,
+  record: keptRecord,
   describedBy,
 }: TripAdminActionsProps) {
-  const ownRecordRef = useRef(newDeleteRecord())
-  const record = deleteRecord ?? ownRecordRef.current
+  const ownRecordRef = useRef(newActionRecord())
+  const record = keptRecord ?? ownRecordRef.current
   const [publishing, setPublishing] = useState(false)
   const [confirming, setConfirming] = useState<'publish' | 'unpublish' | 'delete' | null>(null)
-  const [deleted, setDeleted] = useState(() => record.accepted && record.envelope?.tripId === tripId)
+  const [deleted, setDeleted] = useState(() => record.deleteAccepted && record.deleteEnvelope?.tripId === tripId)
+  // An Unpublish was sent, and the trip may be hidden.
+  const [unpublished, setUnpublished] = useState(() => record.unpublished === tripId)
   const [note, setNote] = useState<string | null>(null)
   const publishRef = useRef<HTMLButtonElement>(null)
   const homeRef = useRef<HTMLAnchorElement>(null)
@@ -166,16 +177,27 @@ export function TripAdminActions({
     if (active === null || active === document.body) publishRef.current?.focus()
   }, [publishing])
 
+  const noteUnpublished = (sent: boolean) => {
+    record.unpublished = sent ? tripId : null
+    setUnpublished(sent)
+  }
+
+  /** Sends the publish. The caller shows a rejection. */
+  const sendPublish = async () => {
+    setNote(null)
+    const request = requestPublish({ apiBase, token, tripId })
+    onPublish?.(request)
+    await request
+    noteUnpublished(false)
+    if (!onPublish) setNote('Publishing… the page refreshes shortly.')
+  }
+
   const publish = async () => {
     if (publishing) return
     hadFocusRef.current = document.activeElement === publishRef.current
     setPublishing(true)
-    setNote(null)
-    const request = requestPublish({ apiBase, token, tripId })
-    onPublish?.(request)
     try {
-      await request
-      if (!onPublish) setNote('Publishing… the page refreshes shortly.')
+      await sendPublish()
     } catch (err) {
       if (!onPublish) setNote(err instanceof Error ? err.message : String(err))
     } finally {
@@ -198,28 +220,21 @@ export function TripAdminActions({
   }, [deleted])
 
   // In the dialogs below, a rejection is the dialog's to show; it stays open for another try.
-  const publishConfirmed = async () => {
-    setNote(null)
-    const request = requestPublish({ apiBase, token, tripId })
-    onPublish?.(request)
-    await request
-    if (!onPublish) setNote('Publishing… the page refreshes shortly.')
-  }
-
   const unpublish = async () => {
     setNote(null)
+    noteUnpublished(true)
     await requestUnpublish({ apiBase, token, tripId })
     setNote('Unpublished — hidden from the web and MCP. Re-publish brings it back.')
   }
 
   const deleteTrip = async () => {
     setNote(null)
-    if (record.envelope?.tripId !== tripId) {
-      record.envelope = buildTripDeleteEnvelope({ tripId, now: new Date() })
-      record.accepted = false
+    if (record.deleteEnvelope?.tripId !== tripId) {
+      record.deleteEnvelope = buildTripDeleteEnvelope({ tripId, now: new Date() })
+      record.deleteAccepted = false
     }
-    await postEvent({ apiBase, token, envelope: record.envelope })
-    record.accepted = true
+    await postEvent({ apiBase, token, envelope: record.deleteEnvelope })
+    record.deleteAccepted = true
     deletedHereRef.current = true
     setDeleted(true)
     onDeleted?.()
@@ -232,6 +247,7 @@ export function TripAdminActions({
   }
   const close = () => setConfirming(null)
   const name = tripName ?? 'this trip'
+  const publishAsks = confirmPublish || (unpublished && ended === false)
 
   return (
     <div className="owner-trip-admin">
@@ -249,7 +265,7 @@ export function TripAdminActions({
               type="button"
               ref={publishRef}
               disabled={publishing}
-              onClick={confirmPublish ? ask('publish') : publish}
+              onClick={publishAsks ? ask('publish') : publish}
               aria-describedby={describedBy}
             >
               {publishing ? 'Publishing…' : 'Re-publish'}
@@ -286,7 +302,7 @@ export function TripAdminActions({
           body={publishBody}
           confirmLabel="Publish now"
           busyLabel="Publishing…"
-          onConfirm={publishConfirmed}
+          onConfirm={sendPublish}
           onClose={close}
         />
       )}
@@ -340,8 +356,8 @@ export function OwnerGear({
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState('')
   const gearRef = useRef<HTMLButtonElement>(null)
-  // The panel unmounts the trip's admin actions when it closes; their delete outlives it.
-  const deleteRecordRef = useRef(newDeleteRecord())
+  // The panel unmounts the trip's admin actions when it closes; what they sent outlives it.
+  const recordRef = useRef(newActionRecord())
   // The control that had focus leaves with the panel; focus goes back to the gear.
   const close = () => {
     setOpen(false)
@@ -414,7 +430,7 @@ export function OwnerGear({
               ended={ended}
               apiBase={apiBase}
               token={token}
-              deleteRecord={deleteRecordRef.current}
+              record={recordRef.current}
             />
           )}
         </div>

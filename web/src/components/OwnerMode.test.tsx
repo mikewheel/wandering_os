@@ -621,6 +621,66 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
   })
 })
 
+describe('OwnerGear: Re-publish after Unpublish', () => {
+  const NAME = 'Lisbon'
+  const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
+  const republish = () => screen.getByRole('button', { name: 'Re-publish' })
+  const question = () => screen.queryByRole('alertdialog', { name: `Publish ${NAME} now?` })
+  const press = (button: HTMLElement) => act(async () => fireEvent.click(button))
+  const methods = () => fetchMock.mock.calls.map(([, init]) => init.method)
+
+  /** Opens the gear on the trip's page and hides the trip; the API answers the Unpublish with `answer`. */
+  async function unpublishFromGear({ ended, answer }: { ended: boolean; answer?: Response }) {
+    render(<OwnerGear token="owner-secret" onToken={vi.fn()} tripId={TRIP} tripName={NAME} ended={ended} apiBase={API} />)
+    fireEvent.click(gear())
+    if (answer) fetchMock.mockResolvedValueOnce(answer)
+    fireEvent.click(unpublishButton())
+    waitToConfirm()
+    await press(within(dialog()).getByRole('button', { name: 'Unpublish' }))
+    if (answer) fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
+    expect(methods()).toEqual(['DELETE'])
+  }
+
+  it('asks before it puts a live trip back on the site, also after the panel closed', async () => {
+    await unpublishFromGear({ ended: false })
+    await press(republish())
+    expect(question()!.textContent).toContain('It will show on the site while it is live.')
+    fireEvent.click(within(question()!).getByRole('button', { name: 'Cancel' }))
+
+    fireEvent.click(gear())
+    fireEvent.click(gear())
+    await press(republish())
+    expect(question()).not.toBeNull()
+    expect(methods()).toEqual(['DELETE'])
+  })
+
+  it('publishes with one press again once the API has accepted the Re-publish', async () => {
+    await unpublishFromGear({ ended: false })
+    await press(republish())
+    waitToConfirm()
+    await press(within(question()!).getByRole('button', { name: 'Publish now' }))
+    expect(question()).toBeNull()
+
+    await press(republish())
+    expect(question()).toBeNull()
+    expect(methods()).toEqual(['DELETE', 'POST', 'POST'])
+  })
+
+  it('asks after an Unpublish that failed, which may have hidden the trip', async () => {
+    await unpublishFromGear({ ended: false, answer: new Response('{"error":"internal error"}', { status: 500 }) })
+    await press(republish())
+    expect(question()).not.toBeNull()
+    expect(methods()).toEqual(['DELETE'])
+  })
+
+  it('brings back a trip that has ended with one press', async () => {
+    await unpublishFromGear({ ended: true })
+    await press(republish())
+    expect(question()).toBeNull()
+    expect(methods()).toEqual(['DELETE', 'POST'])
+  })
+})
+
 describe('InsertComposer', () => {
   const TRIP_ID = '0cd83122-38c8-8e2b-9c87-2b5f7a6cde3b'
   const card = (id: string, t: string): Ev => ({
