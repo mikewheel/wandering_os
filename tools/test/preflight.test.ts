@@ -56,4 +56,10 @@ describe('bootstrap/preflight.sh: the Node version', () => {
   it('names the same range when Node is missing', () => {
     expect(preflight()).toEqual([`  ✗ node not found — ${NEED}`, 1])
   })
+
+  it('reports a Node that does not start, and goes on to the other checks', () => {
+    writeFileSync(join(dir, 'node'), '#!/bin/sh\nexit 134\n', { mode: 0o755 })
+    // 1 comes from the end of the script. Stopping at `node -v` gives 134.
+    expect(preflight()).toEqual([`  ✗ node v0 — ${NEED}`, 1])
+  })
 })
