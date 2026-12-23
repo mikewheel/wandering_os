@@ -128,7 +128,7 @@ On the page, an event with a place change has no `coordsFrom`: a new place is it
 
 ### Time and place in the edit dialog
 
-`EditForm` in `components/OwnerEdit.tsx` adds the Time field and the Place section when `canMove(type)` holds.
+`EditEventDialog` in `components/OwnerEdit.tsx` adds the Time field and the Place section when `canMove(type)` holds.
 
 | Part | Code |
 |---|---|
