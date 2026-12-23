@@ -128,6 +128,48 @@ describe('edits and deletes on a published trip', () => {
     expect(note).not.toHaveProperty('coordsFrom')
   })
 
+  it('puts an event at the time and place of an edit that the graph lacks', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    await revisions.record(
+      move(eid(4), { newCreatedAt: at(270), place: { lat: 44.335, lon: -68.24 } }),
+    )
+    await publishTrip(TRIP, portsFor(writer, staleSnapshot(), revisions))
+
+    const page = pageOf(writer)
+    expect(page.events.map((event) => [event.id, event.t])).toEqual([
+      [eid(1), at(0)],
+      [eid(3), at(70)],
+      [eid(4), at(270)],
+      [eid(7), at(400)],
+    ])
+    const photo = page.events.find((event) => event.id === eid(4))!
+    expect(photo.coords).toEqual([-68.24, 44.335])
+    expect(photo).not.toHaveProperty('coordsFrom')
+    // the route passes it between the fixes of 240 s and 300 s
+    expect(page.route.coordinates).toEqual([
+      [-68.2, 44.31], [-68.25, 44.33], [-68.24, 44.335], [-68.26, 44.34],
+    ])
+  })
+
+  it('takes a removed place off the page and the route while the graph still has it', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    const placed = move(eid(4), { place: { lat: 44.335, lon: -68.24 } })
+    await revisions.record(move(eid(4), { place: null }))
+    await publishTrip(
+      TRIP,
+      portsFor(writer, buildSnapshotFromEnvelopes(TRIP, [...seed(), placed]), revisions),
+    )
+
+    const page = pageOf(writer)
+    expect(JSON.stringify(page)).not.toContain('44.335')
+    expect(page.events.find((event) => event.id === eid(4))).toMatchObject({
+      coords: [-68.2, 44.31],
+      coordsFrom: 'route',
+    })
+  })
+
   it('applies text edits, the trip name and the summary', async () => {
     const writer = memoryWebWriter()
     const revisions = createMemoryRevisionStore()
@@ -519,6 +561,23 @@ describe('edits and deletes on the atlas', () => {
     const atlas = atlasSchema.parse(writer.files.get('atlas/data.json'))
     expect(atlas.strays.map((stray) => stray.text)).toEqual(['better'])
     expect([...writer.files.keys()].filter((key) => key.includes(eid(22)))).toEqual([])
+  })
+
+  it('puts a stray at the time and place of an edit that the graph lacks', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    await revisions.record(
+      move(eid(21), { newCreatedAt: at(10), place: { lat: 44.4, lon: -68.4 } }, null),
+    )
+    await publishAtlasStrays({
+      ...portsFor(writer, staleSnapshot(), revisions),
+      strays: { loadStrays: async () => strayEventsFromEnvelopes(strays) },
+    })
+    const atlas = atlasSchema.parse(writer.files.get('atlas/data.json'))
+    expect(atlas.strays.map((stray) => [stray.eventId, stray.t, stray.coords])).toEqual([
+      [eid(22), at(5), null],
+      [eid(21), at(10), [-68.4, 44.4]],
+    ])
   })
 
   it('a move that lands during a slow build restarts it from fresh rows', async () => {

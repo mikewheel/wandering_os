@@ -89,6 +89,13 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 - [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) compares a trip whose question to `@bot` was deleted, with the reply arriving before or after the delete and among late uploads, with the trip in which the question was never asked.
 - [StayPointDetectorTest.java](../flink/src/test/java/dev/wanderingos/flink/StayPointDetectorTest.java) and [LiveStatsTest.java](../flink/src/test/java/dev/wanderingos/flink/LiveStatsTest.java) deliver location batches late and expect the same stays and statistics.
 
+### A page shows the edits and deletes that the graph lacks
+
+The publishers lay the ledger's edits and deletes over the trip they load.
+
+- [overlay.test.ts](../services/publisher/test/overlay.test.ts) makes 400 random trips with edits, moves and deletes, and as many sets of events outside every trip. However many of those a trip had applied when it was loaded, the result has to equal the trip built from the revised events.
+- [golden.int.test.ts](../services/publisher/test/golden.int.test.ts) does the same for a few random trips against Neo4j, before and after the graph-writer has applied the rest.
+
 ### A distant graph keeps up with a drive
 
 The database can be on another continent, so a write takes as long as its round trips. [round-trips.test.ts](../services/graph-writer/test/round-trips.test.ts) counts them and fails when 25 location fixes in a batch, or one event at the end of its trip, take more than three. [graph.test.ts](../services/shared/test/graph.test.ts) checks that the statements of a transaction leave without waiting, run in the order they were issued, and commit only when all of them succeeded.

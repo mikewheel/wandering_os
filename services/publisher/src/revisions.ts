@@ -1,17 +1,19 @@
 import { isDeepStrictEqual } from 'node:util'
 import {
   canDelete,
-  canEditText,
+  changesTo,
   deletedFixTime,
   deletedFixTimes,
-  haversineMeters,
   holdsDeletedFix,
   revisionFor,
+  type CanonicalType,
+  type EventChanges,
   type EventRevision,
 } from '@wos/shared'
 import { assetKeysFor } from './assets.js'
+import { byCapture, project, rowsOf, type TripRow } from './projection.js'
 import {
-  nearestFix,
+  summaryOf,
   type SnapshotEvent,
   type SnapshotStay,
   type StrayEvent,
@@ -45,39 +47,42 @@ export async function buildWithRevisions<T>(
   throw new Error(`revisions kept changing during ${REVISION_ATTEMPTS} builds`)
 }
 
-/** What `reviseRow` reads of a trip's event or a stray: `replyTo` names a bot reply's question. */
-type RevisableRow = Pick<StrayEvent, 'id' | 'type' | 'text'> & { replyTo?: string | null }
-
-/** The row with its revision applied, or null when it or the question it answers was deleted. */
-function reviseRow<T extends RevisableRow>(
-  row: T,
+/** The edits of an event that the ledger holds, or null when it or the question it answers was deleted. */
+const changesOf = (
+  event: { id: string; type: CanonicalType; replyTo?: string | null },
   revisions: Revisions,
-): T | null {
-  const revision = revisionFor(revisions, { eventId: row.id, type: row.type, replyTo: row.replyTo })
-  if (!revision) return row
-  if (revision.deleted && canDelete(row.type)) return null
-  if (revision.text === undefined || !canEditText(row.type)) return row
-  if (row.type === 'trip_start' && revision.text.trim() === '') return row
-  return { ...row, text: revision.text === '' ? null : revision.text }
-}
+): EventChanges | null =>
+  changesTo(
+    event.type,
+    revisionFor(revisions, { eventId: event.id, type: event.type, replyTo: event.replyTo }),
+  )
 
-const reviseRows = <T extends RevisableRow>(
-  rows: T[],
-  revisions: Revisions,
-): T[] =>
-  rows.flatMap((row) => {
-    const revised = reviseRow(row, revisions)
-    return revised ? [revised] : []
-  })
-
-export const reviseStrays = (rows: StrayEvent[], revisions: Revisions): StrayEvent[] =>
-  reviseRows(rows, revisions)
+/** The strays with the ledger's edits and deletes applied. */
+export const reviseStrays = (strays: StrayEvent[], revisions: Revisions): StrayEvent[] =>
+  strays
+    .flatMap((stray) => {
+      const changes = changesOf(stray, revisions)
+      if (changes === null) return []
+      const { text, createdAt, place } = changes
+      return [
+        {
+          ...stray,
+          ...(text === undefined ? {} : { text: text || null }),
+          ...(createdAt === undefined ? {} : { t: createdAt }),
+          ...(place === undefined ? {} : { lat: place?.lat ?? null, lon: place?.lon ?? null }),
+        },
+      ]
+    })
+    .sort((a, b) =>
+      byCapture({ t: Date.parse(a.t), seq: a.seq }, { t: Date.parse(b.t), seq: b.seq }),
+    )
 
 /**
  * The stays in which no deleted event with coordinates was captured
  * (shared/src/stays.ts). The capture times come from the ledger, and from the
  * deletes the archive source applied. Where the ledger does not say whether a
- * deleted event had coordinates, its place in the snapshot does.
+ * deleted event had coordinates, its place in the snapshot does, so this reads
+ * a snapshot to which no edit or delete of the ledger was applied.
  */
 export function reviseStays(
   stays: SnapshotStay[],
@@ -87,8 +92,8 @@ export function reviseStays(
   const fixTimes = [
     ...deletedFixTimes(revisions),
     ...snapshot.track.flatMap((fix) => {
-      const revision = fix.id === undefined ? undefined : revisions.get(fix.id)
-      const t = revision?.deleted ? deletedFixTime(revision, fix) : undefined
+      const revision = revisions.get(fix.id.toLowerCase())
+      const t = revision?.deleted && canDelete(fix.type) ? deletedFixTime(revision, fix) : undefined
       return t === undefined ? [] : [t]
     }),
     ...(snapshot.deletedFixTimes ?? []),
@@ -99,46 +104,48 @@ export function reviseStays(
   )
 }
 
-/** The snapshot with edits and deletes applied that the graph may not have yet. */
+/** The event at the time and place the ledger's edits give it, or null when it was deleted. */
+function reviseRow(row: TripRow, revisions: Revisions): TripRow | null {
+  const { id, type, shown } = row
+  const changes = changesOf({ id, type, replyTo: shown?.replyTo }, revisions)
+  if (changes === null) return null
+  const { createdAt, place } = changes
+  return {
+    ...row,
+    ...(place === undefined ? {} : { place }),
+    ...(createdAt === undefined ? {} : { t: Date.parse(createdAt) }),
+    ...(createdAt === undefined || !shown ? {} : { shown: { ...shown, t: createdAt } }),
+  }
+}
+
+/**
+ * The snapshot with the ledger's edits and deletes applied, which its source
+ * may lack. The result is the snapshot that `buildSnapshotFromEnvelopes` gives
+ * for the revised events: once an event moved or went, the route, its length
+ * and the borrowed places are worked out again (projection.ts). A snapshot
+ * whose source has applied everything stays as it is.
+ */
 export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): TripSnapshot {
   if (revisions.size === 0) return snapshot
-  const isDeleted = (id: string | null | undefined): boolean =>
-    id != null && revisions.get(id)?.deleted === true
-
-  const track = snapshot.track.filter((fix) => !isDeleted(fix.id))
   const stays = reviseStays(snapshot.stays, snapshot, revisions)
-  const replace = (event: SnapshotEvent): SnapshotEvent => {
-    if (!isDeleted(event.anchorId)) return event
-    const anchor = nearestFix(track, Date.parse(event.t))
-    return { ...event, lat: anchor?.lat ?? null, lon: anchor?.lon ?? null, anchorId: anchor?.id }
-  }
-  const events = reviseRows(snapshot.events, revisions).map(replace)
+  const rows = rowsOf(snapshot)
+  const kept = rows.flatMap((row) => reviseRow(row, revisions) ?? [])
+  const arranged = isDeepStrictEqual(kept, rows) ? snapshot : { ...snapshot, ...project(kept) }
 
-  const gone = new Set<string>()
-  for (const { id } of snapshot.track) if (id !== undefined && isDeleted(id)) gone.add(id)
-  const kept = new Set(events.map((event) => event.id))
-  for (const { id } of snapshot.events) if (!kept.has(id)) gone.add(id)
-
+  const editedText = (event: SnapshotEvent): string | undefined => changesOf(event, revisions)?.text
+  const events = arranged.events.map((event) => {
+    const text = editedText(event)
+    return text === undefined ? event : { ...event, text: text || null }
+  })
   const start = events.find((event) => event.type === 'trip_start')
-  const summary = events.find((event) => event.type === 'trip_summary')
-  const hadSummary = snapshot.events.some((event) => event.type === 'trip_summary')
   return {
-    ...snapshot,
-    name: start && revisions.has(start.id) ? start.text : snapshot.name,
-    summary: hadSummary ? (summary?.text ?? null) : snapshot.summary,
-    track,
-    trackMeters:
-      track.length === snapshot.track.length
-        ? snapshot.trackMeters
-        : track.reduce((meters, fix, i) => {
-            const previous = track[i - 1]
-            return previous
-              ? meters + haversineMeters(previous.lat, previous.lon, fix.lat, fix.lon)
-              : meters
-          }, 0),
+    ...arranged,
+    name: (start && editedText(start)) ?? snapshot.name,
+    summary: summaryOf(events),
     stays,
     events,
-    totalEvents: snapshot.totalEvents - gone.size - (snapshot.stays.length - stays.length),
+    totalEvents:
+      snapshot.totalEvents - (rows.length - kept.length) - (snapshot.stays.length - stays.length),
   }
 }
 

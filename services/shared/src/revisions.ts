@@ -150,24 +150,41 @@ const withPlace = (meta: Envelope['meta'], place: Place | null): Envelope['meta'
   return place === null ? rest : { ...rest, lat: place.lat, lon: place.lon }
 }
 
+/** What the edits of an event change about it. */
+export type EventChanges = Pick<EventRevision, 'text' | 'createdAt' | 'place'>
+
 /**
- * The event with its merged revision applied, or null when it was deleted.
- * A revision its type does not allow has no effect, and neither does an edit
- * that would leave a trip without a name or take a `location` event's place.
+ * What a merged revision changes about an event of this type, or null when it
+ * deletes the event. A revision the type does not allow has no effect, and
+ * neither does an edit that would leave a trip without a name or take a
+ * `location` event's place.
  */
-export function reviseEnvelope(env: Envelope, revision: EventRevision | undefined): Envelope | null {
-  if (!revision) return env
-  if (revision.deleted && canDelete(env.type)) return null
-  let revised = env
+export function changesTo(
+  type: CanonicalType,
+  revision: EventRevision | undefined,
+): EventChanges | null {
+  if (!revision) return {}
+  if (revision.deleted && canDelete(type)) return null
   const { text, createdAt, place } = revision
-  const keepsName = env.type === 'trip_start' && text?.trim() === ''
-  if (text !== undefined && canEditText(env.type) && !keepsName) revised = { ...revised, text }
-  if (!canMove(env.type)) return revised
-  if (createdAt !== undefined) revised = { ...revised, createdAt }
-  if (place !== undefined && (place !== null || canClearPlace(env.type))) {
-    revised = { ...revised, meta: withPlace(revised.meta, place) }
+  const keepsName = type === 'trip_start' && text?.trim() === ''
+  const keepsPlace = place === null && !canClearPlace(type)
+  return {
+    ...(text !== undefined && canEditText(type) && !keepsName ? { text } : {}),
+    ...(createdAt !== undefined && canMove(type) ? { createdAt } : {}),
+    ...(place !== undefined && canMove(type) && !keepsPlace ? { place } : {}),
   }
-  return revised
+}
+
+/** The event with its merged revision applied (`changesTo`), or null when it was deleted. */
+export function reviseEnvelope(env: Envelope, revision: EventRevision | undefined): Envelope | null {
+  const changes = changesTo(env.type, revision)
+  if (changes === null) return null
+  const { place, ...fields } = changes
+  return {
+    ...env,
+    ...fields,
+    ...(place === undefined ? {} : { meta: withPlace(env.meta, place) }),
+  }
 }
 
 interface Stamp {

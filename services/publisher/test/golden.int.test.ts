@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { haversineMeters, type Envelope } from '@wos/shared'
+import { geoOf, haversineMeters, type Envelope } from '@wos/shared'
 import { writeEnvelope } from '../../graph-writer/src/writer.js'
 import { startHarness, dockerUp, type Harness } from '../../graph-writer/test/harness.js'
 import type { AssetStore } from '../src/assets.js'
@@ -7,11 +7,14 @@ import {
   buildSnapshotFromEnvelopes,
   createGraphStraySource,
   createGraphTripSource,
+  strayEventsFromEnvelopes,
   type TripSource,
 } from '../src/source.js'
 import { dataJsonSchema, liveJsonSchema } from '../src/schema.js'
 import { publishTrip, dataKeyFor, liveKeyFor } from '../src/core.js'
+import { reviseSnapshot, reviseStrays } from '../src/revisions.js'
 import { at, eid, makeEnvelope, memoryWebWriter } from './helpers.js'
+import { comparable, ledgerOf, randomTrip, type RandomTrip } from './randomTrips.js'
 
 const external = process.env.WOS_GRAPH_URI !== undefined
 const TRIP = 'test-wb6-golden'
@@ -21,6 +24,7 @@ const CAPTURED_TRIP = 'test-wb6-golden-captured'
 const REPLIES_TRIP = 'test-wb6-golden-replies'
 const PLACES_TRIP = 'test-wb6-golden-places'
 const ANCHORS_TRIP = 'test-wb6-golden-anchors'
+const SUMMARIES_TRIP = 'test-wb6-golden-summaries'
 
 const fixes = [
   { lat: 37.7833, lon: -122.4021 },
@@ -417,5 +421,70 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     expect(events[2]).toMatchObject({ replyTo: eid(122) })
     const strays = await createGraphStraySource(h.graph).loadStrays()
     expect(strays.filter((row) => row.id === eid(126))).toMatchObject([{ replyTo: eid(125) }])
+  })
+
+  it('takes the newest of two summaries, also when the older one was written last', async () => {
+    const summary = (n: number, text: string, sec: number) =>
+      makeEnvelope({ eventId: eid(n), type: 'trip_summary', tripId: SUMMARIES_TRIP, text, createdAt: at(sec) })
+    const seed = [
+      makeEnvelope({ eventId: eid(131), type: 'trip_start', tripId: SUMMARIES_TRIP, text: 'Summaries', createdAt: at(0) }),
+      summary(132, 'the newer', 200),
+      summary(133, 'the older', 100),
+    ]
+    const ports = h.makePorts()
+    for (const envelope of seed) await writeEnvelope(envelope, ports)
+    expect((await createGraphTripSource(h.graph).load(SUMMARIES_TRIP)).summary).toBe('the newer')
+    expect(buildSnapshotFromEnvelopes(SUMMARIES_TRIP, seed).summary).toBe('the newer')
+  })
+
+  describe('a graph that lacks some of the edits and deletes in the ledger', () => {
+    /** What a source gives once the graph has the first few of the trip's revisions, and once it has all. */
+    const readBehindAndAfter = async <T>({ events, revisions }: RandomTrip, read: () => Promise<T>) => {
+      const ports = h.makePorts()
+      const write = async (envelopes: Envelope[]) => {
+        for (const env of envelopes) {
+          // the row the API keeps of the event as captured
+          ports.ledger.received.set(env.eventId, { createdAt: env.createdAt, located: geoOf(env) !== null })
+          await writeEnvelope(env, ports)
+        }
+      }
+      const applied = events.length % (revisions.length + 1)
+      await write([...events, ...revisions.slice(0, applied)])
+      const behind = await read()
+      await write(revisions.slice(applied))
+      return { behind, after: await read() }
+    }
+
+    it('gives the trip it gives once it has them, which is the trip of the archive', async () => {
+      const source = createGraphTripSource(h.graph)
+      for (let seed = 1; seed <= 16; seed += 1) {
+        const tripId = `test-wb6-golden-random-${seed}`
+        const trip = randomTrip(seed, { tripId, idBase: 10_000 + seed * 100 })
+        const ledger = await ledgerOf(trip)
+        const { behind, after } = await readBehindAndAfter(trip, () => source.load(tripId))
+        const archived = buildSnapshotFromEnvelopes(tripId, [...trip.events, ...trip.revisions])
+        const overlaid = reviseSnapshot(behind, ledger)
+        for (const [snapshot, name] of [[overlaid, 'overlaid'], [after, 'after']] as const) {
+          expect(comparable(snapshot), `${tripId} ${name}`).toEqual(comparable(archived))
+          expect(snapshot.trackMeters, `${tripId} ${name}`).toBeCloseTo(archived.trackMeters, 6)
+        }
+        // an overlay of what the graph has changes nothing, its own length of the route included
+        expect(reviseSnapshot(after, ledger), tripId).toEqual(after)
+      }
+    })
+
+    it('gives the strays it gives once it has them', async () => {
+      const source = createGraphStraySource(h.graph)
+      for (let seed = 1; seed <= 6; seed += 1) {
+        const strays = randomTrip(seed, { tripId: null, idBase: 20_000 + seed * 100 })
+        const ledger = await ledgerOf(strays)
+        const own = new Set(strays.events.map((env) => env.eventId))
+        const { behind, after } = await readBehindAndAfter(strays, async () =>
+          (await source.loadStrays()).filter(({ id }) => own.has(id)),
+        )
+        expect(reviseStrays(behind, ledger)).toEqual(after)
+        expect(after).toEqual(strayEventsFromEnvelopes([...strays.events, ...strays.revisions]))
+      }
+    })
   })
 })

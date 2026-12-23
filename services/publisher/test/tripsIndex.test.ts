@@ -96,8 +96,9 @@ const snapshot = (over: Partial<TripSnapshot> = {}): TripSnapshot => ({
   trackMeters: 0,
   stays: [],
   events: [
-    { id: 'e1', type: 'note', t: at(10), text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
+    { id: 'e1', type: 'note', t: at(10), seq: null, text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
   ],
+  others: [],
   totalEvents: 1,
   ...over,
 })

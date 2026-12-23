@@ -377,8 +377,7 @@ export async function publishTrip(
     revisions,
   } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
-    // Each attempt reads the trip again: the overlay covers text and deletes,
-    // and a new time or place reaches the page through the snapshot.
+    // Each attempt reads the trip again, for what arrived while the last one built.
     async (current) => {
       const snapshot = await ports.source.load(tripId)
       return buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, {

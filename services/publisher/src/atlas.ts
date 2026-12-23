@@ -261,7 +261,7 @@ export async function publishAtlasStrays(
   const { result: strays, revisions } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
     async (current) => {
-      // read again on each attempt, since a new time or place comes from the rows
+      // read again on each attempt, for what arrived while the last one built
       const rows = await ports.strays.loadStrays()
       const built: AtlasStray[] = []
       for (const row of reviseStrays(rows, current)) {
