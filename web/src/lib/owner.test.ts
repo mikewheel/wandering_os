@@ -630,6 +630,43 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
   })
 })
 
+describe('a page that is left while an owner request runs', () => {
+  const opts = { apiBase: 'https://api.example.com', token: TOKEN }
+  /** Whether the browser is told to go on with the request that `send` makes. */
+  const outlivesThePage = async (send: (fetchImpl: typeof fetch) => Promise<unknown>): Promise<boolean> => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}', { status: 202 }))
+    // The empty body is no answer to a read; the request is what counts here.
+    await send(fetchImpl).catch(() => {})
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    return fetchImpl.mock.calls[0]![1]?.keepalive === true
+  }
+  const edit = (text: string) =>
+    buildEditEnvelope({ tripId: TRIP_ID, targetEventId: PHOTO_ID, text, now: NOW, newId: () => EDIT_ID })
+
+  it('ends no change with the page', async () => {
+    const trip = { ...opts, tripId: TRIP_ID }
+    const envelope = edit('Corrected caption')
+    expect(await outlivesThePage((fetchImpl) => postEvent({ ...opts, envelope, fetchImpl }))).toBe(true)
+    expect(await outlivesThePage((fetchImpl) => requestPublish({ ...trip, fetchImpl }))).toBe(true)
+    expect(await outlivesThePage((fetchImpl) => requestUnpublish({ ...trip, fetchImpl }))).toBe(true)
+  })
+
+  it('lets what the page only reads go with it', async () => {
+    expect(await outlivesThePage((fetchImpl) => requestTrip({ ...opts, tripId: TRIP_ID, fetchImpl }))).toBe(false)
+    expect(await outlivesThePage((fetchImpl) => requestTrips({ ...opts, fetchImpl }))).toBe(false)
+    expect(await outlivesThePage((fetchImpl) => requestEvent({ ...opts, eventId: PHOTO_ID, fetchImpl }))).toBe(false)
+  })
+
+  // The browser refuses to send more than 64 KiB that way, and it counts bytes.
+  it.each([
+    { name: 'a long note', text: 'a'.repeat(30_000), outlives: true },
+    { name: 'a text near the limit', text: 'a'.repeat(40_000), outlives: false },
+    { name: 'a text of 60,000 bytes in 20,000 characters', text: '海'.repeat(20_000), outlives: false },
+  ])('asks for it only within what the browser sends: $name', async ({ text, outlives }) => {
+    expect(await outlivesThePage((fetchImpl) => postEvent({ ...opts, envelope: edit(text), fetchImpl }))).toBe(outlives)
+  })
+})
+
 describe('requestTrips (the owner trip list)', () => {
   const opts = { apiBase: 'https://api.example.com/', token: 'tok-1' }
   const HELD: OwnerTrip = {

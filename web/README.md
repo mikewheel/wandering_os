@@ -108,7 +108,7 @@ Below 900 px and on touch screens, the gear, the controls in its panel, the link
 
 ### Closing a dialog while its request runs
 
-On a weak connection an answer can take the full 35 seconds. While a request runs, the dialog that sent it has **Close** in place of Cancel. Close and Escape take the dialog off the page, and the request goes on. The page says what is running and how it went:
+On a weak connection an answer can take the full 35 seconds. While a request runs, the dialog that sent it has **Close** in place of Cancel. Close and Escape take the dialog off the page, and the request goes on. While the page stays open, it says what is running and how it went:
 
 | The dialog of | Where the page says it |
 |---|---|
@@ -122,6 +122,7 @@ On a weak connection an answer can take the full 35 seconds. While a request run
 - A trip's button reads "Publishing…", "Hiding…" or "Deleting…" until the answer is in, and none of the trip's buttons takes a press meanwhile. A failure stays until the trip's next request.
 - A change that goes through behind a closed dialog shows on the page, and leaves the selected card, the map, the scroll position and the focus where they are. When it takes the focused button away, the focus goes to the card, the list's heading or the link to the homepage, and the page does not scroll there.
 - Closing a delete asked in the edit dialog closes both.
+- The browser goes on with the request when the owner leaves or reloads the page (`keepalive` in [src/lib/owner.ts](src/lib/owner.ts)). No page then says how it went. An event of more than 32,000 bytes ends with the page, since browsers limit the size of such requests.
 - A dialog closed less than half a second after its request failed hands the failure to the page too (`UNREAD_MS` in [src/hooks/useDialogRequest.ts](src/hooks/useDialogRequest.ts)): the press was meant for the running request.
 
 ### Edits and deletes

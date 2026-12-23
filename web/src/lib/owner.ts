@@ -223,6 +223,13 @@ export type OwnerEnvelope = InsertEnvelope | EditEnvelope | DeleteEnvelope | Tri
  */
 export const OWNER_REQUEST_TIMEOUT_MS = 35_000
 
+/**
+ * The longest event sent with `keepalive`, in bytes. A browser refuses such a
+ * request when the bodies that the page has in flight would add up to more
+ * than 64 KiB. Two events of this length fit, with the form around each.
+ */
+const KEEPALIVE_MAX_BYTES = 32_000
+
 interface OwnerRequestOptions {
   apiBase: string
   token: string
@@ -293,11 +300,15 @@ const tokenAdvice: Advice = (status, reason) =>
  * `action`, as the page can show it apart from the button that was pressed.
  * An answer that is not 2xx throws an `OwnerRequestError`, worded by
  * `advice`. No message carries the token.
+ *
+ * With `keepalive` the browser goes on with the request when the page is left
+ * or reloaded. The requests that change something have it: the owner can close
+ * their dialog and follow a link while they run.
  */
 async function ownerRequest(
   opts: OwnerRequestOptions,
   path: string,
-  init: { method: 'GET' | 'POST' | 'DELETE'; body?: FormData; cache?: RequestCache },
+  init: { method: 'GET' | 'POST' | 'DELETE'; body?: FormData; cache?: RequestCache; keepalive?: boolean },
   action: string,
   advice: Advice = (_status, reason) => reason,
 ): Promise<Record<string, unknown>> {
@@ -385,12 +396,13 @@ const VERBS: Record<OwnerEnvelope['type'], string> = {
  * dialogs render that error visibly instead of pretending.
  */
 export async function postEvent(opts: PostEventOptions): Promise<ProduceResult> {
+  const event = JSON.stringify(opts.envelope)
   const form = new FormData()
-  form.append('event', JSON.stringify(opts.envelope))
+  form.append('event', event)
   return ownerRequest(
     opts,
     '/v1/produce',
-    { method: 'POST', body: form },
+    { method: 'POST', body: form, keepalive: new Blob([event]).size <= KEEPALIVE_MAX_BYTES },
     VERBS[opts.envelope.type],
     // The produce function's own 500 text mentions an outbox, which the page does not have.
     (status, reason) =>
@@ -427,7 +439,7 @@ async function tripAdmin(
   path: string,
   verb: string,
 ): Promise<TripAdminResult> {
-  return ownerRequest(opts, path, { method }, verb)
+  return ownerRequest(opts, path, { method, keepalive: true }, verb)
 }
 
 /**
