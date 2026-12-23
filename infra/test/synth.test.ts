@@ -471,9 +471,10 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     )
   })
 
-  // It leaves out what the owner has deleted, which the ledger knows.
+  // Both leave out what the owner has deleted, which the ledger knows.
   it.each([
     ['api', 'ConsumeFn'],
+    ['bot', 'ResponderFn'],
   ])('lets the %s stack\'s %s read the ledger, and change nothing in it', (stack, name) => {
     const template = templates[stack]!
     const [, fn] = Object.entries(template.findResources('AWS::Lambda::Function')).find(([id]) => id.startsWith(name))!

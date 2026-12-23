@@ -49,6 +49,7 @@ const makePorts = () => {
     listInboxAskedGaps: vi.fn(async () => []),
     loadZones: vi.fn(async () => []),
     claimCapNotice: vi.fn(async () => false),
+    isDeleted: vi.fn(async () => false),
     emitReply: vi.fn(async (reply: Envelope) => {
       emitted.push(reply)
     }),

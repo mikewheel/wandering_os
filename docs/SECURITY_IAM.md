@@ -88,7 +88,7 @@ The rule matches the role by its name, which CloudFormation generates from the s
 | GraphWriterFn | `ConfluentSecret`, `AuraSecret`, ledger | Ledger, graph |
 | LivePublisherFn | `ConfluentSecret`, `AuraSecret`, ledger, zones table, archive and assets buckets | Blog bucket, ledger, CloudFront invalidations, tags of the originals under `assets/` in the assets bucket |
 | PublisherFn | `AuraSecret`, ledger, zones table, archive and assets buckets | Blog bucket, tags of the originals under `assets/` in the assets bucket |
-| ResponderFn | `ConfluentSecret`, `AuraSecret`, `OwnerToken`, inbox and zones tables, assets bucket. Requests identity tokens for Anthropic from STS. | Inbox table. Posts replies through `/v1/produce`. |
+| ResponderFn | `ConfluentSecret`, `AuraSecret`, `OwnerToken`, ledger, inbox and zones tables, assets bucket. Requests identity tokens for Anthropic from STS. | Inbox table. Posts replies through `/v1/produce`. |
 | McpFn | Token hashes, `AuraSecret`, `OriginVerify`, zones table, ledger, assets bucket (presigned links) | |
 | Flink application | Artifacts bucket, `ConfluentSecret` | Its own log group |
 

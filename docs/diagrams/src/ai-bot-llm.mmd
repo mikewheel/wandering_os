@@ -35,7 +35,7 @@ sequenceDiagram
         Resp->>Anthropic: STS identity token for the role, exchanged for<br/>an access token - then models.list (free)
         Note over Resp,Anthropic: a refused check fails the batch<br/>before any slot is reserved - the batch is retried
     end
-    Resp->>Resp: 7. parse mode - reply or interview
+    Resp->>Resp: 7. parse mode - reply or interview<br/>(the job ends here if the note was deleted)
     alt LLM path (steps 8-12)
         Resp->>Resp: 8. graph read - trip header + last 20 events
         Resp->>Resp: 9. scrub coords against privacy zones

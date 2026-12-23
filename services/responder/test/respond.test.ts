@@ -47,6 +47,7 @@ const makePorts = (overrides: Partial<ResponderPorts> = {}) => {
     provider,
     fetchImage: vi.fn(async () => ({ mediaType: 'image/jpeg' as const, base64: 'aW1n' })),
     reserveDailySlot: vi.fn(async () => true),
+    isDeleted: vi.fn(async () => false),
     claimCapNotice: vi.fn(async () => false),
     listInboxAskedGaps: vi.fn(async () => []),
     loadZones: vi.fn(async () => []),
@@ -127,6 +128,23 @@ describe('guards (PRD §8.2)', () => {
     expect(outcome).toBe('skipped_not_trigger')
     expect(provider.reply).not.toHaveBeenCalled()
     expect(ports.emitReply).not.toHaveBeenCalled()
+  })
+
+  it('skips a question that was deleted before its turn, by itself or with its trip, and spends no slot', async () => {
+    const { ports, provider } = makePorts({ isDeleted: vi.fn(async () => true) })
+    expect(await respond(asking({}), ports)).toBe('skipped_deleted')
+    expect(ports.isDeleted).toHaveBeenCalledWith('trip-1', asking({}).eventId)
+    expect(ports.reserveDailySlot).not.toHaveBeenCalled()
+    expect(ports.claimCapNotice).not.toHaveBeenCalled()
+    expect(provider.reply).not.toHaveBeenCalled()
+    expect(ports.emitReply).not.toHaveBeenCalled()
+  })
+
+  it('asks the ledger about triggers only', async () => {
+    const { ports } = makePorts()
+    await respond(asking({ text: 'just a note' }), ports)
+    await respond(asking({ type: 'bot_reply' }), ports)
+    expect(ports.isDeleted).not.toHaveBeenCalled()
   })
 
   it('stops at the daily cap — slot refused → no provider call, no reply', async () => {

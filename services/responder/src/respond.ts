@@ -1,4 +1,12 @@
-import { botReplyIdFor, geoOf, zoneVerdict, type Envelope, type PrivacyZone, type RunFn } from '@wos/shared'
+import {
+  botReplyIdFor,
+  geoOf,
+  zoneVerdict,
+  type DeletionCheck,
+  type Envelope,
+  type PrivacyZone,
+  type RunFn,
+} from '@wos/shared'
 import { renderContext, type ContextEvent } from './context.js'
 import { findGaps, interviewQuestion, pickGap, type AskedGap, type Gap } from './gaps.js'
 import type { ReplyImage } from './images.js'
@@ -41,12 +49,15 @@ export type RespondOutcome =
   | 'capped'
   | 'skipped_bot_reply'
   | 'skipped_not_trigger'
+  | 'skipped_deleted'
 
 export interface ResponderPorts {
   /** GraphClient.read — read-only trip context (PRD §8.1 step 1) */
   graphRead: RunFn
   provider: ReplyProvider
   fetchImage(s3Key: string): Promise<ReplyImage>
+  /** a job can wait hours for its turn, and its question can be deleted meanwhile */
+  isDeleted: DeletionCheck
   /** true = a slot was reserved; false = the §8.2 daily cap is exhausted */
   reserveDailySlot(day: string): Promise<boolean>
   /** true = this question gets the day's one notice that the cap is reached */
@@ -109,6 +120,7 @@ export async function respond(asking: Envelope, ports: ResponderPorts): Promise<
   if (asking.type === 'bot_reply') return 'skipped_bot_reply'
   const trigger = parseTrigger(asking.text)
   if (!trigger) return 'skipped_not_trigger'
+  if (await ports.isDeleted(asking.tripId, asking.eventId)) return 'skipped_deleted'
 
   const now = (ports.now ?? (() => new Date()))()
   const day = now.toISOString().slice(0, 10)
