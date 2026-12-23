@@ -43,7 +43,7 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles lo
 | `<trip>/data.json` | Trip name, summary, stats, UTC offset, route, stays and events |
 | `<trip>/live.json` | Live or archived, and the time of the last event. Optional: `trip.status` in `data.json` is the fallback. |
 | `atlas/data.json` | The atlas: a simplified route and counts per trip, and the strays |
-| `trips/index.json`, `fixtures/index.json` | The trip list in the footer |
+| `trips/index.json`, or `fixtures/index.json` on a sample trip's page when no trip is published | The trip list in the footer |
 
 The [publisher](../services/publisher/README.md) writes all of them except `fixtures/`. [src/types.ts](src/types.ts) and [src/lib/atlas.ts](src/lib/atlas.ts) define the shapes the viewer expects.
 
@@ -294,10 +294,10 @@ gh workflow run web-deploy.yml --ref main
 
 [web-deploy.yml](../.github/workflows/web-deploy.yml) builds the site, syncs `dist/` to the bucket root and clears the CloudFront cache. Tests run separately, in [web-ci.yml](../.github/workflows/web-ci.yml).
 
-The sync runs in two passes. The first uploads the build. The second deletes files that are missing from the build, except:
+The build goes up first, and `index.html` after it, with `Cache-Control: no-cache`: a browser may keep the page, and asks whether it changed on each load. A last pass deletes files that are missing from the build, except:
 
 - `trips/*` and `atlas/*`, which the publisher owns. Removing those exclusions deletes every published page.
-- `assets/maplibre-gl-worker-*`, the MapLibre worker files of earlier builds. MapLibre fetches its worker file again each time it restarts its workers, for example after iOS stops them while the page is in the background. A page left open across a deploy asks for the worker file of the build it loaded, and without that file its map goes blank until a reload.
+- `assets/*`, the scripts and styles of earlier builds, about 2 MB each. Their names carry a hash of their content, so builds do not overwrite each other's files. A page left open across a deploy, or taken from a browser's cache, asks for the files of its own build. MapLibre, for example, fetches its worker file again after iOS stops its workers in the background, and without that file the map goes blank until a reload.
 
 CloudFront serves `index.html` for `/trips/<tripId>/` ([infra/lib/web-stack.ts](../infra/lib/web-stack.ts)), so `base` in [vite.config.ts](vite.config.ts) has to stay `/`.
 
