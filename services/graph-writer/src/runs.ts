@@ -70,8 +70,11 @@ interface RunStep {
  * Write fixes that can join runs, all of one trip and each there once, in the
  * order given. Yields as soon as a run is stored and marked, so that the caller
  * knows how far it came when a later one fails. A run ends before a fix that is
- * graphed already, has an edit or a delete, or belongs elsewhere in the trip.
- * writeEnvelope takes a fix that is left alone, and those of a deleted trip.
+ * graphed already, has an edit or a delete, or belongs elsewhere in the trip. A
+ * late fix that turns out to be alone in its gap is a run of one.
+ *
+ * writeEnvelope takes a fix that has an edit or a delete, one with no fix behind
+ * it that could join, and those of a deleted trip.
  */
 export async function* writeFixes(
   fixes: Envelope[],

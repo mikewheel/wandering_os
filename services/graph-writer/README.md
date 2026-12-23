@@ -95,7 +95,9 @@ By `(t, seq)`, a run has one of two places in its trip:
 | The end of the trip | Each lies at or after the one before it; the first, at or after the trip's last event | From each fix to the next, starting at the ledger's pointers |
 | One gap | None lies after the trip's last event, and all lie between the same two stored events or before the first one, in any order | Predecessor → fixes in the order of `(t, seq)` → successor, with the neighbours of the first fix, which all of them share |
 
-The ends of a gap are read inside the transaction. The run stops before the first fix that lies outside them, and the next run starts with that fix, so a backlog on both sides of a stored note takes two runs. `writeEnvelope` handles every other record in its turn, and the order of the batch is kept.
+The ends of a gap are read inside the transaction. The run stops before the first fix that lies outside them, and the next run starts with that fix. A backlog on both sides of a stored note therefore takes two runs, and a late fix that turns out to be alone in its gap is a run of one.
+
+`writeEnvelope` handles every record outside a run in its turn, and the order of the batch is kept. Such a record can be a fix: one that has an edit or a delete, one with no fix behind it that could join, and those of a deleted trip.
 
 The transaction holds the statements `writeEnvelope` issues for each fix, in the order of arrival, with those for the `:Trip` node, the place of a day and the ends of a gap issued once. After the commit the ledger gets the trip's pointers in one update, then `count_Location` rises by the size of the run, then every fix gets its `graphedAt`. The graph and the ledger end as if the fixes had been written one at a time.
 
@@ -208,7 +210,7 @@ Two kinds of record can go sooner, because the publishers read what they change 
 
 ## Logs and the request id
 
-The handler logs a `batch` line with every event id before it writes, `trip_delete forwarded` for each `trip_delete` it forwards ahead of the batch, a `processed` line per event with its `outcome` and `tookMs`, and `record failed` with the record's offset before it rethrows, followed by `revision forwarded` for each edit or delete it forwards without having written it. The lines of a run carry its size as `runSize` and the time of the whole run as `tookMs`; a run that fails is named by its first record. A delete that takes bot replies along logs `replies removed`, and one that takes stays along logs `stays removed`. A bot job carries the `wos-request-id` header of the `@bot` event's record, so the responder's lines name the same produce request. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+The handler logs a `batch` line with every event id before it writes, `trip_delete forwarded` for each `trip_delete` it forwards ahead of the batch, a `processed` line per event with its `outcome` and `tookMs`, and `record failed` with the record's offset before it rethrows, followed by `revision forwarded` for each edit or delete it forwards without having written it. The lines of a run of several fixes carry its size as `runSize` and the time of the whole run as `tookMs`. A run that fails is named by its first record. A delete that takes bot replies along logs `replies removed`, and one that takes stays along logs `stays removed`. A bot job carries the `wos-request-id` header of the `@bot` event's record, so the responder's lines name the same produce request. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
 
 ## Idempotency
 
