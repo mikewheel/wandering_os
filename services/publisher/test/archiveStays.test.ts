@@ -75,6 +75,15 @@ describe('a page rebuilt from the archive', () => {
     expect(rebuilt.trip.stats.events).toBe(page.trip.stats.events - 2)
   })
 
+  it('loses it without a ledger too, by the delete in the archive', async () => {
+    // `just publish --from-archive` without WOS_LEDGER_TABLE
+    const { writer, page } = await publishedPage()
+    const deletion = event(9, 'event_delete', 2000, { targetEventId: eid(2) })
+    const rebuilt = await publish(writer, archiveOf([...events, deletion]))
+    expect(rebuilt.stays).toEqual([page.stays[1]])
+    expect(rebuilt.trip.stats.events).toBe(page.trip.stats.events - 2)
+  })
+
   it('loses a stay inside a privacy zone added since', async () => {
     const { writer, page } = await publishedPage()
     const zone: PrivacyZone = { id: 'z', name: 'hotel', kind: 'lodging', center: HARBOR, radiusM: 100 }

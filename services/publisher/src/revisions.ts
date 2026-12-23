@@ -133,10 +133,11 @@ function reviseRow(row: TripRow, revisions: Revisions): TripRow | null {
  * may lack. The result is the snapshot that `buildSnapshotFromEnvelopes` gives
  * for the revised events: once an event moved or went, the route, its length
  * and the borrowed places are worked out again (projection.ts). A snapshot
- * whose source has applied everything stays as it is.
+ * whose source has applied everything stays as it is, except for a stay kept
+ * from the page around an event that the source has left out. That check needs
+ * no revisions, so it also runs where there is no ledger.
  */
 export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): TripSnapshot {
-  if (revisions.size === 0) return snapshot
   const stays = reviseStays(snapshot.stays, snapshot, revisions)
   const rows = rowsOf(snapshot)
   const kept = rows.flatMap((row) => reviseRow(row, revisions) ?? [])
