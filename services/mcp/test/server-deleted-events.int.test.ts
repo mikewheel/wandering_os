@@ -441,6 +441,35 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
     })
   })
 
+  describe('the summary of a trip whose newest one is deleted', () => {
+    it.each<[string, (string | null)[], string | null]>([
+      ['none when it was the only one', ['the only day'], null],
+      ['the newest that remains', ['the first day', 'the second day', 'the third day'], 'the second day'],
+      ['an empty one when the newest that remains has no text', [null, 'the second day'], ''],
+    ])('%s', async (_, texts, expected) => {
+      const trip = newTrip()
+      const ports = harness.makePorts()
+      const event = eventsOf(trip)
+      const ids = texts.map((_text, i) => eid(9391 + i))
+      await write(
+        [
+          event(eid(9390), 0, { type: 'trip_start', text: 'Summaries' }),
+          ...texts.map((text, i) => event(ids[i]!, 10 + i, { type: 'trip_summary', text })),
+        ],
+        ports,
+      )
+      const summaryWithout = (deleted: DeletedEvent[]) =>
+        asTier('public', ledgerOf([[trip, null]], deleted), async (call) =>
+          payloadOf<Row>(await call('get_trip', { tripId: trip })).summary,
+        )
+      const deletion = deleteOf(ids.at(-1)!, trip)
+      await ports.revisions.record(deletion)
+      expect(await summaryWithout(await deletedIn(ports, trip))).toBe(expected)
+      await write([deletion], ports)
+      expect(await summaryWithout([])).toBe(expected)
+    })
+  })
+
   describe('which nodes go with a delete', () => {
     const foundBy = async (...deleted: DeletedEvent[]): Promise<string[]> => {
       const nodes = await createDeletedEventSource(harness.graph, ledgerOf([], deleted)).load()
