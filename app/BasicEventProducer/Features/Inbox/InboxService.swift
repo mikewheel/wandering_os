@@ -37,7 +37,8 @@ struct InboxItem: Codable, Identifiable, Equatable {
 /// The consume / pull side (PRD §4.5): polls
 /// `GET <consume>?cursor=<ulid>&limit=50` → `{items: [envelope…], nextCursor}`,
 /// persists the cursor and items, and tracks an unread count for the tab badge.
-/// A reply leaves once the server has deleted its trip or its question.
+/// A reply leaves once the app knows that the server has deleted its trip, or
+/// has accepted this phone's deletion of its question.
 ///
 /// Poll triggers: app foreground, shortly after each successful send, and every
 /// 2 minutes while a trip is active.
@@ -58,8 +59,8 @@ final class InboxService {
     @ObservationIgnored private var periodicTask: Task<Void, Never>?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let file: URL
-    /// Events whose deletion the server has accepted, the latest last. The bot
-    /// can still answer one of them afterwards.
+    /// Events whose deletion the server has accepted, the latest last. A reply
+    /// to one of them can still be on its way.
     @ObservationIgnored private var deletedEvents: [UUID]
 
     /// Cap on retained items so the on-disk archive stays small.

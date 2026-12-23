@@ -208,7 +208,7 @@ final class InboxDeletionTests: XCTestCase {
 
     // MARK: Replies that arrive later
 
-    /// The bot can answer a question after the server has accepted its deletion.
+    /// A reply can be on its way while the server accepts its question's deletion.
     func testALateReplyStaysOut() async throws {
         let kyoto = trips.startTrip(named: "Kyoto")
         let inTrip = ask("Kyoto")

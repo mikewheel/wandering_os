@@ -390,14 +390,14 @@ the trip of its question.
 | What happens | The reply |
 | --- | --- |
 | The server accepts the deletion of its trip, or reports the trip deleted on another device | Leaves |
-| The server accepts the `event_delete` of its question | Leaves |
+| The server accepts the `event_delete` that this phone sent for its question | Leaves |
 | The deletion of the trip or the question waits in the Outbox, or the server refuses it | Stays |
-| The question is removed from this phone only | Stays |
-| It arrives after the server has deleted its trip or its question | Is left out |
+| The question is deleted on the website, or removed from this phone only | Stays |
+| It arrives after the app has learned that its trip or its question is deleted | Is left out |
 | You swipe it and tap Delete | Leaves this phone. The archive keeps it |
 
-- The bot can answer a question after its deletion, so the app remembers the last 500 events deleted from this phone, in `UserDefaults`. Each
-  fix of a deleted tracking session counts as one.
+- The server hands out no reply about a deleted trip or question. One can be on its way while the deletion is accepted, so the app also
+  remembers the last 500 events deleted from this phone, in `UserDefaults`. Each fix of a deleted tracking session counts as one.
 - A reply stored before the app kept the trip takes it at launch from the question, if that is still on the phone. One whose question has
   left the phone stays until you delete it.
 
