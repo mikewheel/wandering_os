@@ -736,8 +736,24 @@ describe('AtlasView owner mode: strays', () => {
         expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
       })
 
+      it('leaves the page where it is once a closed edit goes through, also after one that was on the screen', async () => {
+        render(<AtlasView config={OWNER_CONFIG} />)
+        await advance(0)
+        await editNote('Gulls on every post.')
+        const answer = holdAnswer()
+        await editNote('Gulls on every second post.')
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+        atlasBody = atlasWithout('n1')
+        await advance(30_000)
+        expect(rowOf('n1')).toBeNull()
+
+        const focus = vi.spyOn(heading(), 'focus')
+        await answer(202)
+        expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+      })
+
       it.each(['delete', 'edit'] as const)(
-        'gives the heading the focus when the dialog of the %s was on the screen',
+        'brings the heading into view and gives it the focus when the dialog of the %s was on the screen',
         async (kind) => {
           render(<AtlasView config={OWNER_CONFIG} />)
           await advance(0)
@@ -746,9 +762,12 @@ describe('AtlasView owner mode: strays', () => {
           atlasBody = atlasWithout('n1')
           await advance(30_000)
           expect(rowOf('n1')).toBeNull()
+
+          const focus = vi.spyOn(heading(), 'focus')
           await answer(202)
           expect(document.querySelector('[aria-modal="true"]')).toBeNull()
           expect(document.activeElement).toBe(heading())
+          expect(focus.mock.calls).toEqual([[{ preventScroll: false }]])
         },
       )
     })

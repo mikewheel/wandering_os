@@ -175,19 +175,22 @@ export interface StrayDialogsProps {
  * and the delete carry the stray's trip, which is none.
  */
 export function StrayDialogs({ dialogs, strays, apiBase, token, onAccepted, onGone }: StrayDialogsProps) {
+  // The dialogs that were on the screen when their request went through. `accept` closes them before `closeGone` runs.
+  const closedOnScreen = useRef(new Set<string>())
   return dialogs.dialogs.map((dialog) => {
     const { key, action } = dialog
     const current = strays.find((s) => s.eventId === action.stray.eventId)
     const stray = current ?? action.stray
     const host = dialogs.hostOf(dialog, eventName(stray))
     const closeGone = () => {
-      // False too once the request went through: `accept` has closed the dialog by then.
-      const onScreen = dialogs.isShown(key)
+      const onScreen = dialogs.isShown(key) || closedOnScreen.current.has(key)
       host.onClose()
       onGone(onScreen)
     }
     const accept = (change: OwnerChange) => {
       const onScreen = dialogs.isShown(key)
+      if (onScreen) closedOnScreen.current.add(key)
+      else closedOnScreen.current.delete(key)
       dialogs.close(key)
       onAccepted(stray, change, onScreen)
     }
