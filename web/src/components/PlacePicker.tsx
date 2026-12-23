@@ -2,12 +2,22 @@ import { useEffect, useId, useRef, useState, type ClipboardEvent, type CSSProper
 import { OSM_RASTER_STYLE, flattenBuildings } from '../lib/basemap'
 import { ROUTE_COLOR } from '../lib/colors'
 import { maplibregl, type MLMap } from '../lib/maplibre'
-import { formatCoordinate, parseCoordinate, parseLatLonPair, round6, wrapLon, type LonLat } from '../lib/place'
+import {
+  formatCoordinate,
+  parseCoordinate,
+  parseLatLonPair,
+  round6,
+  samePlace,
+  wrapLon,
+  type LonLat,
+} from '../lib/place'
 import type { LineString } from '../types'
 
 const MAP_LABEL = 'Map. Pan so the pin marks the place.'
 const NO_MAP = 'Map unavailable in this browser — enter coordinates.'
 const NO_PLACE = 'No place. Move the map or enter coordinates to set one.'
+const LENT_PLACE =
+  'The event has no place of its own, so it follows the route. Move the map or enter coordinates to set one.'
 const REMOVE_HINT =
   'Without a place of its own, the event sits on the route at the point nearest its time, ' +
   'when there is one within 15 minutes.'
@@ -29,6 +39,11 @@ export interface PlacePickerProps {
   color: string
   /** Offers "Remove place", and reads two empty fields as no place. */
   canRemove: boolean
+  /**
+   * The route lends the event `initial`. A hint says so while the picker
+   * holds that place or two empty fields, which leave the event as it is.
+   */
+  lent?: boolean
   disabled?: boolean
   /** Each change: a new place, no place, or `'invalid'` while a field names none. */
   onChange: (place: PickedPlace) => void
@@ -114,6 +129,7 @@ export function PlacePicker({
   styleUrl,
   color,
   canRemove,
+  lent = false,
   disabled = false,
   onChange,
 }: PlacePickerProps) {
@@ -125,9 +141,10 @@ export function PlacePicker({
   const [lon, setLon] = useState(initial ? formatCoordinate(initial[0]) : '')
   const ids = { lat: useId(), lon: useId(), latProblem: useId(), lonProblem: useId(), hint: useId() }
 
-  // Two empty fields remove the place, or keep an event without one as it is.
-  const emptyIsNone = canRemove || initial === null
+  // Two empty fields remove the place, or keep an event without one of its own as it is.
+  const emptyIsNone = canRemove || lent || initial === null
   const { place, latProblem, lonProblem } = readFields(lat, lon, emptyIsNone)
+  const followsRoute = lent && (place === null || (place !== 'invalid' && samePlace(place, initial)))
 
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
@@ -294,7 +311,8 @@ export function PlacePicker({
           {lonProblem}
         </p>
       )}
-      {place === null && <p className="dialog-hint">{NO_PLACE}</p>}
+      {place === null && !lent && <p className="dialog-hint">{NO_PLACE}</p>}
+      {followsRoute && <p className="dialog-hint">{LENT_PLACE}</p>}
       {canRemove && place !== null && (
         <div className="place-remove">
           <button type="button" disabled={disabled} aria-describedby={ids.hint} onClick={remove}>

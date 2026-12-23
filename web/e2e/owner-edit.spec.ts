@@ -10,9 +10,9 @@ import { expect, test } from './harness'
  * data.json the test publishes by hand. `?api=/mock-api` keeps the requests
  * on the preview server's origin, where `page.route` answers them.
  *
- * sf-archived has 16 cards; card 2 is a geotagged photo, card 3 a note, card
- * 7 a photo whose caption asks the bot something, card 8 the bot's reply, and
- * card 9 a note taken at 11:03:41 trip time (UTC−07:00).
+ * sf-archived has 16 cards; card 2 is a photo with a place of its own, card 3
+ * a note, card 7 a photo whose caption asks the bot something, card 8 the
+ * bot's reply, and card 9 a note taken at 11:03:41 trip time (UTC−07:00).
  */
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
@@ -368,6 +368,38 @@ test.describe('time and place', () => {
         return box ? Math.hypot(box.x - before.x, box.y - before.y) : 0
       })
       .toBeGreaterThan(20)
+  })
+
+  test("owner mode: Remove place is for a photo's own place, and its place then follows the route", async ({ page }) => {
+    const sent = await mockProduce(page)
+    // The route's point nearest the photo's time is the spot it had.
+    const site = await servePublished(
+      page,
+      withEvents(archived.events.map((e) => (e.id === PHOTO.id ? { ...e, coordsFrom: 'route' } : e))),
+    )
+    await openCard(page, 2)
+    await expect(markers(page)).toHaveCount(CARDS)
+
+    const edit = page.getByRole('button', { name: 'Edit caption' })
+    await edit.click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const removePlace = dialog.getByRole('button', { name: 'Remove place' })
+    const followsRoute = dialog.getByText('The event has no place of its own, so it follows the route.')
+    await expect(followsRoute).toHaveCount(0)
+    await removePlace.click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(markers(page)).toHaveCount(CARDS - 1)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ type: 'event_edit', text: null, meta: { targetEventId: PHOTO.id, place: null } }),
+    ])
+
+    site.publish()
+    await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+    await expect(markers(page)).toHaveCount(CARDS)
+    await edit.click()
+    await expect(followsRoute).toBeVisible()
+    await expect(removePlace).toHaveCount(0)
   })
 
   test('owner mode: the map goes to a new place it does not show', async ({ page }) => {

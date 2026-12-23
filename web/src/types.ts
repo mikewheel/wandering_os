@@ -43,6 +43,12 @@ export interface Ev {
   t: string
   text: string | null
   coords: [number, number] | null
+  /**
+   * `coords` is the route's point nearest the event's time, as the event has
+   * no place of its own. Absent for its own place, and on every event of a
+   * page published before the key existed.
+   */
+  coordsFrom?: 'route'
   asset: Asset | null
   replyTo: string | null
   /** absent on events without a playable file, and on pages published before the key existed */

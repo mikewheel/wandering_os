@@ -79,16 +79,17 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event, or selects the next one still in the list when it is gone; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
 3. [hooks/useRefetchSchedule.ts](hooks/useRefetchSchedule.ts) fetches `data.json` at each of `REFETCH_DELAYS_MS` after the newest change. Every fetch, from the schedule or the live poll, replaces `data` and runs `settle`, which drops the changes the file shows and expires those it has not shown within `OVERLAY_TTL_MS`. A fetch that started earlier than the last one applied is ignored when it answers.
 
-A delete hides the event and the bot's reply to it, and settles when the file has neither. A time change settles when the file has the same instant. A place change carries `from`, where the file showed the event when the change was saved, and `superseded`, the picks of the place changes it replaced before the file showed them, which `recordChange` fills in. `settle` reads the file's coordinates for the event:
+A delete hides the event and the bot's reply to it, and settles when the file has neither. A time change settles when the file has the same instant. A place change carries `from`, where the file showed the event when the change was saved, and `superseded`, the picks of the place changes it replaced before the file showed them, which `recordChange` fills in. On the page, an event with a place change has no `coordsFrom`: a new place is its own. `settle` reads the file's place of the event:
 
 | The file shows | Before `OVERLAY_TTL_MS` | Once `OVERLAY_TTL_MS` is up |
 |---|---|---|
+| A place marked `coordsFrom: "route"`, wherever it is | Settled for a removal, pending for a pick | Settled for a removal, expired for a pick: the event has no place of its own yet |
 | The pick, within 0.00001° | Settled | Settled |
-| `from` | Pending | In `unmoved`: the change has not reached the file, or a privacy zone kept the place, or the route lends the event the same point after a removal |
+| `from` | Pending | In `unmoved`: the change has not reached the file, or a privacy zone kept the place, or the file is from before `coordsFrom` and the route lends the event the same point after a removal |
 | A superseded pick | Pending | In `unmoved` for a pick. Expired for a removal, since the superseded pick is the event's own place. |
 | Another place | Settled, and in `elsewhere` for a pick, since the privacy-zone scrub publishes a pick inside a mask zone as its decoy and one inside a drop zone as no place. Pending when the change superseded another, whose pick the place can stand for. | Settled, and in `elsewhere` for a pick |
 
-`catchUpStatus` says why for `unmoved` and `elsewhere`. Its line for `expired` and `unmoved` points to Re-publish, since `data.json` does not tell a change that has not reached it from one that left the place as it was.
+`catchUpStatus` says why for `unmoved` and `elsewhere`. Its line for `unmoved` points to Re-publish as the one for `expired` does, since `data.json` does not tell a change that has not reached it from one that left the place as it was.
 
 ### Time and place in the edit dialog
 
@@ -100,6 +101,7 @@ A delete hides the event and the bot's reply to it, and settles when the file ha
 | The note under the field | `zoneLabel` and `readerTime` in `lib/tripTime.ts` |
 | Times the API refuses | `timeProblem` in `lib/tripTime.ts`: before the trip's start, after its end, or in the future |
 | The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only moves that carry an `originalEvent`, the owner's own, change the place; the picker's own `jumpTo` and `easeTo` do not. |
+| Remove place, or the line that the event follows the route | `canRemove` and `lent` of `PlacePicker`, from `canClearPlace(type)` and the event's `coordsFrom` when the dialog opened |
 | Where the picker opens, typed and pasted coordinates, rounding, comparing places | [lib/place.ts](lib/place.ts) |
 | The request | `buildEditEnvelope` in `lib/owner.ts` leaves out the keys of fields that stay, and sends `text: null` when the text stays |
 

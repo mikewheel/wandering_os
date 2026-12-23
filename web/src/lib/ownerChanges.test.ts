@@ -70,6 +70,10 @@ const place = (
   acceptedAt = ACCEPTED,
 ): OwnerChange => ({ kind: 'place', eventId, coords, from, acceptedAt })
 
+/** The note at a place the route lends it, as data.json marks it. */
+const LENT: [number, number] = [-122.393, 37.795]
+const LENT_NOTE: Ev = { ...NOTE, coords: LENT, coordsFrom: 'route' }
+
 const ids = (data: TripData): string[] => data.events.map((e) => e.id)
 const result = (parts: Partial<Settlement>): Settlement => ({
   pending: [],
@@ -211,6 +215,18 @@ describe('applyChanges', () => {
     expect(moved.trip).toBe(DATA.trip)
     expect(applyChanges(DATA, [place('photo', null)]).events[1]?.coords).toBeNull()
     expect(DATA.events[1]?.coords).toEqual([-122.401, 37.784])
+  })
+
+  it("makes a place the owner gives the event's own, and leaves no mark on a removed one", () => {
+    const lent = withEvents([START, PHOTO, LENT_NOTE, SUMMARY, END])
+    const noteAfter = (change: OwnerChange) => applyChanges(lent, [change]).events.find((e) => e.id === 'note')!
+    expect(noteAfter(place('note', PICK, LENT)).coords).toEqual(PICK)
+    expect(noteAfter(place('note', PICK, LENT)).coordsFrom).toBeUndefined()
+    expect(noteAfter(place('note', null, LENT)).coords).toBeNull()
+    expect(noteAfter(place('note', null, LENT)).coordsFrom).toBeUndefined()
+    // A new text or time leaves the event where the route put it.
+    expect(noteAfter(text('note', 'Coffee at the pier'))).toMatchObject({ coords: LENT, coordsFrom: 'route' })
+    expect(noteAfter(move('note', at(5)))).toMatchObject({ coords: LENT, coordsFrom: 'route' })
   })
 
   it('applies a new text, time and place saved together', () => {
@@ -405,13 +421,12 @@ describe('settle', () => {
 
   describe('a place the page does not show', () => {
     const ttl = ACCEPTED + OVERLAY_TTL_MS
-    const LENT: [number, number] = [-122.393, 37.795]
     const DECOY: [number, number] = [-122.42, 37.79]
     const showing = (coords: [number, number] | null, base: Ev = PHOTO) =>
       withEvents(DATA.events.map((e) => (e.id === base.id ? { ...base, coords } : e)))
 
-    it('leaves a removed place the route lends the event when the overlay ends', () => {
-      // A note with no place of its own shows the route's point nearest its time.
+    it('leaves a removed place when the overlay ends and the page still shows it, without a mark', () => {
+      // The page is from before the mark, or the removal has not reached it.
       const change = place('note', null, LENT)
       const file = showing(LENT, NOTE)
       expect(settle([change], file, now)).toEqual(result({ pending: [change] }))
@@ -443,6 +458,42 @@ describe('settle', () => {
     it('expires a place change with the others when the page could not be loaded', () => {
       const change = place('photo', PICK)
       expect(settle([change], null, ttl)).toEqual(result({ expired: [change] }))
+    })
+  })
+
+  describe("a page that marks a place as the route's", () => {
+    const ttl = ACCEPTED + OVERLAY_TTL_MS
+    const ELSEWHERE: [number, number] = [-122.41, 37.78]
+    /** The page with the note at a place from the route. */
+    const lentAt = (coords: [number, number]) =>
+      withEvents([START, PHOTO, { ...LENT_NOTE, coords }, SUMMARY, END])
+
+    it('shows a removed place, also when the route lends the spot the event had', () => {
+      const removal = place('note', null, LENT)
+      expect(settle([removal], lentAt(LENT), now)).toEqual(result({ settled: [removal] }))
+      expect(settle([removal], lentAt(ELSEWHERE), now)).toEqual(result({ settled: [removal] }))
+      // The removal replaced a pick the page never showed.
+      const undone = recordChange([place('note', PICK, LENT)], place('note', null, PICK, ACCEPTED + 5_000))[0]!
+      expect(settle([undone], lentAt(LENT), now)).toEqual(result({ settled: [undone] }))
+      expect(settle([undone], lentAt(PICK), now)).toEqual(result({ settled: [undone] }))
+    })
+
+    it('does not show a new place, wherever the route puts the event', () => {
+      const pick = place('note', PICK, LENT)
+      const corrected = recordChange([pick], place('note', ELSEWHERE, PICK, ACCEPTED))[0]!
+      for (const change of [pick, corrected]) {
+        for (const coords of [LENT, ELSEWHERE, PICK]) {
+          expect(settle([change], lentAt(coords), now)).toEqual(result({ pending: [change] }))
+          // Not a privacy zone's work: a zone leaves no mark on the event's own place.
+          expect(settle([change], lentAt(coords), ttl)).toEqual(result({ expired: [change] }))
+        }
+      }
+    })
+
+    it('shows the new place once the mark is gone', () => {
+      const pick = place('note', PICK, LENT)
+      const own = withEvents([START, PHOTO, { ...NOTE, coords: PICK }, SUMMARY, END])
+      expect(settle([pick], own, now)).toEqual(result({ settled: [pick] }))
     })
   })
 

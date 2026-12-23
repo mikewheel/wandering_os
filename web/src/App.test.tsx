@@ -28,8 +28,9 @@ vi.mock('./lib/maplibre', () => {
 
 const archived = archivedFile as unknown as TripData
 const OWNER_PAGE = '/?trip=fixtures/sf-archived&api=/mock-api'
-// Card 2 is a photo and card 3 a note; card 7 is a photo whose caption asks
-// the bot something, and card 8 the reply; card 9 is a note at 11:03:41 trip time.
+// Card 2 is a photo with a place of its own, and card 3 a note at one the
+// route lends it; card 7 is a photo whose caption asks the bot something, and
+// card 8 the reply; card 9 is a note at 11:03:41 trip time.
 const PHOTO = archived.events[1]!
 const NOTE = archived.events[2]!
 const QUESTION = archived.events[6]!
@@ -49,9 +50,15 @@ const withTime = (trip: TripData, id: string, t: string): TripData => ({
   events: trip.events.map((e) => (e.id === id ? { ...e, t } : e)).sort((a, b) => Date.parse(a.t) - Date.parse(b.t)),
 })
 
-const withCoords = (trip: TripData, id: string, coords: [number, number] | null): TripData => ({
+/** The trip with the event at `coords`: its own place, or one the route lends it. */
+const withCoords = (
+  trip: TripData,
+  id: string,
+  coords: [number, number] | null,
+  coordsFrom?: Ev['coordsFrom'],
+): TripData => ({
   ...trip,
-  events: trip.events.map((e) => (e.id === id ? { ...e, coords } : e)),
+  events: trip.events.map((e) => (e.id === id ? { ...e, coords, coordsFrom } : e)),
 })
 
 /** What the site serves for the trip, and how it answers. */
@@ -157,6 +164,17 @@ async function saveEdit(button: string, fill: (dialog: HTMLElement) => void) {
   await advance(0)
   expect(screen.queryByRole('dialog')).toBeNull()
 }
+
+/** Fills the edit dialog's coordinates, for `saveEdit`. */
+const enterPlace =
+  ([lon, lat]: [number, number]) =>
+  (dialog: HTMLElement) => {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Latitude' }), { target: { value: String(lat) } })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Longitude' }), { target: { value: String(lon) } })
+  }
+const removeButton = () => screen.queryByRole('button', { name: 'Remove place' })
+/** Presses the edit dialog's Remove place, for `saveEdit`. */
+const removePlace = () => fireEvent.click(removeButton()!)
 
 /** Deletes the event on screen with its Delete button and the dialog's Delete. */
 async function deleteCard(button: string) {
@@ -300,10 +318,7 @@ describe('Viewer after an owner change', () => {
 
   it('says a privacy zone moved a new place when the page shows it somewhere else', async () => {
     await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
-    await saveEdit('Edit caption', (dialog) => {
-      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Latitude' }), { target: { value: '37.8024' } })
-      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Longitude' }), { target: { value: '-122.4058' } })
-    })
+    await saveEdit('Edit caption', enterPlace([-122.4058, 37.8024]))
     expect(pendingNote()).not.toBeNull()
     expect(ownerStatus()).toBe('Saved. The public page updates within a minute.')
 
@@ -314,13 +329,52 @@ describe('Viewer after an owner change', () => {
     expect(ownerStatus()).toBe(PRIVACY_ZONE_STATUS)
   })
 
-  it('says where a removed place the page keeps after 3 minutes can come from, and points to Re-publish', async () => {
-    await openTrip(`${OWNER_PAGE}#e=${NOTE.id}`)
-    await saveEdit('Edit note', (dialog) => fireEvent.click(within(dialog).getByRole('button', { name: 'Remove place' })))
+  it("is up to date once the page marks a removed place as the route's, also at the same spot", async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await saveEdit('Edit caption', removePlace)
     expect(pendingNote()).not.toBeNull()
 
-    // The page keeps the place: the route's point nearest the note's time, or
-    // the note's own place if the removal has not reached the file.
+    site.published = withCoords(archived, PHOTO.id, PHOTO.coords, 'route')
+    await advance(5_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+    // The place is now the route's, so there is none to remove.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit caption' }))
+    expect(removeButton()).toBeNull()
+  })
+
+  it("treats a place given to an event on the route's as its own until the page has it, and after", async () => {
+    expect(NOTE.coordsFrom).toBe('route')
+    const pick: [number, number] = [-122.4058, 37.8024]
+    const press = (name: 'Edit note' | 'Cancel') => fireEvent.click(screen.getByRole('button', { name }))
+    await openTrip(`${OWNER_PAGE}#e=${NOTE.id}`)
+    press('Edit note')
+    expect(removeButton()).toBeNull()
+    press('Cancel')
+
+    await saveEdit('Edit note', enterPlace(pick))
+    press('Edit note')
+    expect(removeButton()).not.toBeNull()
+    press('Cancel')
+
+    // A load from before the edit still marks the place, and settles nothing.
+    await advance(5_000)
+    expect(pendingNote()).not.toBeNull()
+    site.published = withCoords(archived, NOTE.id, pick)
+    await advance(7_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+    press('Edit note')
+    expect(removeButton()).not.toBeNull()
+  })
+
+  it('says where a removed place the page keeps after 3 minutes can come from, and points to Re-publish', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await saveEdit('Edit caption', removePlace)
+    expect(pendingNote()).not.toBeNull()
+
+    // The page keeps the place without a mark: the removal has not reached
+    // the file, or the file is from before the mark.
     await advance(150_000)
     expect(pendingNote()).not.toBeNull()
     await advance(OVERLAY_TTL_MS - 150_000)
@@ -332,11 +386,8 @@ describe('Viewer after an owner change', () => {
   it('takes a removal off the page at 3 minutes when the page still shows the pick it replaced', async () => {
     const pick: [number, number] = [-122.4058, 37.8024]
     await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
-    await saveEdit('Edit caption', (dialog) => {
-      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Latitude' }), { target: { value: '37.8024' } })
-      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Longitude' }), { target: { value: '-122.4058' } })
-    })
-    await saveEdit('Edit caption', (dialog) => fireEvent.click(within(dialog).getByRole('button', { name: 'Remove place' })))
+    await saveEdit('Edit caption', enterPlace(pick))
+    await saveEdit('Edit caption', removePlace)
 
     // The pick reaches the page, and the removal does not.
     site.published = withCoords(archived, PHOTO.id, pick)

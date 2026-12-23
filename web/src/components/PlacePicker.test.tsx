@@ -127,6 +127,8 @@ const map = () => {
   if (!shown) throw new Error('no map was made')
   return shown
 }
+/** What the picker says of a place the route lends the event. */
+const LENT = 'The event has no place of its own, so it follows the route. Move the map or enter coordinates to set one.'
 const latitude = () => screen.getByRole('textbox', { name: 'Latitude' }) as HTMLInputElement
 const longitude = () => screen.getByRole('textbox', { name: 'Longitude' }) as HTMLInputElement
 const pin = () => document.querySelector('.place-pin')
@@ -281,6 +283,33 @@ describe('PlacePicker', () => {
     fireEvent.change(longitude(), { target: { value: '' } })
     expect(kept.onChange).toHaveBeenLastCalledWith('invalid')
     expect(problemOf(latitude())).toBe('Enter a latitude and a longitude.')
+  })
+
+  it('says that a place the route lends follows the route, in place of the button', () => {
+    const { onChange } = renderPicker({ canRemove: false, lent: true })
+    expect(screen.queryByRole('button', { name: 'Remove place' })).toBeNull()
+    expect(screen.getByText(LENT)).toBeTruthy()
+    // The fields and the pin show the place, as the page does.
+    expect(latitude().value).toBe('37.802400')
+    expect(pin()).not.toBeNull()
+
+    act(() => map().drag(-122.41, 37.79))
+    expect(onChange).toHaveBeenLastCalledWith([-122.41, 37.79])
+    expect(screen.queryByText(LENT)).toBeNull()
+    fireEvent.paste(latitude(), { clipboardData: { getData: () => '37.8024, -122.4058' } })
+    expect(screen.getByText(LENT)).toBeTruthy()
+  })
+
+  it("leaves an event on the route's place when both fields are empty", () => {
+    const { onChange } = renderPicker({ canRemove: false, lent: true })
+    fireEvent.change(latitude(), { target: { value: '' } })
+    expect(problemOf(latitude())).toBe('Enter a latitude.')
+    expect(screen.queryByText(LENT)).toBeNull()
+    fireEvent.change(longitude(), { target: { value: '' } })
+    expect(onChange).toHaveBeenLastCalledWith(null)
+    expect(latitude().getAttribute('aria-invalid')).toBeNull()
+    expect(screen.getByText(LENT)).toBeTruthy()
+    expect(screen.queryByText('No place. Move the map or enter coordinates to set one.')).toBeNull()
   })
 
   it('leaves the fields working when the map cannot start', () => {

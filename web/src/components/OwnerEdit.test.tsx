@@ -50,6 +50,8 @@ const PHOTO = ev('53fcfa39-1c55-8849-962c-2ccb499c5009', 'photo', 'Badge pickup 
 const START = ev('7c1facac-6669-8141-8c85-f63be14b15bb', 'trip_start', null)
 /** A photo with a place, taken at 9:41:05 trip time (UTC−07:00). */
 const PLACED: Ev = { ...PHOTO, t: '2026-06-26T16:41:05.250Z', coords: [-122.399972, 37.785035] }
+/** The same photo with no place of its own, at the one the route lends it. */
+const LENT: Ev = { ...PLACED, coordsFrom: 'route' }
 const EDIT_NOTE = 'The page and the AI tools show the new text. The private archive keeps the original.'
 const MOVE_NOTE = 'The page and the AI tools show the new text, time and place. The private archive keeps the original.'
 
@@ -486,6 +488,52 @@ describe('EditEventDialog: time and place', () => {
     expect(onAccepted).toHaveBeenCalledWith([
       { kind: 'place', eventId: PLACED.id, coords: null, from: PLACED.coords, acceptedAt: expect.any(Number) },
     ])
+  })
+
+  describe('a place the route lends the event', () => {
+    const removeButton = () => screen.queryByRole('button', { name: 'Remove place' })
+    const followsRoute = () => screen.queryByText(/^The event has no place of its own, so it follows the route\./)
+
+    it('has no Remove place, and says that the event follows the route', () => {
+      renderEdit(LENT)
+      expect(latitude().value).toBe('37.785035')
+      expect(removeButton()).toBeNull()
+      expect(followsRoute()).toBeTruthy()
+    })
+
+    it("has Remove place for the event's own place, and on a page without the mark", () => {
+      renderEdit(PLACED)
+      expect(removeButton()).toBeTruthy()
+      expect(followsRoute()).toBeNull()
+    })
+
+    it('counts two empty fields as no change, and saves the other fields', async () => {
+      const { onAccepted } = renderEdit(LENT)
+      fireEvent.change(latitude(), { target: { value: '' } })
+      fireEvent.change(longitude(), { target: { value: '' } })
+      expect(save().disabled).toBe(true)
+      type('Corrected caption')
+      await act(async () => fireEvent.click(save()))
+      expect((await sent()).meta).toEqual({ targetEventId: LENT.id })
+      expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'text', eventId: LENT.id }])
+    })
+
+    it('takes a new place, which becomes its own', async () => {
+      const { onAccepted } = renderEdit(LENT)
+      fireEvent.paste(latitude(), { clipboardData: { getData: () => '37.8024, -122.4058' } })
+      expect(followsRoute()).toBeNull()
+      await act(async () => fireEvent.click(save()))
+      expect((await sent()).meta).toEqual({ targetEventId: LENT.id, place: { lat: 37.8024, lon: -122.4058 } })
+      expect(onAccepted).toHaveBeenCalledWith([
+        {
+          kind: 'place',
+          eventId: LENT.id,
+          coords: [-122.4058, 37.8024],
+          from: LENT.coords,
+          acceptedAt: expect.any(Number),
+        },
+      ])
+    })
   })
 
   it('keeps Save off while a coordinate field names no place', () => {
