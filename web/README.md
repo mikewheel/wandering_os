@@ -192,7 +192,7 @@ A trip can be hidden or deleted on another device while its page is open. The ge
 |---|---|
 | Friends see the trip | Publishes |
 | The trip is hidden or held | Asks first. The question says what publishing does, as on [a hidden trip's page](#bring-back-a-hidden-trip). |
-| None in 5 seconds, or a refusal such as a `403` | Asks first, and says that the trip will show at once, even if it is still live |
+| None in 5 seconds, a refusal such as a `403`, or a reason to withhold the trip that the site does not know | Asks first, and says that the trip will show at once, even if it is still live |
 | `410`: the trip was deleted | Goes, with the other buttons. The panel says "This trip was deleted." with a link to the homepage, and the page behind stays to read, as after [a delete from the gear](#delete-a-trip). |
 
 - After an Unpublish from the gear, Re-publish asks without the check until the API has accepted a publish: an Unpublish that failed can still have hidden the trip.

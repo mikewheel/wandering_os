@@ -26,7 +26,9 @@ const PUBLIC: OwnerTrip = {
   withheld: null,
   holdReleasedAt: null,
 }
-const lookedUp = (trip: Partial<OwnerTrip> = {}) => new Response(JSON.stringify({ ...PUBLIC, ...trip }), { status: 200 })
+/** The API's answer with other fields than the public trip's, which can be ones that the site does not know. */
+const tripWith = (fields: object) => new Response(JSON.stringify({ ...PUBLIC, ...fields }), { status: 200 })
+const lookedUp = (trip: Partial<OwnerTrip> = {}) => tripWith(trip)
 /** The browser's own confirm box, which the Blog tab's web view answers with Cancel. */
 let nativeConfirm: ReturnType<typeof vi.spyOn>
 
@@ -794,6 +796,8 @@ describe('OwnerGear: a trip that has changed since its page loaded', () => {
     ['does not know the trip', async () => new Response(`{"error":"no trip ${TRIP}"}`, { status: 404 })],
     ['fails', async () => new Response('<html>bad gateway</html>', { status: 502 })],
     ['answers without a trip', async () => new Response('{}', { status: 200 })],
+    ['withholds the trip for a reason that the site does not know', async () => tripWith({ withheld: 'embargoed' })],
+    ['does not say whether friends see the trip', async () => tripWith({ withheld: undefined })],
   ])('asks when the API %s, whatever it said before', async (_case, answer) => {
     await openGearOf()
     tripLookup.mockImplementation(answer)

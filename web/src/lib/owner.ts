@@ -491,27 +491,29 @@ export interface RequestTripsOptions {
 
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 
-/** A row of the list, or null for one without an id or a start. */
+/** A row of the list, or null for one without an id or a start, or that leaves open whether friends see the trip. */
 function ownerTripOf(row: unknown): OwnerTrip | null {
   if (row === null || typeof row !== 'object') return null
   const { tripId, name, startedAt, endedAt, status, withheld, holdReleasedAt } = row as Record<string, unknown>
   if (typeof tripId !== 'string' || typeof startedAt !== 'string') return null
+  // The API can withhold a trip for a reason that it has gained since this build.
+  if (withheld !== null && withheld !== 'hidden' && withheld !== 'held') return null
   return {
     tripId,
     name: typeof name === 'string' ? name : tripId,
     startedAt,
     endedAt: textOrNull(endedAt),
     status: status === 'live' ? 'live' : 'archived',
-    withheld: withheld === 'hidden' || withheld === 'held' ? withheld : null,
+    withheld,
     holdReleasedAt: textOrNull(holdReleasedAt),
   }
 }
 
 /**
- * Every trip the ledger holds, newest first, with whether friends see it.
- * The browser cache is skipped, so a list asked for again shows the API's
- * answer of the moment. A refused token rejects with an `OwnerRequestError`
- * whose status is 401 or 403.
+ * Every trip the ledger holds, newest first, with whether friends see it. A
+ * trip for which the answer does not say so is left out. The browser cache is
+ * skipped, so a list asked for again shows the API's answer of the moment. A
+ * refused token rejects with an `OwnerRequestError` whose status is 401 or 403.
  */
 export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip[]> {
   const body = await ownerRequest(opts, '/v1/trips', { method: 'GET', cache: 'no-store' }, 'Trip list', tokenAdvice)
@@ -538,7 +540,9 @@ export function publishBody(trip: Pick<OwnerTrip, 'status' | 'withheld'> | null)
 /**
  * One trip as `GET /v1/trips/<id>` gives it, past the browser cache. A refusal
  * rejects with an `OwnerRequestError` that carries its status: 404 for a trip
- * the ledger does not have, 410 for a deleted one.
+ * the ledger does not have, 410 for a deleted one. An answer that does not
+ * say whether friends see the trip rejects too, so that no trip counts as
+ * public without the API's word.
  */
 export async function requestTrip(opts: TripAdminOptions): Promise<OwnerTrip> {
   const body = await ownerRequest(

@@ -106,7 +106,7 @@ With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([componen
 `OwnerGear` renders `GearTripActions` for the trip, and keeps it mounted while its panel is closed:
 
 - It asks `requestTrip` when the panel opens. The answer gives `TripAdminActions` its `ended` and `publishBody`.
-- Its `confirmPublish` is a check that each press on Re-publish waits for. The check asks `requestTrip` again and resolves to `publish` when `withheld` is null, `ask` for a trip that friends do not see or no answer within `CHECK_WAIT_MS`, and `gone` after a 410.
+- Its `confirmPublish` is a check that each press on Re-publish waits for. The check asks `requestTrip` again and resolves to `publish` when `withheld` is null, `ask` for a trip that friends do not see or no answer within `CHECK_WAIT_MS`, and `gone` after a 410. `requestTrip` takes an answer whose `withheld` is missing or unknown to the site for no answer.
 - After a 410 from any of the trip's requests (`saysTripDeleted`), `DeletedTripNote` replaces `TripAdminActions` once no question is open.
 - What the actions have to say while the panel is closed goes to `Viewer` (`onTripStatus`): which request runs, and how the last one went. The card's status line shows it above the lines on the events.
 

@@ -1,4 +1,4 @@
-import { envelopeSchema } from '@wos/shared'
+import { envelopeSchema, type WithheldReason } from '@wos/shared'
 import { describe, expect, it, vi } from 'vitest'
 import { sentEvent } from '../test-produce'
 import {
@@ -747,9 +747,14 @@ describe('requestTrips (the owner trip list)', () => {
     expect(await requestTrips({ ...opts, fetchImpl })).toEqual([HIDDEN])
   })
 
-  it('reads an unknown status as archived, an unknown reason as not withheld, and a missing name as the id', async () => {
+  it('leaves out a trip that the answer does not say friends see or not', async () => {
+    const fetchImpl = answer({ trips: [{ ...HELD, withheld: 'embargoed' }, HIDDEN, { ...PUBLIC, withheld: undefined }] })
+    expect(await requestTrips({ ...opts, fetchImpl })).toEqual([HIDDEN])
+  })
+
+  it('reads an unknown status as archived, and a missing name as the id', async () => {
     const fetchImpl = answer({
-      trips: [{ tripId: 't-1', startedAt: HIDDEN.startedAt, status: 'paused', withheld: 'deleted' }],
+      trips: [{ tripId: 't-1', startedAt: HIDDEN.startedAt, status: 'paused', withheld: null }],
     })
     expect(await requestTrips({ ...opts, fetchImpl })).toEqual([
       {
@@ -911,6 +916,21 @@ describe('requestTrip (one trip of the owner list)', () => {
     expect(init.cache).toBe('no-store')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
   })
+
+  // The key of a reason that the API gains is missing here, which fails the type check.
+  const REASONS: Record<Exclude<WithheldReason, 'deleted'>, true> = { hidden: true, held: true }
+  it.each([null, ...Object.keys(REASONS)])('reads why friends do not see the trip: %s', async (withheld) => {
+    expect((await requestTrip({ ...opts, fetchImpl: answer({ ...HELD, withheld }) })).withheld).toBe(withheld)
+  })
+
+  it.each([['another reason', 'embargoed'], ['a deleted trip', 'deleted'], ['no reason', undefined], ['no text', false]])(
+    'fails when the answer does not say whether friends see the trip: %s',
+    async (_case, withheld) => {
+      await expect(requestTrip({ ...opts, fetchImpl: answer({ ...HELD, withheld }) })).rejects.toThrow(
+        'Reading the trip failed: the API sent no trip',
+      )
+    },
+  )
 
   it('fails on an answer that is not a trip, and carries the status of a refusal', async () => {
     await expect(requestTrip({ ...opts, fetchImpl: answer({ name: 'no id' }) })).rejects.toThrow(
