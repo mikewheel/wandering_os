@@ -15,6 +15,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | `WebAcl` | WAF | Rate limit on `/mcp`, about $6 a month |
 | `BlogAlias` | Route 53 | The domain's alias record, when `domainReady=true` |
 | `PublisherFn` | Lambda, 1536 MB, 5 min | Full publish of one trip |
+| `PublishFailureAlarm` | CloudWatch | Lambda dropped a publish. The API starts `PublisherFn` asynchronously, and Lambda drops an event after three failed runs. See [A publish has no effect](../../docs/OBSERVABILITY.md#a-publish-has-no-effect) |
 | `LivePublisherFn` | Lambda, 1536 MB, 5 min | Updates pages as events arrive. Five minutes covers the `trip_end` run of a trip held until it ends, which encodes all of its photos |
 | `PendingRebuildSchedule` | EventBridge rule, every minute | Invokes `LivePublisherFn` with `{"wos":"flush-pending"}` to rebuild pages its debounce left pending |
 | `OffsetLagAlarm` | CloudWatch | Live-publisher lag above 1000 for 30 minutes |

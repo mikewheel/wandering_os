@@ -144,6 +144,7 @@ aws dynamodb get-item --table-name "$WOS_LEDGER_TABLE" \
 | `OffsetLagAlarm` (responder) | WosBotStack | same | Bot replies are late |
 | `OffsetLagAlarm` (live-publisher) | WosWebStack | same | Trip pages are out of date |
 | `RebuildFailureAlarm` | WosWebStack | The live-publisher logged `flush failed`, or a run of it [failed as a whole](#lines-of-a-failed-run), in 3 of the last 12 five-minute periods | A trip page or the homepage map keeps failing to rebuild, or live-publisher runs keep timing out, throwing or failing to start |
+| `PublishFailureAlarm` | WosWebStack | Lambda dropped a publish after three failed runs | [A publish has no effect](#a-publish-has-no-effect): one that the website or the app asked for did not happen |
 | `Api5xxAlarm` | WosApiStack | More than 5 server errors in each of three 5-minute periods | Uploads are failing |
 | `BillingAlarm` | WosCoreStack | Estimated AWS charges exceed $150 | Spend is far above normal |
 
@@ -306,6 +307,25 @@ A trip held until it ends gets its first page from the live-publisher's `trip_en
 3. For a trip with too many photos to encode in five minutes, `Task timed out` appears in the `publisher` log instead. Run `just publish --trip <tripId>`, which has no time limit and skips photos already in the blog bucket.
 4. Purge `wos-events-dlt` to clear `DltDepthAlarm`.
 
+### A publish has no effect
+
+**Re-publish** on the site, and the release of a held trip, start the final-pass publisher and answer at once. When its run fails, Lambda runs it again after one minute and once more two minutes later. Then it drops the publish, which raises `PublishFailureAlarm`.
+
+1. List the failed runs of the last hour:
+
+   ```bash
+   GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosWebStack-PublisherLogs \
+     --query 'logGroups[0].logGroupName' --output text)
+   aws logs filter-log-events --log-group-name "$GROUP" \
+     --start-time $(( ($(date +%s) - 3600) * 1000 )) \
+     --filter-pattern '?"Task timed out" ?"Invoke Error" ?"Init Error" ?"Uncaught Exception" ?"Runtime exited"' \
+     --query 'events[].message' --output text
+   ```
+
+   [Lines of a failed run](#lines-of-a-failed-run) explains each one.
+2. Fix the cause. A trip with too many photos to encode in five minutes logs `Task timed out`. Publish it with `just publish --trip <tripId>`, which has no time limit.
+3. Press **Re-publish** again. Nothing but an edit or a delete rebuilds the page of an ended trip otherwise.
+
 ### Scheduled rebuilds keep failing
 
 Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was. `RebuildFailureAlarm` fires when such lines, or [those of a failed run](#lines-of-a-failed-run), appear in 3 of 12 five-minute periods.
@@ -325,7 +345,7 @@ Every minute the schedule invokes the live-publisher, which rebuilds the pages m
    |---|---|---|
    | `flush failed` | The function | The rebuild of one page threw. `err` holds the error, and the tick went on to the next page |
    | `Invoke Error` | Lambda | The run threw outside a page's rebuild, and the function logged nothing about it: the query for pending pages, a marker read or a claim failed, or the function could not read its secrets. The line holds the error. The pages the run did not reach wait for a run that succeeds. A Kafka batch that threw writes the same line, and a batch that keeps failing also leaves a record in `wos-events-dlt` |
-   | `Task timed out` | Lambda | The run used its five minutes, usually on a rebuild from the S3 archive while the graph does not answer, or on the `trip_end` batch of a held trip with hundreds of photos. Photos already in the blog bucket are skipped, so the retried batch resumes where the run stopped |
+   | `Task timed out` | Lambda | The run used its five minutes, usually on the `trip_end` batch of a held trip with hundreds of photos. Photos already in the blog bucket are skipped, so the retried batch resumes where the run stopped |
    | `Init Error`, `Uncaught Exception` | Lambda | The function does not start, so no page rebuilds. After a deploy, [roll it back](DELIVERY.md#5-rollback) |
    | `Runtime exited` | Lambda | The process ended during the run. `signal: killed` means that it needed more than its 1536 MB |
 
