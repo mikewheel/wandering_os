@@ -11,6 +11,8 @@ final class ServerValuesTests: XCTestCase {
     private var reply: ([[String: Any]]) throws -> Int = { _ in 202 }
     /// Runs while the next request is on its way, then clears.
     private var onItsWay: (() async throws -> Void)?
+    /// The ids of the events the server has. It calls one that comes again a duplicate.
+    private var received: Set<String> = []
     /// Envelopes of every request, in order.
     private var requests: [[[String: Any]]] = []
 
@@ -39,13 +41,21 @@ final class ServerValuesTests: XCTestCase {
         fixture = nil
     }
 
+    /// Answers as `POST /v1/produce` does.
     private func respond(to body: Data) async throws -> (Data, URLResponse) {
         let envelopes = try Self.envelopes(in: body)
         requests.append(envelopes)
         let hook = onItsWay
         onItsWay = nil
         try await hook?()
-        return (Data(#"{"error":"no"}"#.utf8), HTTPURLResponse.stub(try reply(envelopes)))
+        let status = try reply(envelopes)
+        guard status == 202 else { return (Data(#"{"error":"no"}"#.utf8), HTTPURLResponse.stub(status)) }
+        let ids = envelopes.compactMap { $0["eventId"] as? String }
+        let duplicates = ids.filter { !received.insert($0).inserted }.count
+        let answer: [String: Any] = ids.count == 1
+            ? ["eventId": ids[0], "duplicate": duplicates == 1, "seq": "01"]
+            : ["accepted": ids.count - duplicates, "duplicates": duplicates]
+        return (try JSONSerialization.data(withJSONObject: answer), HTTPURLResponse.stub(status))
     }
 
     /// The `event` or `events` part of a multipart body.
@@ -92,6 +102,15 @@ final class ServerValuesTests: XCTestCase {
         note.status = .sent
         note.lastAttemptAt = Date()
         store.save()
+        return note
+    }
+
+    /// A note whose upload ended without an answer. `arrived`: the server has
+    /// it, as it was then.
+    private func unconfirmedNote(arrived: Bool = false) -> Event {
+        let note = sentNote()
+        note.status = .failed
+        if arrived { received.insert(note.wireID) }
         return note
     }
 
@@ -351,27 +370,109 @@ final class ServerValuesTests: XCTestCase {
         }
     }
 
-    /// An event whose answer was lost goes out again. It carries what it was
-    /// captured with, so a refusal of the edit leaves both sides with the same
-    /// event.
-    func testAnUnconfirmedEventGoesOutWithoutItsWaitingEdits() async throws {
-        let note = sentNote()
-        note.status = .failed
-        let edit = try revise(note, EventChanges(text: "Noodles", createdAt: earlier, place: .nowhere))
+    // MARK: An event whose upload is unconfirmed
 
+    private let question = EventChanges(text: "@bot what bird is this?",
+                                        createdAt: Date(timeIntervalSince1970: 1_781_990_000.25), place: .nowhere)
+
+    /// The last request carried this event with the changes of `question`.
+    private func assertLastRequestAsks(_ event: Event, file: StaticString = #filePath, line: UInt = #line) throws {
+        let envelope = try XCTUnwrap(requests.last?.first, file: file, line: line)
+        XCTAssertEqual(envelope["eventId"] as? String, event.wireID, file: file, line: line)
+        XCTAssertEqual(envelope["text"] as? String, "@bot what bird is this?", file: file, line: line)
+        XCTAssertEqual(envelope["createdAt"] as? String, "2026-06-20T21:13:20.250Z", file: file, line: line)
+        let meta = try XCTUnwrap(envelope["meta"] as? [String: Any], file: file, line: line)
+        XCTAssertEqual(meta["characterCount"] as? Int, 23, file: file, line: line)
+        XCTAssertEqual(PlaceEdit.fixKeys.filter { meta[$0] != nil }, [], file: file, line: line)
+    }
+
+    /// The owner can have taken out a place or a sentence, or added a question
+    /// to `@bot`, which reads events and not their edits.
+    func testAnUnconfirmedEventGoesOutAsThePhoneShowsIt() async throws {
+        let note = unconfirmedNote()
+        _ = try revise(note, question)
         await producer.send(note)
+        try assertLastRequestAsks(note)
+    }
 
-        let envelope = try XCTUnwrap(requests.last?.first)
-        XCTAssertEqual(envelope["text"] as? String, "Lunch")
-        XCTAssertEqual(envelope["createdAt"] as? String, Formatters.iso(taken))
-        let meta = try XCTUnwrap(envelope["meta"] as? [String: Any])
-        XCTAssertEqual(meta["characterCount"] as? Int, 5)
-        XCTAssertEqual(meta["latitude"] as? Double, 35.003921348)
-        XCTAssertEqual(meta["altitude"] as? Double, 41.2)
-        XCTAssertEqual(note.text, "Noodles", "the phone shows the edit")
+    /// A pass lists what it sends once, so an edit saved meanwhile is not in it.
+    func testAnEventEditedDuringAPassGoesOutAsThePhoneShowsIt() async throws {
+        let first = unconfirmedNote(), note = unconfirmedNote()
+        first.createdAt = earlier
+        onItsWay = { [unowned self] in _ = try revise(note, question) }
+        await producer.flushPending()
+        XCTAssertEqual(requests.count, 2)
+        try assertLastRequestAsks(note)
+    }
 
-        await settle(edit, as: .refused)
-        XCTAssertEqual(note.text, "Lunch")
+    /// The server stores the first copy of an event that reaches it. One sent
+    /// ahead of its edit takes the change along, unless an earlier attempt had
+    /// arrived without it.
+    func testAnEventSentAheadOfItsEditShowsWhatTheServerStored() async throws {
+        for arrived in [false, true] {
+            for fate in Fate.allCases {
+                let note = unconfirmedNote(arrived: arrived)
+                let captured = shown(note)
+                let change = EventChanges(text: "Noodles", createdAt: earlier, place: .nowhere)
+                let edit = try revise(note, change)
+                reply = { _ in 202 }
+                await producer.send(note)
+                XCTAssertEqual(note.status, .sent)
+                XCTAssertEqual(shown(note), values(of: captured, after: [change]), "the edit still waits")
+
+                await settle(edit, as: fate)
+
+                let isKept = fate == .accepted || !arrived
+                XCTAssertEqual(shown(note), values(of: captured, after: isKept ? [change] : []),
+                               "\(fate), arrived before: \(arrived)")
+                XCTAssertEqual(note.serverValuesJSON == nil, fate != .refused)
+            }
+        }
+    }
+
+    func testAnEditDiscardedWhileItsEventIsOnItsWayShowsIfTheServerStoredIt() async throws {
+        for status in [202, 503] {
+            let note = unconfirmedNote()
+            let captured = shown(note)
+            let change = EventChanges(text: "Noodles", createdAt: earlier, place: .nowhere)
+            let edit = try revise(note, change)
+            var afterDiscard: Shown?
+            onItsWay = { [unowned self] in
+                store.delete(edit)
+                afterDiscard = shown(note)
+            }
+            reply = { _ in status }
+
+            await producer.send(note)
+
+            XCTAssertEqual(afterDiscard, captured)
+            XCTAssertEqual(shown(note), values(of: captured, after: status == 202 ? [change] : []), "\(status)")
+            XCTAssertNil(note.serverValuesJSON, "\(status)")
+        }
+    }
+
+    /// The server puts an accepted edit over the values it stored the event
+    /// with, each field on its own.
+    func testAnEditAcceptedWhileItsEventIsOnItsWayStays() async throws {
+        let carried = EventChanges(text: "Noodles", createdAt: earlier, place: .nowhere)
+        for accepted in [EventChanges(text: "Tea"),
+                         EventChanges(createdAt: Date(timeIntervalSince1970: 1_781_980_000.5)),
+                         EventChanges(place: .at(latitude: 35.0394, longitude: 135.7292))] {
+            for carriesAnEdit in [false, true] {
+                let note = unconfirmedNote()
+                let captured = shown(note)
+                let waiting = carriesAnEdit ? try revise(note, carried) : nil
+                reply = { _ in 202 }
+                onItsWay = { [unowned self] in await producer.send(try revise(note, accepted)) }
+
+                await producer.send(note)
+                if let waiting { store.delete(waiting) }
+
+                XCTAssertEqual(shown(note), values(of: captured, after: (carriesAnEdit ? [carried] : []) + [accepted]),
+                               "\(accepted), carries an edit: \(carriesAnEdit)")
+                XCTAssertNil(note.serverValuesJSON)
+            }
+        }
     }
 
     // MARK: Text that was not there

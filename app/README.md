@@ -169,13 +169,14 @@ an edit is unsent the event stores the server's values beside its own, and
 | Waits, is on its way, or failed in a way that is tried again | Shows the change |
 | Accepted | Shows the change, which is the server's value from then on |
 | Refused: 400, 413, 415 or 422 | Goes back to the server's values, with the edits that still wait on top. The refused edit stays under "Edits and deletions" with the server's reason as its last error. Send tries it again, and the change comes back when the server accepts it |
-| Discarded | Goes back in the same way. The change comes back if the edit was already on its way and the server accepts it |
+| Discarded | Goes back in the same way. The change comes back if it was already on its way, in the edit or in the event itself, and the server takes it |
 
 - Text, time and place each show the newest edit that set them, by the time the edit was made, which is how the server merges them.
 - The name of a trip goes back with the text of its `trip_start`.
 - The server refuses a batch whole, and the app then sends its events one at a time. An edit counts as refused when the request that carried
   it alone was.
-- An event whose upload is unconfirmed goes out again with the server's values, and its edits follow as events of their own.
+- An event whose upload is unconfirmed goes out again as the phone shows it, with the changes of its waiting edits. If the server had no copy
+  of the event before, it stores it with those changes, and they stay when an edit is refused or discarded later.
 - An event never sent, and one of a trip the server has deleted, changes on the phone only and stores no second set of values.
 
 ### An event edited or deleted on the website

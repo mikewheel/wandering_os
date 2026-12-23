@@ -52,9 +52,8 @@ final class Event {
     /// phone did not send. The copy here is the only one left to read.
     var deletedOnWebsite: Bool = false
 
-    /// The text, time and place the server has while an edit of the event is
-    /// unsent or has no answer (`ServerValues`). Nil when they are the event's
-    /// own.
+    /// The text, time and place the server has, while they can differ from
+    /// the event's own (`ServerValues`).
     var serverValuesJSON: String?
 
     init(type: EventType,

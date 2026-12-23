@@ -2,10 +2,10 @@ import Foundation
 import SwiftData
 
 /// The text, time and place the server has for an event, as far as this phone
-/// knows. An event keeps them while an edit of it is unsent or has no answer,
-/// and shows them with the edits that are still on their way on top. When the
-/// server refuses an edit, or the owner discards one, the event goes back to
-/// them.
+/// knows. An event keeps them while an edit of it is unsent or the answer to a
+/// request can change them, and shows them with the edits that are still on
+/// their way on top. When the server refuses an edit, or the owner discards
+/// one, the event goes back to them.
 struct ServerValues: Codable, Equatable {
     /// One value, and when the accepted edit that set it was made. The server
     /// merges each field on its own and keeps the newest edit of it, whatever
@@ -154,7 +154,7 @@ extension EventStore {
         return (try? context.fetch(starts))?.first(where: \.isStored)
     }
 
-    /// A request with edits of these events leaves the phone.
+    /// A request with these events, or with edits of them, leaves the phone.
     func requestLeft(about eventIDs: Set<UUID>) {
         for id in eventIDs { requestsInFlight[id, default: 0] += 1 }
     }
@@ -172,6 +172,18 @@ extension EventStore {
         let edited = Set(unsentEdits().map(\.targetID))
         for event in settled where !edited.contains(event.id) { event.serverValues = nil }
         save()
+    }
+
+    /// The server had no copy of the event and has stored it as the request
+    /// carried it, with the changes of edits that were waiting. An edit it has
+    /// accepted stays on top. The caller saves.
+    func serverStored(_ event: Event, as carried: ServerValues) {
+        guard event.isStored, var values = event.serverValues else { return }
+        if values.text.editedAt == nil { values.text = carried.text }
+        if values.createdAt.editedAt == nil { values.createdAt = carried.createdAt }
+        if values.fix.editedAt == nil { values.fix = carried.fix }
+        event.serverValues = values
+        showServerValues(of: [event.id])
     }
 
     /// The server has accepted these edits. The caller saves this together with

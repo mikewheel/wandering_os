@@ -100,19 +100,16 @@ enum EnvelopeBuilder {
 }
 
 extension EnvelopeBuilder {
-    /// Envelope for a stored outbox event. An unsent edit of the event goes
-    /// out by itself, so the envelope has the values without it.
+    /// Envelope for a stored outbox event.
     static func envelope(for event: Event) -> EnvelopeV1 {
-        let (text, createdAt, metadata) = event.serverValues?.applied(to: event)
-            ?? (event.text, event.createdAt, event.metadata)
-        return envelope(eventId: event.id,
-                        type: event.type,
-                        createdAt: createdAt,
-                        tzOffsetMin: event.tzOffsetMin,
-                        tripId: event.tripId,
-                        streamSessionId: event.streamSessionId,
-                        text: text,
-                        meta: metadata,
-                        attachmentUploadKey: event.attachmentUploadKey)
+        envelope(eventId: event.id,
+                 type: event.type,
+                 createdAt: event.createdAt,
+                 tzOffsetMin: event.tzOffsetMin,
+                 tripId: event.tripId,
+                 streamSessionId: event.streamSessionId,
+                 text: event.text,
+                 meta: event.metadata,
+                 attachmentUploadKey: event.attachmentUploadKey)
     }
 }

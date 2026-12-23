@@ -593,11 +593,14 @@ final class EventProducer {
         let carriesFixes = events.contains { $0.type == .locationStream }
         if carriesFixes { fixRequestsInFlight += 1 }
         defer { if carriesFixes { fixRequestAnswered() } }
-        // Read now, because the owner can discard an edit that is on its way.
+        // Read now, because the owner can discard an edit, or edit the event, while it is on its way.
         let edits = events.compactMap(EventEdit.init)
-        let editedIDs = Set(edits.map(\.targetID))
-        store.requestLeft(about: editedIDs)
-        defer { store.requestAnswered(about: editedIDs) }
+        // No edit changes an event that travels in a batch.
+        let single = events.count == 1 ? events[0] : nil
+        let carried = single.map(ServerValues.init)
+        let subjects = Set(edits.map(\.targetID)).union(single.map { [$0.id] } ?? [])
+        store.requestLeft(about: subjects)
+        defer { store.requestAnswered(about: subjects) }
         // The deletion of a trip travels alone.
         let tripDeletion = events.first { $0.type == .tripDelete }
         let wasUnsent = tripDeletion?.tripDeletionState == .unsent
@@ -611,6 +614,7 @@ final class EventProducer {
         var outcome = Outcome.failed
         var message: String
         var remoteID: String?
+        var isFirstCopy = false
         var uploadMissing = false
         var mayHaveArrived = true
         do {
@@ -625,6 +629,7 @@ final class EventProducer {
             if (200..<300).contains(http.statusCode) {
                 outcome = .delivered
                 remoteID = events.count == 1 ? Self.parseRemoteID(from: data) : nil
+                isFirstCopy = Self.isFirstCopy(answer: data)
             } else if RetryPolicy.isPermanentRejection(statusCode: http.statusCode) {
                 outcome = .rejected
             } else if http.statusCode == 409 {
@@ -646,6 +651,7 @@ final class EventProducer {
         }
         if outcome == .delivered {
             if let tripDeletion { store.removeTrip(deletedBy: tripDeletion) }
+            if isFirstCopy, let single, let carried { store.serverStored(single, as: carried) }
             markSent(remaining, accepting: edits, remoteID: remoteID)
         } else {
             registerFailure(remaining, message: message, isRejected: outcome == .rejected, inBatch: events.count > 1)
@@ -766,6 +772,13 @@ final class EventProducer {
 
         appendString("--\(boundary)--\r\n")
         return (request, body)
+    }
+
+    /// Whether the server had no copy of the event yet. It keeps the first one
+    /// that reaches it, and calls any other a duplicate.
+    private static func isFirstCopy(answer data: Data) -> Bool {
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return object?["duplicate"] as? Bool == false
     }
 
     /// Best-effort extraction of a server-assigned id from a JSON response.

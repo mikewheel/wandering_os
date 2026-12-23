@@ -27,8 +27,8 @@ final class EventStore {
     /// answer about the event that was asked for before one of them can be from
     /// before that edit.
     var acceptedEdits: [UUID: Int] = [:]
-    /// How many requests without an answer carry an edit of each event. The
-    /// server can accept an edit that the owner discards on its way, so the
+    /// How many requests without an answer carry each event or an edit of it.
+    /// The server can take a change that the owner discards on its way, so the
     /// event keeps its `serverValues` until the last answer.
     @ObservationIgnored var requestsInFlight: [UUID: Int] = [:]
     /// Called with the id of each event removed from the phone, before its
