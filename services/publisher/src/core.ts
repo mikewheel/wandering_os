@@ -5,28 +5,19 @@ import {
   type PrivacyZone,
   type WithheldReason,
 } from '@wos/shared'
-import type {
-  DataJson,
-  LiveJson,
-  PublishedAsset,
-  PublishedEvent,
-  PublishedStats,
+import {
+  storedStaysSchema,
+  type DataJson,
+  type LiveJson,
+  type PublishedAsset,
+  type PublishedEvent,
+  type PublishedStats,
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
-import {
-  TRIPS_INDEX_CACHE,
-  TRIPS_INDEX_KEY,
-  removeFromTripsIndex,
-  upsertTripsIndex,
-} from './tripsIndex.js'
+import { removeFromTripsIndex, updateTripsIndex, upsertTripsIndex } from './tripsIndex.js'
 import { atlasTripEntryFrom, parseAtlas, updateAtlas, upsertAtlasTrip } from './atlas.js'
-import {
-  publishEventMedia,
-  tripAssetDir,
-  type AssetStore,
-  type PublishedMediaFiles,
-} from './assets.js'
+import { createPageFiles, tripAssetDir, type AssetStore, type PublishedMediaFiles } from './assets.js'
 import type { MediaKind } from './media.js'
 import {
   buildWithRevisions,
@@ -124,6 +115,8 @@ export async function buildPublishedTrip(
       t: event.t,
       text: event.text,
       coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
+      // a zone's decoy keeps the mark, and a dropped place has none
+      ...(coords && event.anchorId != null ? { coordsFrom: 'route' as const } : {}),
       // a video's poster takes the place of a photo
       asset: asset ?? files?.poster ?? null,
       replyTo: event.replyTo,
@@ -158,6 +151,7 @@ export async function buildPublishedTrip(
       name: snapshot.name ?? snapshot.tripId,
       startedAt: snapshot.startedAt ?? events[0]!.t,
       endedAt: status === 'archived' ? endedAt : null,
+      tzOffsetMin: snapshot.tzOffsetMin,
       summary: snapshot.summary,
       status,
       stats,
@@ -260,7 +254,7 @@ export interface PublishResult {
   mediaPublished: number
 }
 
-/** The takedown outcome: nothing was written; residual objects were removed. */
+/** The takedown outcome: the trip has no page and is on neither list. */
 export interface HiddenTripResult {
   tripId: string
   status: 'hidden'
@@ -274,6 +268,27 @@ export interface HiddenTripResult {
 }
 
 export type PublishOutcome = PublishResult | HiddenTripResult
+
+/**
+ * The trip with the stays that its page shows and its source lacks. Without
+ * them an edit made while the graph is paused would take every stay off the
+ * page, until the next publish from the graph. They go through the deletes and
+ * the privacy zones again like the stays of the source.
+ */
+async function withStaysOfPage(snapshot: TripSnapshot, writer: WebWriter): Promise<TripSnapshot> {
+  if (!snapshot.staysIncomplete) return snapshot
+  const page = storedStaysSchema.safeParse(await writer.getJson(dataKeyFor(snapshot.tripId)))
+  const held = new Set(snapshot.stays.map((stay) => stay.start))
+  const missing = (page.data?.stays ?? []).filter((stay) => !held.has(stay.start))
+  return {
+    ...snapshot,
+    stays: [
+      ...snapshot.stays,
+      ...missing.map(({ coords: [lon, lat], ...stay }) => ({ ...stay, lat, lon })),
+    ],
+    totalEvents: snapshot.totalEvents + missing.length,
+  }
+}
 
 /**
  * Publish one trip (PRD §9.2): pull → scrub → simplify → re-encode assets →
@@ -294,16 +309,21 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * minutes, and an unpublish landing inside that window must not be overwritten
  * by the publish that started before it (the re-check runs after the asset
  * writes, so the takedown branch also sweeps photos published during the
- * build). Duplicate delivery stays a no-op: the residual delete finds nothing
- * and the index/atlas `changed` gates skip the write. A FAILING visibility
- * read throws and fails the whole publish (fail CLOSED — the ESM/CLI retries);
- * it must never silently proceed as visible, or a transient throttle could
- * re-expose an owner-hidden trip.
+ * build). A third read follows the last write, for an unpublish that ran while
+ * the files were written: its sweep missed the ones written after it, and the
+ * takedown branch removes them. Duplicate delivery stays a no-op: the residual
+ * delete finds nothing and the index/atlas `changed` gates skip the write. A
+ * FAILING visibility read throws and fails the whole publish (fail CLOSED — the
+ * ESM/CLI retries); it must never silently proceed as visible, or a transient
+ * throttle could re-expose an owner-hidden trip.
  *
  * Edits and deletes are read from the ledger the same way, before and after
- * the build. The photos and voice notes of deleted events leave the web
- * bucket once the new data.json no longer names them, and a stay leaves the
- * page when a deleted event with coordinates was captured inside it.
+ * the build. A change between the two starts the build over from a fresh
+ * snapshot, and so does a build that encoded a photo or cleaned a recording,
+ * because the trip goes on meanwhile (`buildWithRevisions`). The photos and
+ * voice notes of deleted events leave the web bucket once the new data.json
+ * no longer names them, and a stay leaves the page when a deleted event with
+ * coordinates was captured inside it.
  */
 export async function publishTrip(
   tripId: string,
@@ -312,11 +332,11 @@ export async function publishTrip(
 ): Promise<PublishOutcome> {
   const takedown = async (reason: WithheldReason): Promise<HiddenTripResult> => {
     const deletedObjects = await ports.writer.deletePrefix(tripPathFor(tripId))
-    const { index, changed } = removeFromTripsIndex(
-      await ports.writer.getJson(TRIPS_INDEX_KEY),
-      tripId,
+    const { changed: indexUpdated } = await updateTripsIndex(
+      ports.writer,
+      (existing) => removeFromTripsIndex(existing, tripId),
+      ports.log,
     )
-    if (changed) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
     // A hidden trip must ALSO leave the homepage atlas (§9.7) — the atlas
     // lives outside the swept trips/<id>/ prefix, so the takedown edits it
     // explicitly, through the same conditional-write path publishTrip's upsert
@@ -337,10 +357,10 @@ export async function publishTrip(
       tripId,
       reason,
       deletedObjects,
-      indexUpdated: changed,
+      indexUpdated,
       atlasUpdated,
     })
-    return { tripId, status: 'hidden', reason, deletedObjects, indexUpdated: changed }
+    return { tripId, status: 'hidden', reason, deletedObjects, indexUpdated }
   }
   const withheld = async (): Promise<WithheldReason | null> =>
     ports.withheldReason ? ports.withheldReason(tripId) : null
@@ -348,42 +368,31 @@ export async function publishTrip(
   const withheldBefore = await withheld()
   if (withheldBefore) return takedown(withheldBefore)
 
-  const snapshot = await ports.source.load(tripId)
   const zones = await ports.loadZones()
 
   const assetDir = tripAssetDir(tripId)
-  // each photo is encoded once, however often the page is rebuilt
-  const encoded = new Map<string, Promise<PublishedAsset | null>>()
-  const publishAsset = (event: SnapshotEvent): Promise<PublishedAsset | null> => {
-    const asset =
-      encoded.get(event.id) ?? ports.assets.publishPhoto(assetDir, event.id, event.s3Key!)
-    encoded.set(event.id, asset)
-    return asset
-  }
-  // and each voice note and video cleaned once
-  const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
-  const publishMedia = (
-    event: SnapshotEvent,
-    kind: MediaKind,
-  ): Promise<PublishedMediaFiles | null> => {
-    const files =
-      cleaned.get(event.id) ??
-      publishEventMedia(ports.assets, assetDir, event.id, event.s3Key, kind, ports.log)
-    cleaned.set(event.id, files)
-    return files
-  }
+  const files = createPageFiles(ports.assets, assetDir, ports.log)
   const {
     result: { data, live },
     revisions,
   } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
-    // The graph-writer forwards the stays it drops, so a stay from the bus passes the same check.
-    (current) =>
-      buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, {
-        ...opts,
-        newStays: reviseStays(opts.newStays ?? [], snapshot, current),
-        publishMedia,
-      }),
+    // Each attempt reads the trip again, for what arrived while the last one built.
+    async (current) => {
+      const snapshot = await withStaysOfPage(await ports.source.load(tripId), ports.writer)
+      return buildPublishedTrip(
+        reviseSnapshot(snapshot, current),
+        zones,
+        (event) => files.photo(event.id, event.s3Key!),
+        {
+          ...opts,
+          // The graph-writer forwards the stays it drops, so a stay from the bus passes the same check.
+          newStays: reviseStays(opts.newStays ?? [], snapshot, current),
+          publishMedia: (event, kind) => files.media(event.id, event.s3Key, kind),
+        },
+      )
+    },
+    files.made,
   )
   const assetsPublished = data.events.filter((event) => event.asset !== null).length
   const mediaPublished = data.events.filter((event) => event.media !== undefined).length
@@ -403,29 +412,27 @@ export async function publishTrip(
   if (purge.length > 0) await ports.writer.deleteKeys(purge)
 
   // Keep the friend-facing trip listing current on EVERY publish (both
-  // cadences run through here). Read-modify-write on S3 is not atomic, but a
-  // concurrently-dropped entry self-heals on that trip's next publish; the
-  // `changed` gate keeps duplicate Kafka delivery a true no-op.
-  const { index, changed: indexUpdated } = upsertTripsIndex(
-    await ports.writer.getJson(TRIPS_INDEX_KEY),
-    {
-      id: tripId,
-      name: data.trip.name,
-      startedAt: data.trip.startedAt,
-      endedAt: data.trip.endedAt,
-      status: data.trip.status,
-      lastEventAt: live.lastEventAt,
-    },
+  // cadences run through here). The `changed` gate keeps duplicate Kafka
+  // delivery a true no-op.
+  const { changed: indexUpdated } = await updateTripsIndex(
+    ports.writer,
+    (existing) =>
+      upsertTripsIndex(existing, {
+        id: tripId,
+        name: data.trip.name,
+        startedAt: data.trip.startedAt,
+        endedAt: data.trip.endedAt,
+        status: data.trip.status,
+        lastEventAt: live.lastEventAt,
+      }),
+    ports.log,
   )
-  if (indexUpdated) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
 
   // The homepage atlas (§9.7) is maintained beside the index, derived from
   // the ALREADY-scrubbed `data` this publish just produced — never from
-  // pre-scrub snapshots — but through updateAtlas' CONDITIONAL write: the
-  // strays half has an independent writer (the live-publisher), and a plain
-  // overwrite could silently revert its freshest regeneration. A hidden trip
-  // never reaches here — the guards above route it through `takedown()`, which
-  // removes it from the atlas — so this arm always upserts the visible entry.
+  // pre-scrub snapshots. The strays half has a writer of its own (the
+  // live-publisher), which updateAtlas' conditional write keeps. A trip found
+  // hidden above never reaches here: `takedown()` removes it from the atlas.
   const { changed: atlasUpdated } = await updateAtlas(
     ports.writer,
     (existing) =>
@@ -437,6 +444,12 @@ export async function publishTrip(
       ),
     ports.log,
   )
+
+  // The API's DELETE hides the trip in the ledger, then empties the page and
+  // takes the trip off both lists. When it did so between two of the writes
+  // above, the later ones are still public.
+  const withheldSince = await withheld()
+  if (withheldSince) return takedown(withheldSince)
 
   ports.log?.info('published', {
     tripId,

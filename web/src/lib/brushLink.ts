@@ -26,7 +26,11 @@ export interface BrushState {
 export type BrushAction =
   /** Manual writers: card nav / marker click / scrubber / hashchange. */
   | { kind: 'nav'; index: number; source: NavSource }
-  /** Live poll landed: new count, where the previously-active event went. */
+  /**
+   * A fetch or an owner change replaced the event list: its length, and where
+   * the active event went, or the next one still in the list when it is gone.
+   * Null when no later event is left.
+   */
   | { kind: 'sync'; count: number; mappedIndex: number | null; live: boolean }
   /** The "◉ Jump to live" chip. */
   | { kind: 'jumpToLive' }

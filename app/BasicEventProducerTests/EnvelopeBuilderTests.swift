@@ -24,10 +24,11 @@ final class EnvelopeBuilderTests: XCTestCase {
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .tripResume), "trip_resume")
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .eventEdit), "event_edit")
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .eventDelete), "event_delete")
+        XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .tripDelete), "trip_delete")
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .workout), "workout")
     }
 
-    // MARK: Golden snapshots: pause, resume, edit, delete
+    // MARK: Golden snapshots: pause, resume, edit, delete, trip delete
 
     private func json(type: EventType, tripId: UUID?, text: String? = nil,
                       meta: [String: JSONValue] = [:]) throws -> String {
@@ -72,6 +73,15 @@ final class EnvelopeBuilderTests: XCTestCase {
         {"createdAt":"1970-01-01T00:00:00.000Z","eventId":"11111111-1111-1111-1111-111111111111",\
         "meta":{"targetEventId":"33333333-3333-3333-3333-333333333333"},"schema":1,\
         "type":"event_delete","tzOffsetMin":540}
+        """)
+    }
+
+    /// The API refuses a `trip_delete` with text or any key in `meta`, and
+    /// reads the missing members as `null` and `{}`.
+    func testGoldenTripDelete() throws {
+        XCTAssertEqual(try json(type: .tripDelete, tripId: tripId), """
+        {"createdAt":"1970-01-01T00:00:00.000Z","eventId":"11111111-1111-1111-1111-111111111111",\
+        "schema":1,"tripId":"22222222-2222-2222-2222-222222222222","type":"trip_delete","tzOffsetMin":540}
         """)
     }
 

@@ -24,6 +24,11 @@ describe('canonical envelope schema (PRD §3.2)', () => {
     expect(envelopeSchema.parse(base)).toMatchObject({ type: 'note' })
   })
 
+  it('keeps the spelling of an archived event id, which names its archive object, graph node and ledger row', () => {
+    const eventId = base.eventId.toUpperCase()
+    expect(envelopeSchema.parse({ ...base, eventId }).eventId).toBe(eventId)
+  })
+
   it('covers every PRD type plus the shipped-app extras', () => {
     for (const type of CANONICAL_TYPES) {
       // event_edit and event_delete need a target; revisions.test.ts covers the rest of their rules
@@ -115,6 +120,10 @@ describe('upload request (the body of POST /v1/uploads)', () => {
 
   it('parses an event id, a content type and a size', () => {
     expect(uploadRequestSchema.parse(request)).toEqual(request)
+  })
+
+  it('spells the event id in lower case, as the event is stored', () => {
+    expect(uploadRequestSchema.parse({ ...request, eventId: request.eventId.toUpperCase() })).toEqual(request)
   })
 
   it.each([

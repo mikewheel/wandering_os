@@ -7,6 +7,7 @@ import {
 } from '@aws-sdk/lib-dynamodb'
 import {
   createDdbTripTombstoneStore,
+  geoOf,
   holdsPage,
   isImported,
   type CanonicalType,
@@ -15,7 +16,8 @@ import {
 
 /**
  * DynamoDB single-table ledger (PRD §5.7):
- * - `EV#<eventId>` / `META` — idempotency + status (`received → archived/graphed → failed`)
+ * - `EV#<eventId>` / `META` — idempotency + status (`received → archived/graphed → failed`),
+ *   and the capture time and whether the event came with coordinates
  * - `TRIP#<tripId>` / `STATE` — trip window + writer chain pointers, and the
  *   tombstone `deletedAt` of a deleted trip (shared `createDdbTripTombstoneStore`)
  * - `ACTIVE` / `TRIP` — the active-trip pointer for legacy stamping
@@ -29,13 +31,20 @@ export type PutOutcome =
    * ORIGINAL seq/receivedAt come back so the 202 echoes stable receipt
    * identifiers (the responder keys its inbox rows on seq)
    */
-  | { kind: 'duplicate-produced'; seq?: string; receivedAt?: string }
+  | ({ kind: 'duplicate-produced' } & Receipt)
   /**
    * the event was ledgered but never confirmed on the bus (a crash between the
    * conditional put and the Kafka send) — the retry must re-produce it, with
    * the ORIGINAL seq/receivedAt so replays stay byte-consistent
    */
-  | { kind: 'duplicate-unproduced'; seq?: string; receivedAt?: string }
+  | ({ kind: 'duplicate-unproduced' } & Receipt)
+
+/** What the first attempt wrote into the event's row. */
+interface Receipt {
+  seq?: string
+  receivedAt?: string
+  tripId?: string | null
+}
 
 export interface Ledger {
   /** Conditional put (PRD §5.4 step 4) with produce-repair semantics. */
@@ -45,6 +54,8 @@ export interface Ledger {
   getActiveTripId(): Promise<string | null>
   /** What the ledger knows of a received event; undefined when it never arrived. */
   getReceived(eventId: string): Promise<ReceivedEvent | undefined>
+  /** A trip's start and end as its row holds them; undefined when there is no row. */
+  getTripWindow(tripId: string): Promise<TripWindow | undefined>
   /**
    * Trip rows for trip_start, trip_end, trip_summary and trip_delete. Runs
    * again on every retry, so repeats must leave whatever happened since in
@@ -58,6 +69,16 @@ export interface Ledger {
 export interface ReceivedEvent {
   type: CanonicalType
   tripId: string | null
+  /** ISO-8601, as captured */
+  createdAt?: string
+  /** Whether it came with coordinates. Absent on a row from before the API recorded it. */
+  located?: boolean
+}
+
+/** ISO-8601 times from the trip's trip_start and trip_end. */
+export interface TripWindow {
+  startedAt?: string
+  endedAt?: string
 }
 
 export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger {
@@ -93,6 +114,8 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
               type: env.type,
               tripId: env.tripId,
               createdAt: env.createdAt,
+              // with createdAt, the event as captured, which edits leave alone
+              located: geoOf(env) !== null,
               receivedAt: env.receivedAt,
               seq: env.seq,
               ...(extra?.s3Key ? { s3Key: extra.s3Key } : {}),
@@ -106,12 +129,15 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
       } catch (err) {
         if (err instanceof Error && err.name === 'ConditionalCheckFailedException') {
           const existing = await ddb.send(
-            new GetCommand({ TableName: table, Key: { pk: `EV#${env.eventId}`, sk: 'META' } }),
+            new GetCommand({
+              TableName: table,
+              Key: { pk: `EV#${env.eventId}`, sk: 'META' },
+              // an overlapping request may have written the row a moment ago
+              ConsistentRead: true,
+            }),
           )
-          const receipt = {
-            seq: existing.Item?.seq as string | undefined,
-            receivedAt: existing.Item?.receivedAt as string | undefined,
-          }
+          const { seq, receivedAt, tripId } = (existing.Item ?? {}) as Receipt
+          const receipt: Receipt = { seq, receivedAt, tripId }
           if (existing.Item?.status === 'produced') return { kind: 'duplicate-produced', ...receipt }
           return { kind: 'duplicate-unproduced', ...receipt }
         }
@@ -147,7 +173,27 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
           ConsistentRead: true,
         }),
       )
-      return Item ? { type: Item.type as CanonicalType, tripId: Item.tripId ?? null } : undefined
+      return Item && {
+        type: Item.type as CanonicalType,
+        tripId: Item.tripId ?? null,
+        createdAt: Item.createdAt,
+        located: Item.located,
+      }
+    },
+
+    async getTripWindow(tripId) {
+      const { Item } = await ddb.send(
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true,
+        }),
+      )
+      if (!Item) return undefined
+      return {
+        ...(typeof Item.startedAt === 'string' ? { startedAt: Item.startedAt } : {}),
+        ...(typeof Item.endedAt === 'string' ? { endedAt: Item.endedAt } : {}),
+      }
     },
 
     async applyTripLifecycle(env) {

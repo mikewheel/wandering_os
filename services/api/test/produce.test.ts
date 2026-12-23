@@ -17,7 +17,14 @@ import {
   DeleteCommand,
 } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { hashToken, isSeq, messageKeyFor, type Envelope, type TokenEntry } from '@wos/shared'
+import {
+  hashToken,
+  isSeq,
+  messageKeyFor,
+  type CanonicalType,
+  type Envelope,
+  type TokenEntry,
+} from '@wos/shared'
 import { createProduceHandler, type ProduceDeps } from '../src/produce.js'
 import { apiEvent, multipartBody, parseBody, readFixture } from './helpers.js'
 import { REQUEST_ID_HEADER, childLogger, createLogger, mintToken } from '@wos/shared'
@@ -212,6 +219,49 @@ describe('idempotency (PRD §5.4 step 4) + produce-repair', () => {
     expect(produced).toBe(true)
   })
 
+  it('finds the row that an overlapping request has only just written', async () => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) throw conditionalFailure()
+      return {}
+    })
+    // a replica that lags behind answers a read without ConsistentRead
+    ddbMock.on(GetCommand).callsFake((input) =>
+      input.ConsistentRead ? { Item: { status: 'produced', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' } } : {},
+    )
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
+    const result = await createProduceHandler(deps)(post(body))
+    expect(parseBody(result)).toMatchObject({ duplicate: true, seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' })
+    expect(sent).toHaveLength(0)
+  })
+
+  describe('a v0.1.0 event repeated after another trip became the active one', () => {
+    const EVENT_ID = 'e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c'
+    const repeatOf = async (row: Record<string, unknown>) => {
+      ddbMock.on(PutCommand).callsFake((input) => {
+        if ((input.Item?.pk as string)?.startsWith('EV#')) throw conditionalFailure()
+        return {}
+      })
+      ddbMock.on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'ACTIVE', sk: 'TRIP' } }).resolves({ Item: { tripId: 'trip-b' } })
+      ddbMock
+        .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${EVENT_ID}`, sk: 'META' } })
+        .resolves({ Item: { status: 'received', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV', ...row } })
+      const { deps, sent } = makeDeps()
+      const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
+      expect((await createProduceHandler(deps)(post(body))).statusCode).toBe(202)
+      return sent[0]![0]!.tripId
+    }
+
+    // a delete is filed under the trip in the ledger row, so the event has to be sent under it too
+    it('is sent under the trip of its first attempt', async () => {
+      expect(await repeatOf({ tripId: 'trip-a' })).toBe('trip-a')
+    })
+
+    it('stays outside every trip when no trip was active then', async () => {
+      expect(await repeatOf({ tripId: null })).toBeNull()
+    })
+  })
+
   it('marks fresh events produced after the send', async () => {
     const { deps } = makeDeps()
     const handler = createProduceHandler(deps)
@@ -236,6 +286,22 @@ describe('canonical envelopes and attachments', () => {
     text: 'golden gate',
     meta: { width: 100, height: 100 },
   }
+
+  it('stores, sends and answers an event sent under an upper-case id in lower case', async () => {
+    const { deps, sent } = makeDeps()
+    const { eventId } = canonical
+    const body = multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify({ ...canonical, eventId: eventId.toUpperCase() }) },
+      { name: 'attachment', data: Buffer.alloc(64, 1), filename: 'x.jpg', contentType: 'image/jpeg' },
+    ])
+    const result = await createProduceHandler(deps)(post(body))
+
+    expect(parseBody(result)).toMatchObject({ eventId, duplicate: false })
+    const s3Key = `assets/${eventId}/attachment.jpg`
+    expect(s3Mock.commandCalls(PutObjectCommand)[0]!.args[0].input.Key).toBe(s3Key)
+    expect(ddbMock.commandCalls(PutCommand)[0]!.args[0].input.Item).toMatchObject({ pk: `EV#${eventId}`, eventId, s3Key })
+    expect(sent[0]![0]).toMatchObject({ eventId, meta: { s3Key } })
+  })
 
   it('accepts an `attachment` part for canonical envelopes', async () => {
     const { deps, sent } = makeDeps()
@@ -747,17 +813,16 @@ describe('attachments uploaded ahead through /v1/uploads (`attachment.uploadKey`
     expect(sent).toHaveLength(0)
   })
 
-  it('compares the key with the event id exactly as the event spells it', async () => {
-    const upper = EVENT_ID.toUpperCase()
-    const stagedUpper = `uploads/${upper}/attachment.mp4`
-    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: stagedUpper }).resolves(stored)
+  it('attaches the file of an event that spells its id in upper case', async () => {
     const { deps, sent } = makeDeps()
     const result = await createProduceHandler(deps)(
-      post(referenced(stagedUpper, { ...video, eventId: upper })),
+      post(referenced(STAGED, { ...video, eventId: EVENT_ID.toUpperCase() })),
     )
 
     expect(result.statusCode).toBe(202)
-    expect(sent[0]![0]!.meta.s3Key).toBe(`assets/${upper}/attachment.mp4`)
+    expect(parseBody(result).eventId).toBe(EVENT_ID)
+    expect(sent[0]![0]).toMatchObject({ eventId: EVENT_ID, meta: { s3Key: FINAL } })
+    expect(eventPuts()).toMatchObject([{ pk: `EV#${EVENT_ID}`, s3Key: FINAL }])
   })
 
   it('reads an object stored without a content type as application/octet-stream', async () => {
@@ -812,6 +877,25 @@ describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
     text: null,
     meta: { lat: 37.7 + n / 1000, lon: -122.4 },
   })
+  const batch = (items: unknown[]) =>
+    multipartBody(boundary, [{ name: 'events', data: JSON.stringify(items) }])
+  const missing = () => new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } })
+  /** The inputs of every command to DynamoDB that is not a read. */
+  const ledgerWrites = (): object[] =>
+    ddbMock
+      .calls()
+      .map((call) => call.args[0])
+      .filter((command) => !(command instanceof GetCommand))
+      .map((command) => command.input)
+  /** The same for DynamoDB and S3 together. */
+  const writes = (): object[] => [
+    ...ledgerWrites(),
+    ...s3Mock
+      .calls()
+      .map((call) => call.args[0])
+      .filter((command) => !(command instanceof HeadObjectCommand))
+      .map((command) => command.input),
+  ]
 
   it('accepts a batch and reports accepted/duplicates (produced duplicates stay off the bus)', async () => {
     let calls = 0
@@ -948,13 +1032,177 @@ describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
       expect(result.statusCode).toBe(409)
       expect(parseBody(result).code).toBe('upload_missing')
       expect(sent).toHaveLength(0)
-      // the item ahead of it is in the ledger and goes out when the batch is retried
-      const ledgered = ddbMock
-        .commandCalls(PutCommand)
-        .map((call) => call.args[0].input.Item?.pk)
-        .filter((pk) => typeof pk === 'string' && pk.startsWith('EV#'))
-      expect(ledgered).toEqual([`EV#${envelopeN(1).eventId}`])
+      expect(writes()).toEqual([])
     })
+
+    it('leaves the ledger alone when the file of one item vanishes between its check and its move', async () => {
+      s3Mock.on(HeadObjectCommand).rejects(missing())
+      s3Mock
+        .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: staged })
+        .resolves({ ContentLength: 9_000_000, ContentType: 'video/quicktime' })
+      s3Mock.on(CopyObjectCommand).rejects(
+        new NoSuchKey({
+          message: 'The specified key does not exist.',
+          $metadata: { httpStatusCode: 404 },
+        }),
+      )
+      const { deps, sent } = makeDeps()
+      const result = await createProduceHandler(deps)(post(batch([envelopeN(1), videoItem])))
+
+      expect(result.statusCode).toBe(409)
+      expect(parseBody(result).code).toBe('upload_missing')
+      expect(sent).toHaveLength(0)
+      expect(ledgerWrites()).toEqual([])
+    })
+
+    it('attaches the file once when two items carry the same event', async () => {
+      const objects = new Map([[staged, { ContentLength: 9_000_000, ContentType: 'video/quicktime' }]])
+      s3Mock.on(HeadObjectCommand).callsFake(({ Key }: { Key: string }) => {
+        const object = objects.get(Key)
+        if (!object) throw missing()
+        return object
+      })
+      s3Mock.on(CopyObjectCommand).callsFake(({ Key, CopySource }: { Key: string; CopySource: string }) => {
+        const object = objects.get(CopySource.replace('wos-assets/', ''))
+        if (!object) throw new NoSuchKey({ message: 'gone', $metadata: { httpStatusCode: 404 } })
+        objects.set(Key, object)
+        return {}
+      })
+      s3Mock.on(DeleteObjectCommand).callsFake(({ Key }: { Key: string }) => {
+        objects.delete(Key)
+        return {}
+      })
+      const { deps, sent } = makeDeps()
+      const result = await createProduceHandler(deps)(post(batch([videoItem, videoItem])))
+
+      expect(result.statusCode).toBe(202)
+      expect([...objects.keys()]).toEqual([final])
+      expect(sent[0]!.map((env) => env.meta.s3Key)).toEqual([final, final])
+    })
+  })
+
+  describe('one refused event', () => {
+    const TRIP_START = '0197d2a6-cccc-4bbb-8ccc-000000000001'
+    const FIX = '0197d2a6-cccc-4bbb-8ccc-000000000002'
+    const NOTE = '0197d2a6-cccc-4bbb-8ccc-000000000003'
+    const idOf = (n: number) => envelopeN(n).eventId
+    const uploaded = (n: number, ext: string, eventId = idOf(n)) => ({
+      ...envelopeN(n),
+      type: 'video',
+      attachment: { uploadKey: `uploads/${eventId}/attachment.${ext}` },
+    })
+    const revision = (type: 'event_edit' | 'event_delete', targetEventId: string, over: object = {}) => ({
+      ...envelopeN(4),
+      type,
+      meta: { targetEventId, ...over },
+    })
+    const tripDelete = { ...envelopeN(2), type: 'trip_delete', meta: {} }
+
+    beforeEach(() => {
+      const objects: Record<string, { ContentLength: number; ContentType: string }> = {
+        [`uploads/${idOf(3)}/attachment.mov`]: { ContentLength: 9_000_000, ContentType: 'video/quicktime' },
+        [`uploads/${idOf(4)}/attachment.mp4`]: { ContentLength: 300 * 1024 * 1024, ContentType: 'video/mp4' },
+        [`uploads/${idOf(5)}/attachment.mp4`]: { ContentLength: 4_000, ContentType: 'image/gif' },
+        [`uploads/${idOf(6)}/attachment.mp4`]: { ContentLength: 4_000, ContentType: 'video/quicktime' },
+      }
+      s3Mock.on(HeadObjectCommand).callsFake(({ Key }: { Key: string }) => {
+        if (!objects[Key]) throw missing()
+        return objects[Key]
+      })
+      s3Mock.on(CopyObjectCommand).resolves({})
+      s3Mock.on(DeleteObjectCommand).resolves({})
+
+      const rows: Record<string, Record<string, unknown>> = {
+        [`EV#${TRIP_START}`]: { type: 'trip_start', tripId: 'trip-7' },
+        [`EV#${FIX}`]: { type: 'location_stream', tripId: 'trip-7' },
+        [`EV#${NOTE}`]: { type: 'note', tripId: 'trip-7' },
+        'TRIP#trip-7': { startedAt: '2026-07-01T08:00:00.000Z' },
+      }
+      ddbMock
+        .on(GetCommand)
+        .callsFake(({ Key }: { Key: { pk: string } }) => (rows[Key.pk] ? { Item: rows[Key.pk] } : {}))
+    })
+
+    it.each<[string, object, number, string | RegExp]>([
+      ['an invalid envelope', { ...envelopeN(4), createdAt: 'yesterday' }, 400, /^invalid envelope: createdAt/],
+      ['a payload of neither shape', { hello: 'world' }, 400, /^unrecognized event envelope: /],
+      ['the delete of a trip_start', revision('event_delete', TRIP_START), 400, 'a trip_start event cannot be deleted'],
+      [
+        'the move of a stream fix',
+        revision('event_edit', FIX, { place: { lat: 1, lon: 2 } }),
+        400,
+        'a location_stream event cannot be moved',
+      ],
+      [
+        'a new time in the future',
+        revision('event_edit', NOTE, { newCreatedAt: '2026-07-02T10:00:00.000Z' }),
+        400,
+        'meta.newCreatedAt is more than five minutes in the future',
+      ],
+      [
+        'a new time before the trip',
+        revision('event_edit', NOTE, { newCreatedAt: '2026-06-01T00:00:00.000Z' }),
+        400,
+        'meta.newCreatedAt is before the trip, which started at 2026-07-01T08:00:00.000Z',
+      ],
+      [
+        'a trip_delete with a file',
+        { ...tripDelete, eventId: idOf(4), attachment: { uploadKey: `uploads/${idOf(4)}/attachment.mp4` } },
+        400,
+        'trip_delete carries no attachment',
+      ],
+      [
+        "another event's upload key",
+        uploaded(4, 'mov', idOf(3)),
+        400,
+        'attachment.uploadKey does not belong to this event',
+      ],
+      ['a file over the cap', uploaded(4, 'mp4'), 413, /^attachment is 300 MB — the cap is 250 MB/],
+      ['a file of a type outside the list', uploaded(5, 'mp4'), 415, /^content type image\/gif is not accepted/],
+      ['a file whose type does not match its key', uploaded(6, 'mp4'), 415, /does not match/],
+      ['a file that was never uploaded', uploaded(7, 'mp4'), 409, /^attachment upload not found/],
+    ])('%s: nothing of the batch is written or sent', async (_label, refused, status, reason) => {
+      const { deps, sent } = makeDeps()
+      // stored, they would write a row, the tombstone of a trip and a file
+      const before = [envelopeN(1), tripDelete, uploaded(3, 'mov')]
+      const result = await createProduceHandler(deps)(post(batch([...before, refused, envelopeN(8)])))
+
+      expect(result.statusCode).toBe(status)
+      if (typeof reason === 'string') expect(parseBody(result).error).toBe(reason)
+      else expect(parseBody(result).error).toMatch(reason)
+      expect(writes()).toEqual([])
+      expect(sent).toHaveLength(0)
+    })
+
+    it('the answer is that of the first one', async () => {
+      const neverUploaded = uploaded(7, 'mp4')
+      const undeletable = revision('event_delete', TRIP_START)
+      const { deps } = makeDeps()
+      const handler = createProduceHandler(deps)
+      const answers = [
+        await handler(post(batch([neverUploaded, undeletable]))),
+        await handler(post(batch([undeletable, neverUploaded]))),
+      ]
+      expect(answers.map((answer) => answer.statusCode)).toEqual([409, 400])
+    })
+  })
+
+  it('gives the events of a batch one receipt time and seqs in their order', async () => {
+    const fixes = Array.from({ length: 20 }, (_, i) => ({
+      ...envelopeN(0),
+      eventId: `0197d2a6-aaaa-4bbb-8ccc-0000000001${String(i).padStart(2, '0')}`,
+    }))
+    const { deps, sent } = makeDeps()
+    let ticks = 0
+    deps.now = () => new Date(Date.parse('2026-07-02T09:00:00.000Z') + ticks++)
+    await createProduceHandler(deps)(post(batch(fixes)))
+
+    expect(sent[0]!.map((env) => env.eventId)).toEqual(fixes.map((fix) => fix.eventId))
+    const seqs = sent[0]!.map((env) => env.seq!)
+    expect(seqs.every(isSeq)).toBe(true)
+    expect(new Set(seqs).size).toBe(20)
+    expect(seqs).toEqual([...seqs].sort())
+    expect(new Set(sent[0]!.map((env) => env.receivedAt))).toEqual(new Set(['2026-07-02T09:00:00.000Z']))
   })
 })
 
@@ -1038,6 +1286,157 @@ describe('trip lifecycle side effects on the ledger', () => {
     expect(
       ddbMock.commandCalls(DeleteCommand).some((c) => c.args[0].input.Key?.pk === 'ACTIVE'),
     ).toBe(true)
+  })
+})
+
+describe('event_edit with a new time or place', () => {
+  const TARGET = '0197d2a6-2222-4bbb-8ccc-ddddeeee0001'
+  const move = (meta: Envelope['meta'], over: Partial<Envelope> = {}): Envelope => ({
+    schema: 1,
+    eventId: '0197d2a6-2222-4bbb-8ccc-ddddeeee0002',
+    type: 'event_edit',
+    createdAt: '2026-07-02T08:59:00.000Z',
+    tzOffsetMin: null,
+    tripId: 'trip-5',
+    streamSessionId: null,
+    text: null,
+    meta: { targetEventId: TARGET, ...meta },
+    ...over,
+  })
+  const target = (type: CanonicalType) =>
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${TARGET}`, sk: 'META' } })
+      .resolves({ Item: { type, tripId: 'trip-5' } })
+  const trip = (Item: Record<string, unknown>) =>
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'TRIP#trip-5', sk: 'STATE' } })
+      .resolves({ Item })
+  const send = async (envelope: Envelope) => {
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'event', data: JSON.stringify(envelope) }])
+    const result = await createProduceHandler(deps)(post(body))
+    return { status: result.statusCode, error: parseBody(result).error as string | undefined, sent }
+  }
+  const stored = () =>
+    ddbMock.commandCalls(PutCommand).filter((call) => call.args[0].input.Item?.sk === 'META')
+
+  it('accepts a new time and place for a photo inside its trip', async () => {
+    target('photo')
+    trip({ startedAt: '2026-07-01T08:00:00.000Z' })
+    const { status, sent } = await send(
+      move({ newCreatedAt: '2026-07-01T09:30:00-07:00', place: { lat: 37.8, lon: -122.4 } }),
+    )
+    expect(status).toBe(202)
+    expect(sent[0]![0]).toMatchObject({ type: 'event_edit', tripId: 'trip-5', text: null })
+    const trips = ddbMock
+      .commandCalls(GetCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.Key?.pk === 'TRIP#trip-5')
+    expect(trips).toEqual([expect.objectContaining({ ConsistentRead: true })])
+  })
+
+  it('accepts a move whose target has not arrived', async () => {
+    const { status, sent } = await send(
+      move({ newCreatedAt: '2026-06-01T00:00:00.000Z', place: null }),
+    )
+    expect(status).toBe(202)
+    expect(sent).toHaveLength(1)
+  })
+
+  it.each([
+    'trip_start',
+    'trip_end',
+    'trip_pause',
+    'trip_resume',
+    'trip_summary',
+    'location_stream',
+    'sensor_snapshot',
+    'bluetooth',
+    'llm_exchange',
+    'bot_reply',
+    'stay',
+  ] as const)('400s a move of a %s event and stores nothing', async (type) => {
+    target(type)
+    const moves: Envelope['meta'][] = [
+      { newCreatedAt: '2026-07-02T08:00:00.000Z' },
+      { place: { lat: 1, lon: 2 } },
+    ]
+    for (const meta of moves) {
+      const { status, error, sent } = await send(move(meta))
+      expect(status).toBe(400)
+      expect(error).toBe(`a ${type} event cannot be moved`)
+      expect(sent).toHaveLength(0)
+    }
+    expect(stored()).toHaveLength(0)
+  })
+
+  it('400s a place of null for a location event, and accepts a new place for it', async () => {
+    target('location')
+    const cleared = await send(move({ place: null }))
+    expect(cleared).toMatchObject({ status: 400, error: 'a location event needs a place' })
+    expect((await send(move({ place: { lat: 1, lon: 2 } }))).status).toBe(202)
+  })
+
+  it('lets a note lose its place', async () => {
+    target('note')
+    expect((await send(move({ place: null }))).status).toBe(202)
+  })
+
+  it('400s a time more than five minutes after receipt, also before the target arrives', async () => {
+    const late = await send(move({ newCreatedAt: '2026-07-02T09:05:00.001Z' }))
+    expect(late).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is more than five minutes in the future',
+    })
+    expect((await send(move({ newCreatedAt: '2026-07-02T02:05:00-07:00' }))).status).toBe(202)
+  })
+
+  it("400s a time outside the trip, naming the trip's start or end", async () => {
+    target('note')
+    trip({ startedAt: '2026-06-28T09:00:00-07:00', endedAt: '2026-07-01T18:00:00.000Z' })
+    expect(await send(move({ newCreatedAt: '2026-06-28T15:59:59.999Z' }))).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is before the trip, which started at 2026-06-28T16:00:00.000Z',
+    })
+    expect(await send(move({ newCreatedAt: '2026-07-01T18:00:00.001Z' }))).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is after the trip, which ended at 2026-07-01T18:00:00.000Z',
+    })
+    for (const newCreatedAt of ['2026-06-28T16:00:00.000Z', '2026-07-01T18:00:00.000Z']) {
+      expect((await send(move({ newCreatedAt }))).status).toBe(202)
+    }
+    // a place alone is not checked against the trip's dates
+    expect((await send(move({ place: { lat: 1, lon: 2 } }))).status).toBe(202)
+  })
+
+  it('checks only the start of a trip that has not ended, and nothing without a trip row', async () => {
+    target('note')
+    trip({ startedAt: '2026-06-28T16:00:00.000Z' })
+    expect((await send(move({ newCreatedAt: '2026-07-02T09:00:00.000Z' }))).status).toBe(202)
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'TRIP#trip-5', sk: 'STATE' } })
+      .resolves({})
+    expect((await send(move({ newCreatedAt: '2020-01-01T00:00:00.000Z' }))).status).toBe(202)
+  })
+
+  it("records on the event's own row whether it came with coordinates", async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    for (const fixture of ['legacy-location.json', 'legacy-note.json']) {
+      const body = multipartBody(boundary, [{ name: 'event', data: readFixture(fixture) }])
+      expect((await handler(post(body))).statusCode).toBe(202)
+    }
+    const rows = stored().map((call) => call.args[0].input.Item)
+    expect(rows.map((row) => [row?.type, row?.located])).toEqual([
+      ['location', true],
+      ['note', false],
+    ])
+  })
+
+  it('still refuses new text for a type whose text cannot change', async () => {
+    target('location_stream')
+    const result = await send(move({}, { text: 'hello' }))
+    expect(result).toMatchObject({ status: 400, error: 'a location_stream event cannot be edited' })
   })
 })
 
@@ -1505,6 +1904,25 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
     expect(lines.find((line) => line.msg === 'accepted')).toMatchObject({
       eventId: 'e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c',
     })
+  })
+
+  it('names events, targets and questions in lower case, as `just trace` looks for them', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const upper = (envelope: Envelope, key: string): Envelope => ({
+      ...envelope,
+      eventId: envelope.eventId.toUpperCase(),
+      meta: { ...envelope.meta, [key]: item(1).eventId.toUpperCase() },
+    })
+    const edit = item(2, { type: 'event_edit', text: 'fixed', meta: {} })
+    const reply = item(3, { type: 'bot_reply', text: 'hi', meta: {} })
+    await handler(traced(batch([upper(edit, 'targetEventId'), upper(reply, 'replyTo')])))
+
+    expect(lines[0]).toMatchObject({ msg: 'request', eventIds: [edit.eventId, reply.eventId] })
+    expect(lines.filter((line) => line.msg === 'accepted')).toMatchObject([
+      { eventId: edit.eventId, targetEventId: item(1).eventId },
+      { eventId: reply.eventId, replyTo: item(1).eventId },
+    ])
   })
 
   it('leaves out an id that is not a UUID, which the event is not accepted under', async () => {

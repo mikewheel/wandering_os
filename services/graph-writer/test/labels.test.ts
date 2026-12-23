@@ -140,6 +140,12 @@ describe('node properties (PRD §6.1)', () => {
     expect('lat' in props).toBe(false)
     expect('s3Key' in props).toBe(false)
     expect('streamSessionId' in props).toBe(false)
+    expect('tzOffsetMin' in nodePropsFor({ ...base, tzOffsetMin: null })).toBe(false)
+  })
+
+  it("keeps the event's own UTC offset, which files a moved event under its local day", () => {
+    expect(nodePropsFor(base).tzOffsetMin).toBe(-420)
+    expect(nodePropsFor({ ...base, tzOffsetMin: 0 }).tzOffsetMin).toBe(0)
   })
 
   it('interview replies carry their gap bounds (asked-gap discovery, §8.1)', () => {
@@ -156,6 +162,13 @@ describe('node properties (PRD §6.1)', () => {
     expect(props.gapStart).toBe('2026-06-03T11:04:00.000Z')
     expect(props.gapEnd).toBe('2026-06-03T13:40:00.000Z')
     expect('gapStart' in nodePropsFor(base)).toBe(false)
+  })
+
+  it('a bot reply names its question, lowercased as revisions are keyed', () => {
+    const reply = { ...base, type: 'bot_reply' as const, meta: { replyTo: '0197D2A6-0000-4000-8000-00000000000A' } }
+    expect(nodePropsFor(reply).replyTo).toBe('0197d2a6-0000-4000-8000-00000000000a')
+    expect('replyTo' in nodePropsFor({ ...reply, meta: { replyTo: 42 } })).toBe(false)
+    expect('replyTo' in nodePropsFor({ ...base, meta: { replyTo: reply.meta.replyTo } })).toBe(false)
   })
 
   it('stay nodes carry durationMin', () => {

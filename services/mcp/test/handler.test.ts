@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
 import { hashToken, type TokenEntry } from '@wos/shared'
 import { createMcpHandler, createRoleServerFactory, type McpHandlerDeps } from '../src/handler.js'
-import { createWosMcpServer } from '../src/server.js'
+import { cachedLedgerScanSource } from '../src/ledgerScan.js'
 import { createRateLimiter } from '../src/rate-limit.js'
+import { ledgerOf } from './ledger.js'
 
 const FRIEND_TOKEN = 'friend-token-abc'
 const OWNER_TOKEN = 'owner-token-xyz'
@@ -29,13 +30,13 @@ function makeDeps(overrides: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
   const logs: unknown[] = []
   return {
     loadTokens: async () => ENTRIES,
-    createServer: () =>
-      createWosMcpServer({
-        graph: { read: async () => [] },
-        zones: { load: async () => [] },
-        hiddenTrips: { load: async () => new Set<string>() },
-        presign: async (key) => `https://stub/${key}`,
-      }),
+    // an empty graph, and a ledger with no trips
+    createServer: createRoleServerFactory({
+      graph: { read: async () => [] },
+      zones: { load: async () => [] },
+      ledger: ledgerOf([]),
+      presign: async (key) => `https://stub/${key}`,
+    }),
     log: {
       debug: () => {},
       info: (msg, fields) => logs.push({ msg, fields }),
@@ -160,6 +161,24 @@ describe('MCP Lambda handler auth (§7.1)', () => {
       'get_timeline',
       'get_trip',
       'list_trips',
+      'where_at',
+    ])
+  })
+
+  it('lists query_graph to the owner token only', async () => {
+    const handler = createMcpHandler(makeDeps())
+    const result = await handler(
+      makeEvent({ body: TOOLS_LIST, headers: { authorization: `Bearer ${OWNER_TOKEN}` } }),
+    )
+    expect(result.statusCode).toBe(200)
+    const body = bodyOf(result) as { result: { tools: { name: string }[] } }
+    expect(body.result.tools.map((tool) => tool.name).sort()).toEqual([
+      'get_event',
+      'get_route',
+      'get_stays',
+      'get_timeline',
+      'get_trip',
+      'list_trips',
       'query_graph',
       'where_at',
     ])
@@ -230,7 +249,7 @@ describe('public access tier (WOS_MCP_PUBLIC)', () => {
     expect(deps.__logs.some((entry) => entry.fields?.role === 'public')).toBe(true)
   })
 
-  it('lists the full toolset over the wire anonymously', async () => {
+  it('lists the seven tools over the wire anonymously, without query_graph', async () => {
     const handler = createMcpHandler(makeDeps({ publicAccess: true }))
     const result = await handler(makeEvent({ body: TOOLS_LIST }))
     expect(result.statusCode).toBe(200)
@@ -242,7 +261,6 @@ describe('public access tier (WOS_MCP_PUBLIC)', () => {
       'get_timeline',
       'get_trip',
       'list_trips',
-      'query_graph',
       'where_at',
     ])
   })
@@ -418,11 +436,14 @@ describe('path tolerance (mounted at /mcp behind CloudFront)', () => {
 
 describe('the per-role server the Lambda builds (createRoleServerFactory)', () => {
   const HELD = 'test-held-1'
-  /** A graph whose list_trips answer is one held trip. */
+  /** In the graph, with no STATE row in the ledger scan yet. */
+  const UNKNOWN = 'test-unknown-1'
+  const OPEN = 'test-open-1'
+  /** A graph whose list_trips answer is a held trip, a trip the scan does not know, and an open trip. */
   const graph = {
     read: async (cypher: string) =>
       cypher.includes('AS eventCount')
-        ? [{ tripId: HELD, name: 'Held trip', status: 'live', eventCount: 1, km: 0 }]
+        ? [HELD, UNKNOWN, OPEN].map((tripId) => ({ tripId, name: tripId, status: 'live', eventCount: 1, km: 0 }))
         : [],
   }
   const handler = createMcpHandler(
@@ -430,7 +451,7 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
       createServer: createRoleServerFactory({
         graph,
         zones: { load: async () => [] },
-        withheldTrips: { load: async () => new Map([[HELD, 'held' as const]]) },
+        ledger: ledgerOf([[HELD, 'held'], [OPEN, null]]),
         presign: async (key) => `https://stub/${key}`,
       }),
       publicAccess: true,
@@ -453,11 +474,79 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
   it.each([
     ['an anonymous caller', {}],
     ['a friend token', { authorization: `Bearer ${FRIEND_TOKEN}` }],
-  ])('leaves a held trip out for %s', async (_, headers) => {
-    expect(await listedTrips(headers)).toEqual([])
+  ])('leaves out a held trip and one the ledger does not know for %s', async (_, headers) => {
+    expect(await listedTrips(headers)).toEqual([OPEN])
   })
 
-  it('shows a held trip to the owner token', async () => {
-    expect(await listedTrips({ authorization: `Bearer ${OWNER_TOKEN}` })).toEqual([HELD])
+  it('shows the owner token a held trip and one the ledger does not know', async () => {
+    expect(await listedTrips({ authorization: `Bearer ${OWNER_TOKEN}` })).toEqual([HELD, UNKNOWN, OPEN])
+  })
+
+  it.each([
+    ['an anonymous caller', {}],
+    ['a friend token', { authorization: `Bearer ${FRIEND_TOKEN}` }],
+    ['the owner token', { authorization: `Bearer ${OWNER_TOKEN}` }],
+  ])('scans the ledger once for a request from %s when the cache is cold', async (_, headers) => {
+    let scans = 0
+    const coldHandler = createMcpHandler(
+      makeDeps({
+        createServer: createRoleServerFactory({
+          graph,
+          zones: { load: async () => [] },
+          ledger: cachedLedgerScanSource({
+            load: async () => {
+              scans += 1
+              return ledgerOf([[HELD, 'held'], [OPEN, null]]).load()
+            },
+          }),
+          presign: async (key) => `https://stub/${key}`,
+        }),
+        publicAccess: true,
+      }),
+    )
+    const result = await coldHandler(makeEvent({ body: LIST_TRIPS, headers }))
+    expect(result.statusCode).toBe(200)
+    expect(scans).toBe(1)
+  })
+
+  it('withholds a deleted event from every caller, with one lookup for the requests of a scan', async () => {
+    const note = { eventId: '0197d2a6-0000-4000-8000-0000000000aa', type: 'note', t: 1, text: 'deleted' }
+    let lookups = 0
+    const deletingHandler = createMcpHandler(
+      makeDeps({
+        createServer: createRoleServerFactory({
+          graph: {
+            // the note: found by the lookup, and by get_event unless its query leaves the note out
+            read: async (_cypher, params) => {
+              if (params?.deleted) {
+                lookups += 1
+                return [{ properties: note, tripId: OPEN }]
+              }
+              return (params?.gone as string[]).includes(note.eventId)
+                ? []
+                : [{ event: note, labels: ['Event', 'Note'], tripId: OPEN }]
+            },
+          },
+          zones: { load: async () => [] },
+          ledger: ledgerOf([[OPEN, null]], [{ eventId: note.eventId, tripId: OPEN }]),
+          presign: async (key) => `https://stub/${key}`,
+        }),
+        publicAccess: true,
+      }),
+    )
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'get_event', arguments: { eventId: note.eventId } },
+    })
+    for (const token of [undefined, FRIEND_TOKEN, OWNER_TOKEN]) {
+      const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {}
+      const result = bodyOf(await deletingHandler(makeEvent({ body, headers })))
+      expect(result).toMatchObject({
+        result: { isError: true, content: [{ text: `no event ${note.eventId} is available` }] },
+      })
+    }
+    expect(lookups).toBe(1)
   })
 })

@@ -41,8 +41,23 @@ test('live mode: follow → scrub back → detach → "Jump to live" reattaches'
   await expect(page.getByTestId('jump-to-live')).toHaveCount(0)
 
   // The URL hash tracked the head event — brush-link's hash effect.
-  const headId = live.events[head - 1]!.id
-  await expect(page).toHaveURL(new RegExp(`#e=${headId}$`))
+  await expect(page).toHaveURL(new RegExp(`#e=${live.events[head - 1]!.id}$`))
+})
+
+test('an arrow key pressed as soon as the card is drawn moves to the next event', async ({ page }) => {
+  // The observer runs right after the page has put the card in the document,
+  // before the browser draws it and before the page builds its map.
+  await page.addInitScript(() => {
+    new MutationObserver((_changes, observer) => {
+      if (!document.querySelector('[data-testid="event-counter"]')) return
+      observer.disconnect()
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    }).observe(document, { childList: true, subtree: true })
+  })
+  await page.goto('/?trip=fixtures/sf-archived')
+
+  await expect(page.getByTestId('event-counter')).toHaveText(`Event 2 / ${archived.events.length}`)
+  await expect(page).toHaveURL(new RegExp(`#e=${archived.events[1]!.id}$`))
 })
 
 test('deep link #e=<eventId> restores the event card and map position', async ({ page }) => {
@@ -134,7 +149,7 @@ test('owner mode: token unlocks insert-here; the dev-mode POST failure is visibl
   await dialog.getByRole('button', { name: 'Insert' }).click()
 
   // Fixtures/dev mode: no API behind it — the failure is shown, not swallowed.
-  await expect(dialog.getByRole('alert')).toContainText(/Couldn't reach the API/)
+  await expect(dialog.getByRole('alert')).toContainText(/^Insert: couldn't reach the API/)
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)
 })
@@ -176,6 +191,48 @@ test('archived trip renders header, prompts and timeline', async ({ page }) => {
   // marker click writer: clicking a marker moves the card
   await page.locator('.wos-marker[data-type="bot_reply"]').first().click()
   await expect(page.getByTestId('event-card')).toHaveAttribute('data-type', 'bot_reply')
+})
+
+test('mobile: the timeline of a live trip fits the screen, and no control covers another', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-07-02T16:45:41.886Z'))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/?trip=fixtures/sf-live')
+
+  /** The controls that a screen of this width cuts off, and the pairs that lie over each other. */
+  const misplaced = (width: number) =>
+    page.locator('.timeline-row').evaluate((row, screen) => {
+      const all = [...row.querySelectorAll('[role="slider"], button, .step-count, .lcd, .live-pill')].map((el) => ({
+        name: el.getAttribute('aria-label') ?? el.textContent,
+        box: el.getBoundingClientRect(),
+      }))
+      const cut = all.filter(({ box }) => box.left < 0 || box.right > screen).map(({ name }) => `${name} is cut off`)
+      const over = all.flatMap((a, i) =>
+        all
+          .slice(i + 1)
+          .filter(
+            (b) =>
+              Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 1 &&
+              Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1,
+          )
+          .map((b) => `${a.name} and ${b.name} overlap`),
+      )
+      return [...cut, ...over]
+    }, width)
+
+  await expect(page.getByTestId('live-pill')).toBeVisible()
+  for (const width of [320, 375, 402, 599, 600]) {
+    await page.setViewportSize({ width, height: 844 })
+    expect(await misplaced(width), `following, ${width} px`).toEqual([])
+  }
+
+  await page.locator('.scrubber-steps').getByRole('button').first().click()
+  const jump = page.getByTestId('jump-to-live')
+  await expect(jump).toBeVisible()
+  for (const width of [600, 599, 402, 375, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    expect(await misplaced(width), `behind, ${width} px`).toEqual([])
+    expect((await jump.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  }
 })
 
 test('mobile: footer "Ask your AI" section stays within the viewport (no h-overflow)', async ({

@@ -36,7 +36,8 @@ extension LocationStreamEngine: TripTracking {}
 ///    accurate to `CaptureLocationPolicy.maxMarkerAccuracyMeters`;
 /// 2. otherwise a new fix, requested for up to `CaptureLocationPolicy.markerFixTimeout`
 ///    and left out when vaguer than `CaptureLocationPolicy.maxMarkerAccuracyMeters`;
-/// 3. none inside a privacy zone that drops coordinates, the rule captures use.
+/// 3. none inside a privacy zone that drops coordinates, or while zones may be
+///    missing on the phone, the rule captures use.
 @MainActor
 struct TripLifecycle {
     let trips: TripManager
@@ -91,7 +92,8 @@ struct TripLifecycle {
         let lastFixes = tracking.stop()
         // Saved while the trip is active, so both carry its id.
         let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let summaryID = text.isEmpty ? nil : store.create(type: .tripSummary, createdAt: at, text: text).id
+        let summaryID = text.isEmpty ? nil : store.create(type: .tripSummary, createdAt: at, text: text,
+                                                          trip: .active).id
         // Held like the marker, so that it goes out just before the end.
         if let summaryID { producer.hold(summaryID) }
         let endedAt = summaryID == nil ? at : at.addingTimeInterval(Self.endAfterSummary)
@@ -155,7 +157,7 @@ struct TripLifecycle {
     /// Saves a marker and keeps automatic passes away from it until `send`
     /// lets it go. Returns its id.
     private func saveMarker(_ type: EventType, at date: Date) -> UUID {
-        let marker = store.create(type: type, createdAt: date)
+        let marker = store.create(type: type, createdAt: date, trip: .active)
         producer.hold(marker.id)
         return marker.id
     }

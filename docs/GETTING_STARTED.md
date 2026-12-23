@@ -375,11 +375,13 @@ Then open the Outbox and tap "Send all" to upload anything captured earlier. Eve
 
 ## 8. Log in on the browser
 
-On any trip page, open the gear menu (Owner mode), paste your owner token and save. The token stays in that browser's local storage and adds:
+On the homepage or any trip page, open the gear menu (Owner mode), paste your owner token and save. The token stays in that browser's local storage and adds:
 
 - "+ insert here" between cards, for backdated notes
-- buttons under each card to edit its text, rename the trip, or delete the event
-- "Re-publish" and "Unpublish" for the trip
+- buttons under each card to edit its text, time or place, rename the trip, or delete the event
+- "Re-publish" and "Unpublish" for the trip, and "Delete trip…" once it has ended
+- on the homepage, a list of the hidden and held trips, each with "Re-publish", and "Delete…" for a hidden trip that has ended
+- on the homepage, buttons under each stray capture, and in its map popup, to edit its text or delete it
 
 The phone's Blog tab signs in by itself.
 
@@ -473,14 +475,17 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 
 | Surface | No token | Friend token | Owner token |
 |---|---|---|---|
-| Trip pages, `live.json` | read | read | read, insert notes, re-publish, unpublish |
-| MCP (`/mcp`) | read | read | read, plus links to video and audio files |
+| Trip pages, `live.json` | read | read | read, insert notes, re-publish, unpublish, delete an ended trip |
+| Homepage | read | read | read, plus the hidden and held trips, with re-publish and delete, and edits and deletes of strays |
+| MCP (`/mcp`) | read | read | read, plus `query_graph`, links to video and audio files, the held trips, and every event outside the trips |
 | `GET /v1/health` | yes | yes | yes |
 | `POST /v1/produce` | 401 | 403 | yes |
 | `POST /v1/uploads` | 401 | 403 | yes |
 | `GET /v1/consume` | 401 | 403 | yes |
 | `GET`, `PUT /v1/privacy-zones` | 401 | 403 | yes |
 | `GET`, `POST /v1/live` | 401 | 403 | yes |
+| `GET /v1/trips`, `GET /v1/trips/{tripId}` | 401 | 403 | yes |
+| `GET /v1/events/{eventId}` | 401 | 403 | yes; the event's current text, time and place |
 | `POST /v1/trips/{tripId}/publish` | 401 | 403 | yes |
 | `DELETE /v1/trips/{tripId}` | 401 | 403 | yes; hides the trip and erases nothing |
 
@@ -495,10 +500,16 @@ To cut costs or load quickly, work down this list:
 | `just live-down` | Stops Flink, the largest AWS cost |
 | Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
 | Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
-| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. The graph-writer gives up on events sent meanwhile after a few retries, and after the resume the replay in §18.5 adds them. A trip deleted meanwhile stays published until that replay or `DELETE /v1/trips/<id>`. |
+| Pause the AuraDB instance in its console | MCP and new graph writes stop, and new events no longer reach live pages. Published pages keep working, and edits and deletes still reach them. |
 | Point CloudFront at a static page | Takes the site offline |
 
 Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.
+
+While AuraDB is paused, the graph-writer tries each batch of up to 25 events for about ten minutes and then gives up on it:
+
+- An edit, a deleted event or a deleted trip changes the published pages once every batch ahead of it in its Kafka partition has been given up. A partition holds the events of several trips. The wait takes minutes, or hours while one of these trips is being recorded.
+- **Re-publish** applies an edit or a deleted event without that wait, but CloudFront can keep serving a deleted file until the wait is over. **Unpublish** takes the whole page down at once, cached files included.
+- After the resume, the replay in §18.5 brings what was given up into the graph. Until that replay, MCP leaves out what was deleted and shows the old text, time and place of what was edited.
 
 ## 17. Fresh-account limits
 
@@ -619,11 +630,11 @@ The S3 archive holds every event, and `just replay` rebuilds the graph from it.
    just replay --reset
    ```
 
-5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes, deleted events and `trip_delete` events. The dry run already leaves out the other events of deleted trips. Then run `just bootstrap-smoke`.
+5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes, deleted events, replies to deleted questions and `trip_delete` events. The dry run already leaves out the other events of deleted trips. Then run `just bootstrap-smoke`.
 
 ### 18.5 Fill gaps in the graph
 
-When the graph was unreachable for a while, replay without `--reset`. Events already in the graph are skipped. Live pages wait for the graph, so the replay also brings them up to date.
+When the graph was unreachable for a while, replay without `--reset`. Events already in the graph are skipped. A new event waits for the graph before it reaches a live page, so the replay also brings the pages up to date.
 
 ```bash
 just replay                          # every trip

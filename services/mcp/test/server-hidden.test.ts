@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { createWosMcpServer, type WosMcpDeps } from '../src/server.js'
+import { noDeletes } from './ledger.js'
 
 /**
  * UNPUBLISH plan step 4: MCP answers about a hidden trip exactly as it would
@@ -38,11 +39,12 @@ function fakeGraph(rowsFor: (cypher: string, params?: Record<string, unknown>) =
 }
 
 async function withClient(
-  deps: Pick<WosMcpDeps, 'graph' | 'hiddenTrips'>,
+  deps: Pick<WosMcpDeps, 'graph' | 'hiddenTrips' | 'role'>,
   run: (call: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>) => Promise<void>,
 ): Promise<void> {
   const server = createWosMcpServer({
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     presign: async (key) => `https://stub/${key}`,
     ...deps,
   })
@@ -66,7 +68,14 @@ const textOf = (result: CallToolResult): string => {
   return first.text
 }
 
-const hiddenTrips = { load: async () => new Set([HIDDEN_TRIP]) }
+/**
+ * The takedown overlay withholds HIDDEN_TRIP. Both trips are on the list of
+ * trips the caller may see, so the overlay alone withholds the hidden one.
+ */
+const hiddenTrips = {
+  load: async () => new Set([HIDDEN_TRIP]),
+  visible: async () => new Set([HIDDEN_TRIP, VISIBLE_TRIP]),
+}
 
 describe('list_trips excludes hidden trips', () => {
   it('a hidden trip vanishes from the listing', async () => {
@@ -195,6 +204,8 @@ describe('events of a hidden trip', () => {
   })
 })
 
+// query_graph answers the owner token only, and a hidden trip is withheld from
+// the owner too.
 describe('query_graph row filter (the §7.3 choke point)', () => {
   /** The harvest query the fingerprint runs when trips are hidden. */
   const isHarvest = (cypher: string): boolean => cypher.includes('properties(t) AS trip')
@@ -233,7 +244,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
             { aliased: HIDDEN_TRIP }, // column-alias escape attempt
           ],
     )
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.tripId AS tripId, t.name AS name' })),
       ) as { rows: Record<string, unknown>[] }
@@ -252,7 +263,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
             { name: 'kept trip', startedAt: '2026-06-01T00:00:00.000Z' },
           ],
     )
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(
           await call('query_graph', {
@@ -271,7 +282,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
     const graph = fakeGraph((cypher) =>
       isHarvest(cypher) ? HIDDEN_SUBGRAPH : [{ text: 'hidden trip note', lat: 40.7, lon: -74 }],
     )
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(
           await call('query_graph', {
@@ -288,7 +299,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
     const graph = fakeGraph((cypher) =>
       isHarvest(cypher) ? HIDDEN_SUBGRAPH : [{ x: 40.7, y: -74 }, { x: 51.5, y: -0.1 }],
     )
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(await call('query_graph', { cypher: 'MATCH (g:Geo) RETURN g.lat AS x, g.lon AS y' })),
       ) as { rows: Record<string, unknown>[] }
@@ -296,9 +307,65 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
     })
   })
 
+  describe('while the graph changes during the call', () => {
+    const query = { cypher: 'MATCH (e:Event) RETURN e.text AS text' }
+    const kept = { text: 'a note of a visible trip' }
+
+    /** A graph that answers the owner's query with `rows`, and the harvest with what `subgraph` holds then. */
+    const changing = (rows: Record<string, unknown>[], subgraph: { before: unknown[]; after: unknown[] }) => {
+      let queried = false
+      return fakeGraph((cypher) => {
+        if (isHarvest(cypher)) return (queried ? subgraph.after : subgraph.before) as Record<string, unknown>[]
+        queried = true
+        return rows
+      })
+    }
+
+    it('drops the rows of a deleted trip that leaves the graph as soon as the query has read it', async () => {
+      const graph = changing(
+        [{ name: 'Secret honeymoon · Jul 2026' }, { text: 'hidden trip note' }, kept],
+        { before: HIDDEN_SUBGRAPH, after: [] },
+      )
+      await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
+        const payload = JSON.parse(textOf(await call('query_graph', query))) as unknown
+        expect(payload).toEqual({ rowCount: 1, rows: [kept] })
+      })
+    })
+
+    it('drops the rows of an event that reached a hidden trip just before the query', async () => {
+      const [{ trip, nodes, days }] = HIDDEN_SUBGRAPH as [(typeof HIDDEN_SUBGRAPH)[0]]
+      const arrived = { ...nodes[0]!, eventId: 'e-h2', text: 'a moment ago', t: 1783080060000 }
+      const graph = changing(
+        [{ text: 'hidden trip note' }, { text: 'a moment ago' }, { id: 'e-h2' }, kept],
+        { before: HIDDEN_SUBGRAPH, after: [{ trip, nodes: [...nodes, arrived], days }] },
+      )
+      await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
+        const payload = JSON.parse(textOf(await call('query_graph', query))) as unknown
+        expect(payload).toEqual({ rowCount: 1, rows: [kept] })
+      })
+    })
+
+    it.each([1, 2])('fails when read %i of the withheld values fails', async (failing) => {
+      let harvests = 0
+      const graph = fakeGraph((cypher) => {
+        if (!isHarvest(cypher)) return [{ text: 'hidden trip note' }]
+        harvests += 1
+        if (harvests === failing) throw new Error('graph unavailable')
+        return HIDDEN_SUBGRAPH
+      })
+      await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
+        const result = await call('query_graph', query)
+        expect(result.isError).toBe(true)
+        expect(textOf(result)).toBe('graph unavailable')
+        expect(harvests).toBe(failing)
+      })
+    })
+  })
+
   it('no harvest query runs when nothing is hidden', async () => {
     const graph = fakeGraph(() => [{ name: 'kept' }])
-    await withClient({ graph, hiddenTrips: { load: async () => new Set<string>() } }, async (call) => {
+    const nothingHidden = { load: async () => new Set<string>() }
+    await withClient({ graph, hiddenTrips: nothingHidden, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.name AS name' })),
       ) as { rows: unknown[] }
@@ -312,7 +379,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
       if (isHarvest(cypher)) throw new Error('graph unavailable')
       return [{ name: 'Secret honeymoon · Jul 2026' }]
     })
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const result = await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.name AS name' })
       expect(result.isError).toBe(true)
       expect(textOf(result)).not.toContain('Secret honeymoon')

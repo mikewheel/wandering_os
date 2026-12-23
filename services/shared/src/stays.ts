@@ -8,7 +8,8 @@ import type { Envelope } from './schema.js'
  * them. A stay is therefore removed when a deleted event that had coordinates
  * was captured inside its window, both ends included: its centre and duration
  * were computed with that event. The graph-writer applies the rule to the
- * graph, and the publishers apply it to pages built before the graph has it.
+ * graph, and the publishers and the MCP server apply it to what they show
+ * before the graph has it.
  */
 
 /** The span of a stay in epoch ms. */
@@ -32,9 +33,25 @@ export function stayWindowOf(env: Envelope): StayWindow {
 
 /** Capture times of the deleted events that had coordinates, from their ledger rows. */
 export function deletedFixTimes(revisions: ReadonlyMap<string, EventRevision>): number[] {
-  return [...revisions.values()].flatMap((revision) =>
-    revision.deleted && revision.fixT !== undefined ? [revision.fixT] : [],
+  return [...revisions.values()].flatMap(({ deleted, fixT }) =>
+    deleted && typeof fixT === 'number' ? [fixT] : [],
   )
+}
+
+/**
+ * The capture time of a deleted event that a reader still finds among the
+ * fixes, or undefined when it was captured without coordinates. A ledger row
+ * can leave that open (`EventRevision.captureT`). The event then came with the
+ * coordinates it shows, because the graph-writer completes the event's `EV#`
+ * row before an edit first changes its place. The time a reader sees may come
+ * from an edit, so it counts only for an event the ledger has no row for.
+ */
+export function deletedFixTime(
+  { fixT, captureT }: Pick<EventRevision, 'fixT' | 'captureT'>,
+  fix: { t: number },
+): number | undefined {
+  if (fixT !== undefined) return fixT ?? undefined
+  return captureT ?? fix.t
 }
 
 /** The same times, from envelopes that include both the events and their deletes, as the archive does. */

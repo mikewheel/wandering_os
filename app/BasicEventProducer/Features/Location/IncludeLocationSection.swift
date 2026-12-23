@@ -6,6 +6,7 @@ import SwiftUI
 /// binding. Acquisition + privacy live in `CaptureGeotagger` /
 /// `CaptureLocationPolicy`.
 struct IncludeLocationSection: View {
+    @Environment(PrivacyZoneStore.self) private var zoneStore
     @Binding var isOn: Bool
     var footer = "Attaches your current position so this capture can appear on the map."
 
@@ -15,7 +16,7 @@ struct IncludeLocationSection: View {
                 Label("Include Location", systemImage: "location")
             }
         } footer: {
-            Text(footer)
+            Text(zoneStore.areKnown ? footer : ZoneFilter.incompleteNotice)
         }
     }
 }

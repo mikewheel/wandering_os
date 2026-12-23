@@ -11,6 +11,7 @@ import SwiftUI
 struct InboxView: View {
     @Environment(InboxService.self) private var inbox
     @Environment(EventStore.self) private var store
+    @Environment(TripStateService.self) private var tripState
     /// "Earlier" starts collapsed on every visit — deliberately not persisted.
     @State private var earlierExpanded = false
 
@@ -51,7 +52,11 @@ struct InboxView: View {
         // pushes within the stack, so drilling into a reply keeps the
         // expansion and only a fresh visit starts collapsed (PRD §4.5).
         .onAppear { earlierExpanded = false }
+        // So that the replies about a trip deleted on another device leave.
+        .task(id: replyTrips) { await tripState.checkPastTrips(replyTrips, for: .inbox) }
     }
+
+    private var replyTrips: Set<UUID> { Set(inbox.items.compactMap(\.tripId)) }
 
     private var newItems: [InboxItem] { InboxReadState.newItems(inbox.items) }
     private var earlierItems: [InboxItem] { InboxReadState.earlierItems(inbox.items) }
@@ -173,8 +178,7 @@ struct InboxView: View {
 
     /// The local outbox event a bot_reply answers, when we still have it.
     private func sourceEvent(for item: InboxItem) -> Event? {
-        guard let replyTo = item.replyTo, let uuid = UUID(uuidString: replyTo) else { return nil }
-        return store.event(withId: uuid)
+        item.questionID.flatMap(store.event(withId:))
     }
 
     private func timestamp(for item: InboxItem) -> String {

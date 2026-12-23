@@ -32,6 +32,23 @@ const del = (n: number, target: string, tripId: string | null): Envelope =>
     meta: { targetEventId: target },
   })
 
+const edit = (
+  n: number,
+  target: string,
+  createdAt: string,
+  text: string | null,
+  meta: Envelope['meta'],
+): Envelope =>
+  envelopeSchema.parse({
+    schema: 1,
+    eventId: uuid(n),
+    type: 'event_edit',
+    createdAt,
+    tripId: 't-fields',
+    text,
+    meta: { targetEventId: target, ...meta },
+  })
+
 describe.skipIf(!dockerUp)('revision store (DynamoDB Local)', () => {
   let container: StartedTestContainer
   let store: RevisionStore
@@ -82,11 +99,60 @@ describe.skipIf(!dockerUp)('revision store (DynamoDB Local)', () => {
     expect(await store.get('t-again', uuid(11))).toEqual({ deleted: true, fixT: FIX_T })
   })
 
+  it('keeps what the first delete says of the capture, a missing place included', async () => {
+    const deleted = async (tripId: string, ...captures: Parameters<RevisionStore['record']>[1][]) => {
+      for (const capture of captures) await store.record(del(4, uuid(13), tripId), capture)
+      return store.get(tripId, uuid(13))
+    }
+    const located = { t: FIX_T, located: true }
+    const unlocated = { t: FIX_T, located: false }
+    expect(await deleted('t-located', located, undefined)).toEqual({ deleted: true, fixT: FIX_T })
+    // the attribute exists although its value is null
+    expect(await deleted('t-unlocated', undefined, unlocated, located)).toEqual({ deleted: true, fixT: null })
+    await store.recordDeletedFix('t-unlocated', uuid(13), FIX_T)
+    expect(await store.get('t-unlocated', uuid(13))).toEqual({ deleted: true, fixT: null })
+    // an EV# row from before the API kept whether an event came with coordinates
+    expect(await deleted('t-older', { t: FIX_T })).toEqual({ deleted: true, captureT: FIX_T })
+    await store.recordDeletedFix('t-older', uuid(13), null)
+    expect(await store.get('t-older', uuid(13))).toEqual({ deleted: true, captureT: FIX_T, fixT: null })
+  })
+
   it('files an untripped fix under REV#UNTRIPPED, apart from every trip', async () => {
     await store.record(del(3, uuid(12), null))
     await store.recordDeletedFix(null, uuid(12), FIX_T)
     expect(await store.get(null, uuid(12))).toEqual({ deleted: true, fixT: FIX_T })
     expect(await store.get('t-fix', uuid(12))).toBeUndefined()
     expect((await store.list('t-fix')).has(uuid(12))).toBe(false)
+  })
+
+  it('keeps the newest text, time and place of an event, each by its own stamp', async () => {
+    const target = uuid(20)
+    await store.record(
+      edit(21, target, '2026-07-03T10:00:00.000Z', null, {
+        newCreatedAt: '2026-07-02T08:00:00.000Z',
+        place: { lat: 37.8, lon: -122.4 },
+      }),
+    )
+    await store.record(
+      edit(22, target, '2026-07-03T09:00:00.000Z', 'older', {
+        newCreatedAt: '2026-07-02T07:00:00.000Z',
+      }),
+    )
+    expect(await store.get('t-fields', target)).toEqual({
+      deleted: false,
+      text: 'older',
+      createdAt: '2026-07-02T08:00:00.000Z',
+      place: { lat: 37.8, lon: -122.4 },
+    })
+    await store.record(edit(23, target, '2026-07-03T11:00:00.000Z', null, { place: null }))
+    await store.record(
+      edit(21, target, '2026-07-03T10:00:00.000Z', null, { place: { lat: 1, lon: 2 } }),
+    )
+    expect(await store.get('t-fields', target)).toEqual({
+      deleted: false,
+      text: 'older',
+      createdAt: '2026-07-02T08:00:00.000Z',
+      place: null,
+    })
   })
 })

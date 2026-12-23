@@ -2,10 +2,10 @@ name: web · CI (test + e2e + build)
 on:
   workflow_dispatch: {} # manual run — kick off CI by hand when a push/PR didn't trigger it
   pull_request:
-    paths: ["web/**", ".github/workflows/web-ci.yml"]
+    paths: ["web/**", "services/api/src/multipart.ts", "package.json", "package-lock.json", "tsconfig.base.json", ".github/workflows/web-ci.yml"]
   push:
     branches: [main]
-    paths: ["web/**", ".github/workflows/web-ci.yml"]
+    paths: ["web/**", "services/api/src/multipart.ts", "package.json", "package-lock.json", "tsconfig.base.json", ".github/workflows/web-ci.yml"]
 permissions:
   contents: read
 concurrency:
@@ -37,8 +37,25 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
         working-directory: web
       # Playwright's webServer builds + serves vite preview against the
-      # committed fixtures (PRD §13/§15 web row).
+      # committed fixtures (PRD §13/§15 web row), with the site's security
+      # headers. Each spec runs in Chromium and in WebKit, except the tests
+      # that playwright.config.ts or the spec skips in WebKit, with the reason.
       - run: npm run test:e2e --workspace web
+  # The voice note and video players in WebKit as macOS has it, close to Safari
+  # on the iPhone. WebKit on Linux plays media through GStreamer, which requests
+  # the files differently, so the e2e job skips these tests there.
+  e2e-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install webkit
+        working-directory: web
+      - run: npm run test:e2e --workspace web -- --project=webkit media.spec.ts

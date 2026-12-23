@@ -38,15 +38,25 @@ export {
 } from './envelope.js'
 export {
   applyRevisions,
+  canClearPlace,
   canDelete,
   canEditText,
+  canMove,
+  changesTo,
   collectRevisions,
   createDdbRevisionStore,
   createMemoryRevisionStore,
   isRevision,
+  questionOf,
   reviseEnvelope,
+  revisionFor,
   revisionOf,
+  withQuestionDelete,
+  type Capture,
+  type DeletedEvent,
+  type EventChanges,
   type EventRevision,
+  type Place,
   type Revision,
   type RevisionStore,
 } from './revisions.js'
@@ -56,7 +66,15 @@ export {
   deletedTripIds,
   type TripTombstoneStore,
 } from './tripTombstones.js'
+export { createDdbDeletionCheck, type DeletionCheck } from './deletions.js'
 export {
+  readTripsAndDeletes,
+  readTripStates,
+  TRIP_STATE_FIELDS,
+  type TripStateRow,
+} from './tripStates.js'
+export {
+  deletedFixTime,
   deletedFixTimes,
   deletedFixTimesIn,
   holdsDeletedFix,
@@ -64,7 +82,14 @@ export {
   stayWindowOf,
   type StayWindow,
 } from './stays.js'
-export { uuidFromSha256, newSeq, isSeq } from './ids.js'
+export {
+  isPublishedType,
+  PUBLISHED_EVENT_TYPES,
+  STRAY_TEXT_MAX,
+  strayExcerpt,
+  type PublishedEventType,
+} from './strays.js'
+export { botReplyIdFor, uuidFromSha256, newSeq, isSeq } from './ids.js'
 export {
   TOPICS,
   kafkaConfigFromEnv,
@@ -98,11 +123,13 @@ export {
 export {
   graphConfigFromEnv,
   createGraphClient,
+  oneAtATime,
+  runTransactionWork,
   type GraphClient,
   type GraphConfig,
   type GraphMode,
   type RunFn,
 } from './graph.js'
 export { resolveSecretString, resolveSecretEnv, resetSecretCache } from './secrets.js'
-export { haversineMeters } from './geo.js'
+export { haversineMeters, round6 } from './geo.js'
 export { childLogger, createLogger, type Logger } from './logger.js'

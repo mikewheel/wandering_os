@@ -43,6 +43,7 @@ export {
 } from './media.js'
 export { MAX_ROUTE_POINTS, decimate, round6 } from './route.js'
 export {
+  GRAPH_WAIT_MS,
   TripNotFoundError,
   buildSnapshotFromEnvelopes,
   createArchiveStraySource,
@@ -100,13 +101,13 @@ export {
   TRIPS_INDEX_KEY,
   parseTripsIndex,
   removeFromTripsIndex,
+  updateTripsIndex,
   upsertTripsIndex,
 } from './tripsIndex.js'
 export {
   ATLAS_ASSET_DIR,
   ATLAS_CACHE,
   ATLAS_KEY,
-  ATLAS_WRITE_ATTEMPTS,
   atlasTripEntryFrom,
   parseAtlas,
   publishAtlasStrays,
@@ -119,6 +120,7 @@ export {
   type AtlasStrayPorts,
 } from './atlas.js'
 export {
+  createDdbTripStartedLoader,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
   createS3ArchiveReader,

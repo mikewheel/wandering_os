@@ -72,10 +72,21 @@ export const SEQ_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/
 
 const targetEventIdSchema = z.uuid()
 
+/** The place an `event_edit` gives its target, in degrees. */
+export const placeSchema = z.strictObject({
+  lat: z.number().min(-90).max(90),
+  lon: z.number().min(-180).max(180),
+})
+
 /**
  * The canonical envelope (PRD §3.2). `seq` and `receivedAt` are assigned by
  * the produce λ at receipt; everything else is client-authored. Device
  * `createdAt` is authoritative for ordering (tenet 6).
+ *
+ * `eventId` keeps the spelling it has. Clients may send it in either case,
+ * and `normalizeEnvelope` lowers it at the API. The consumers parse with this
+ * schema, so a replayed event keeps the id that its archive object, ledger row
+ * and graph node already have.
  */
 export const envelopeSchema = z.object({
   schema: z.literal(1),
@@ -111,8 +122,30 @@ export const envelopeSchema = z.object({
       message: `${env.type} needs meta.targetEventId, the UUID of the event it changes`,
     })
   }
-  if (env.type === 'event_edit' && env.text === null) {
-    ctx.addIssue({ code: 'custom', path: ['text'], message: 'event_edit needs text' })
+  if (env.type !== 'event_edit') return
+  // text: null leaves the text; meta.newCreatedAt and meta.place move the target
+  const hasTime = 'newCreatedAt' in env.meta
+  const hasPlace = 'place' in env.meta
+  if (hasTime && !isoDateTime.safeParse(env.meta.newCreatedAt).success) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['meta', 'newCreatedAt'],
+      message: 'meta.newCreatedAt must be an ISO-8601 instant',
+    })
+  }
+  if (hasPlace && env.meta.place !== null && !placeSchema.safeParse(env.meta.place).success) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['meta', 'place'],
+      message: 'meta.place must be {lat, lon} in degrees, or null',
+    })
+  }
+  if (env.text === null && !hasTime && !hasPlace) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['text'],
+      message: 'event_edit needs text, meta.newCreatedAt or meta.place',
+    })
   }
 })
 export type Envelope = z.infer<typeof envelopeSchema>
@@ -130,10 +163,11 @@ export type UploadedAttachment = z.infer<typeof uploadedAttachmentSchema>
 
 /**
  * The body of `POST /v1/uploads`: the event the file belongs to, and the
- * file's content type and exact size in bytes.
+ * file's content type and exact size in bytes. The id becomes part of the
+ * upload key, in lower case like the stored event's.
  */
 export const uploadRequestSchema = z.object({
-  eventId: z.uuid(),
+  eventId: z.uuid().toLowerCase(),
   contentType: z.string().min(1).max(100),
   bytes: z.number().int().positive(),
 })

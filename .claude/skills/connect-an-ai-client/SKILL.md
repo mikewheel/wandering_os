@@ -5,8 +5,8 @@ description: Connect an AI client (Claude Code, Claude Desktop, or any MCP clien
 # Connect an AI client
 
 The MCP (Model Context Protocol) server at `https://travel.michaelwheeler.ai/mcp` answers questions about trips from the graph. It is read-only
-streamable HTTP with 8 tools, 2 resources (`graph://schema`, `graph://stats`) and 8 prompts. Anyone can connect, and every answer has privacy
-zones and device details removed.
+streamable HTTP with 7 tools for every caller plus `query_graph` for the owner token, 2 resources (`graph://schema`, `graph://stats`) and
+8 prompts. Anyone can connect, and every answer has privacy zones and device details removed.
 
 ## Read first
 - services/mcp/README.md: the tools, access tiers and limits.
@@ -24,7 +24,7 @@ If the client can't send headers, append `?token=<token>` to the URL. Create a t
 
 ## Gotchas
 - If the custom domain is not set up in your account, use the CloudFront domain plus `/mcp` (docs/GETTING_STARTED.md lists it). The Lambda Function URL answers 403 to every caller except CloudFront.
-- Friend tokens see the same data as anonymous callers. An owner token also gets download links for video and audio attachments, which can contain GPS data, and sees a trip held until it ends (started with "Publish while live" off). Other callers get answers as if such a trip did not exist, except from a `query_graph` query that computes values: `toString(g.lat)` returns its exact positions (services/mcp/README.md lists what passes). A hidden trip is withheld the same way from every tier.
+- Friend tokens see the same data as anonymous callers. An owner token also gets `query_graph`, download links for video and audio attachments, which can contain GPS data, and a trip held until it ends (started with "Publish while live" off). Other callers get answers as if such a trip did not exist, `graph://stats` included, and the same for a trip the ledger has no row for yet. Of the events outside every trip they get the stray captures the homepage shows, and the owner gets all. A hidden trip and a deleted event are withheld from every tier, within about a minute of the change.
 - An invalid token gets 401, even though anonymous access works.
 - The limit is 300 requests per 5 minutes per IP address. Attachment links expire after 15 minutes.
-- Read `graph://schema` before using `query_graph`. The server rejects writes, and adds `LIMIT 200` to queries that have no limit.
+- With the owner token, read `graph://schema` before using `query_graph`. The server rejects writes, and adds `LIMIT 200` to queries that have no limit. Without the owner token, `tools/list` shows seven tools and a call to `query_graph` gets an unknown-tool error.

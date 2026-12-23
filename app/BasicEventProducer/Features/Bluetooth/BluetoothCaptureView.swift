@@ -6,8 +6,18 @@ struct BluetoothCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Environment(\.dismiss) private var dismiss
+    @OpenedTrip private var openedTrip
 
+    /// Xcode 27 makes a default value when the screen opens. One set in `init()` is made each time the
+    /// Capture tab draws its link here, and iOS asks for Bluetooth access when a service is made.
     @State private var bluetooth = BluetoothService()
+
+    init() {}
+
+    /// A screen whose device is already connected.
+    init(bluetooth: BluetoothService) {
+        _bluetooth = State(initialValue: bluetooth)
+    }
 
     var body: some View {
         Form {
@@ -91,6 +101,7 @@ struct BluetoothCaptureView: View {
                 "byteCount": .int(bluetooth.capturedByteCount),
                 "characteristics": .array(bluetooth.subscribedCharacteristics.map { .string($0) }),
             ],
+            trip: .capture(openedDuring: openedTrip),
             blob: (data, "application/octet-stream", "bin")
         )
         producer.submit(event)

@@ -9,7 +9,8 @@ struct LibraryCapturePlan: Equatable {
         case missing
         /// "Include Location" is off.
         case switchedOff
-        /// Inside a zone that drops coordinates.
+        /// Inside a zone that drops coordinates, or zones may be missing on
+        /// the phone.
         case privacyZone
     }
 
@@ -19,14 +20,19 @@ struct LibraryCapturePlan: Equatable {
     let hasOwnDate: Bool
     let place: Place
     let trip: TripRecord?
+    /// Set when the trip is marked deleted, which keeps the item on this phone.
+    let tripMark: TripDeletedMark?
 
     @MainActor
     init(origin: MediaOrigin, includeLocation: Bool, filter: ZoneFilter, trips: TripManager,
-         now: Date = Date(), timeZone: TimeZone = .current) {
+         openedDuring: UUID?, now: Date = Date(), timeZone: TimeZone = .current) {
         createdAt = origin.takenAt ?? now
         tzOffsetMin = origin.tzOffsetMin ?? EnvelopeBuilder.tzOffsetMinutes(at: createdAt, in: timeZone)
         hasOwnDate = origin.takenAt != nil
-        trip = trips.trip(on: createdAt)
+        // Without a date of its own the item counts as captured now.
+        trip = hasOwnDate ? trips.trip(on: createdAt)
+                          : trips.tripForCapture(openedDuring: openedDuring).flatMap(trips.trip(withId:))
+        tripMark = trips.deletedMark(of: trip?.id)
         place = if let found = origin.place {
             if !includeLocation {
                 .switchedOff

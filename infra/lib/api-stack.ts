@@ -10,6 +10,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
+import * as logs from 'aws-cdk-lib/aws-logs'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
@@ -39,9 +40,51 @@ export interface ApiStackProps extends StackProps {
   web: WebStack
 }
 
+/**
+ * The format of an access-log line: one JSON object per request. It holds no
+ * source IP or user agent, and `$context.path` holds no query string, which
+ * matters because `GET /v1/consume` accepts `?token=`. `requestId` is the
+ * `apigw-requestid` response header, and `lambdaRequestId` the `@requestId` of
+ * the invocation that served the request.
+ */
+const ACCESS_LOG_FORMAT = {
+  requestId: '$context.requestId',
+  time: '$context.requestTime',
+  routeKey: '$context.routeKey',
+  path: '$context.path',
+  status: '$context.status',
+  responseLatency: '$context.responseLatency',
+  integrationLatency: '$context.integrationLatency',
+  integrationStatus: '$context.integrationStatus',
+  lambdaRequestId: '$context.integration.requestId',
+  responseLength: '$context.responseLength',
+  error: '$context.error.message',
+  integrationError: '$context.integrationErrorMessage',
+}
+
+/**
+ * Memory for every function here but ProduceFn. With their libraries loaded
+ * most use 114 to 120 MB, close to Lambda's default of 128 MB.
+ */
+const API_MEMORY_MB = 256
+
 /** WosApiStack (PRD §5.1): HTTP API + produce/uploads/consume/zones/health λs. */
 export class ApiStack extends Stack {
   readonly httpApi: apigwv2.HttpApi
+  /** Every function of the stack, for the dashboard. */
+  readonly functions: {
+    produce: lambda.Function
+    uploads: lambda.Function
+    consume: lambda.Function
+    zones: lambda.Function
+    trips: lambda.Function
+    health: lambda.Function
+    dependencyCheck: lambda.Function
+    live: lambda.Function
+  }
+  readonly alarms: { dependency: cloudwatch.Alarm; api5xx: cloudwatch.Alarm }
+  /** One line per request to the HTTP API, kept 30 days. */
+  readonly accessLogs: logs.LogGroup
 
   constructor(scope: Construct, id: string, props: ApiStackProps) {
     super(scope, id, props)
@@ -89,6 +132,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'UploadsLogs'),
       environment: {
@@ -109,14 +153,17 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'ConsumeLogs'),
       environment: {
         WOS_INBOX_TABLE: props.core.inboxTable.tableName,
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
         WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
       },
     })
     props.core.inboxTable.grantReadData(consumeFn)
+    props.core.ledgerTable.grantReadData(consumeFn) // what was deleted since a reply
     props.core.tokensParam.grantRead(consumeFn)
 
     const zonesFn = new NodejsFunction(this, 'ZonesFn', {
@@ -124,6 +171,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'ZonesLogs'),
       environment: {
@@ -135,13 +183,16 @@ export class ApiStack extends Stack {
     props.core.tokensParam.grantRead(zonesFn)
 
     // Owner-only trips surface (PUBLISH_TRIGGER_PLAN + UNPUBLISH_PLAN):
-    // publish trigger (async invoke of the final-pass publisher) + takedown
-    // (hidden overlay, trips/<id>/* sweep, one wildcard invalidation).
+    // trip list and single-trip read (ledger STATE rows), publish trigger
+    // (async invoke of the final-pass publisher) + takedown (hidden overlay,
+    // trips/<id>/* sweep, one wildcard invalidation), and the read of one
+    // event's current text, time and place for the website's editor and the app.
     const tripsFn = new NodejsFunction(this, 'TripsFn', {
       entry: join(servicesDir, 'api', 'src', 'trips.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(29), // API GW sync limit; the sweep lists+deletes pages
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'TripsLogs'),
       environment: {
@@ -150,9 +201,10 @@ export class ApiStack extends Stack {
         WOS_WEB_BUCKET: props.web.blogBucket.bucketName,
         WOS_DISTRIBUTION_ID: props.web.distribution.distributionId,
         WOS_PUBLISHER_FN: props.web.publisherFn.functionName,
+        WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName,
       },
     })
-    props.core.ledgerTable.grantReadWriteData(tripsFn) // STATE read + visibility/cooldown writes
+    props.core.ledgerTable.grantReadWriteData(tripsFn) // STATE reads and Scan + visibility/cooldown writes
     props.core.tokensParam.grantRead(tripsFn)
     // Least privilege on exactly the publisher ARN — no wildcard.
     props.web.publisherFn.grantInvoke(tripsFn)
@@ -188,12 +240,22 @@ export class ApiStack extends Stack {
         resources: [props.web.distribution.distributionArn],
       }),
     )
+    // GET /v1/events/{eventId} reads an archived envelope's text and
+    // coordinates. The bucket is S3-managed encrypted, so no key grant goes
+    // with it.
+    tripsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject'],
+        resources: [props.core.archiveBucket.arnForObjects('events/*')],
+      }),
+    )
 
     const healthFn = new NodejsFunction(this, 'HealthFn', {
       entry: join(servicesDir, 'api', 'src', 'health.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(5),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'HealthLogs'),
       environment: {
@@ -212,6 +274,7 @@ export class ApiStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(60),
       retryAttempts: 0, // one error per failed check keeps the alarm threshold meaningful
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'DependencyCheckLogs'),
       environment: {
@@ -237,7 +300,7 @@ export class ApiStack extends Stack {
       schedule: events.Schedule.rate(Duration.minutes(30)),
       targets: [new eventTargets.LambdaFunction(dependencyCheckFn, { retryAttempts: 0 })],
     })
-    new cloudwatch.Alarm(this, 'DependencyAlarm', {
+    const dependencyAlarm = new cloudwatch.Alarm(this, 'DependencyAlarm', {
       alarmDescription:
         'dependency check failed twice in an hour: Kafka, the graph or a Kafka trigger is down. See GET /v1/health and docs/OBSERVABILITY.md',
       metric: dependencyCheckFn.metricErrors({ period: Duration.hours(1) }),
@@ -245,7 +308,8 @@ export class ApiStack extends Stack {
       evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.BREACHING,
-    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    })
+    dependencyAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // Live-mode control plane: the phone's remote on/off switch for the MSF
     // Flink job (PRD §11.2), replacing the laptop-only `just live-up/down`.
@@ -258,6 +322,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'LiveLogs'),
       environment: {
@@ -305,6 +370,17 @@ export class ApiStack extends Stack {
         maxAge: Duration.days(1),
       },
     })
+    // HttpApiProps has no access-log option, and a second $default stage would
+    // collide with this one, so the settings go on the generated stage. Its
+    // logical id stays the same, and CloudFormation updates it in place.
+    this.accessLogs = new logs.LogGroup(this, 'HttpAccessLogs', {
+      retention: logs.RetentionDays.ONE_MONTH,
+    })
+    const stage = this.httpApi.defaultStage!.node.defaultChild as apigwv2.CfnStage
+    stage.accessLogSettings = {
+      destinationArn: this.accessLogs.logGroupArn,
+      format: JSON.stringify(ACCESS_LOG_FORMAT),
+    }
     this.httpApi.addRoutes({
       path: '/v1/produce',
       methods: [apigwv2.HttpMethod.POST],
@@ -325,6 +401,8 @@ export class ApiStack extends Stack {
       methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.GET],
       integration: new HttpLambdaIntegration('ZonesIntegration', zonesFn),
     })
+    // The publish route stays first: CDK creates the shared integration under
+    // the first route that uses it, and its logical id follows that route.
     const tripsIntegration = new HttpLambdaIntegration('TripsIntegration', tripsFn)
     this.httpApi.addRoutes({
       path: '/v1/trips/{tripId}/publish',
@@ -333,7 +411,17 @@ export class ApiStack extends Stack {
     })
     this.httpApi.addRoutes({
       path: '/v1/trips/{tripId}',
-      methods: [apigwv2.HttpMethod.DELETE],
+      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.DELETE],
+      integration: tripsIntegration,
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/trips',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: tripsIntegration,
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/events/{eventId}',
+      methods: [apigwv2.HttpMethod.GET],
       integration: tripsIntegration,
     })
     this.httpApi.addRoutes({
@@ -347,14 +435,26 @@ export class ApiStack extends Stack {
       integration: new HttpLambdaIntegration('LiveIntegration', liveFn),
     })
 
-    new cloudwatch.Alarm(this, 'Api5xxAlarm', {
+    const api5xxAlarm = new cloudwatch.Alarm(this, 'Api5xxAlarm', {
       alarmDescription: 'wos-api sustained 5xx (PRD §16.6 #7)',
       metric: this.httpApi.metricServerError({ period: Duration.minutes(5), statistic: 'Sum' }),
       threshold: 5,
       evaluationPeriods: 3,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    })
+    api5xxAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    this.alarms = { dependency: dependencyAlarm, api5xx: api5xxAlarm }
+    this.functions = {
+      produce: produceFn,
+      uploads: uploadsFn,
+      consume: consumeFn,
+      zones: zonesFn,
+      trips: tripsFn,
+      health: healthFn,
+      dependencyCheck: dependencyCheckFn,
+      live: liveFn,
+    }
 
     if (props.config.domainReady && props.dns.certificate) {
       const apiDomainName = `api.${props.config.domainName}`

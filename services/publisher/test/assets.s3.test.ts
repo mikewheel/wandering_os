@@ -1,14 +1,18 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it, beforeEach } from 'vitest'
+import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  GetObjectTaggingCommand,
   HeadObjectCommand,
   PutObjectCommand,
+  PutObjectTaggingCommand,
   S3Client,
+  type Tag,
 } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
 import { BufferSource, BufferTarget, Conversion, Input, MP4, Mp4OutputFormat, Output } from 'mediabunny'
@@ -36,8 +40,10 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
     s3Mock.on(PutObjectCommand).resolves({})
 
     const store = createS3AssetStore({ s3, assetsBucket: 'assets', webBucket: 'web' })
-    const asset = await store.publishPhoto('trips/trip-1', 'ev-1', 'assets/ev-1/attachment.jpg')
+    const onMade = vi.fn(() => expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(2))
+    const asset = await store.publishPhoto('trips/trip-1', 'ev-1', 'assets/ev-1/attachment.jpg', onMade)
 
+    expect(onMade).toHaveBeenCalledOnce()
     expect(asset).toEqual({ src: 'assets/ev-1.jpg', thumb: 'assets/ev-1.thumb.jpg', w: 1600, h: 1067 })
     const puts = s3Mock.commandCalls(PutObjectCommand).map((c) => c.args[0].input)
     expect(puts.map((p) => p.Key).sort()).toEqual([
@@ -62,7 +68,9 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
       webBucket: 'web',
       skipExisting: true,
     })
-    const asset = await store.publishPhoto('trips/trip-1', 'ev-2', 'assets/ev-2/attachment.jpg')
+    const onMade = vi.fn()
+    const asset = await store.publishPhoto('trips/trip-1', 'ev-2', 'assets/ev-2/attachment.jpg', onMade)
+    expect(onMade).not.toHaveBeenCalled()
     expect(asset).toEqual({ src: 'assets/ev-2.jpg', thumb: 'assets/ev-2.thumb.jpg', w: 1600, h: 1200 })
     expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
     expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
@@ -71,11 +79,13 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
   it('a missing or corrupt original degrades to a null asset, never a failed publish', async () => {
     s3Mock.on(GetObjectCommand).rejects(new Error('NoSuchKey'))
     const store = createS3AssetStore({ s3, assetsBucket: 'assets', webBucket: 'web' })
-    await expect(store.publishPhoto('trips/trip-1', 'ev-3', 'assets/gone.jpg')).resolves.toBeNull()
+    const onMade = vi.fn()
+    await expect(store.publishPhoto('trips/trip-1', 'ev-3', 'assets/gone.jpg', onMade)).resolves.toBeNull()
 
     s3Mock.reset()
     s3Mock.on(GetObjectCommand).resolves({ Body: body(Buffer.from('not a jpeg')) })
-    await expect(store.publishPhoto('trips/trip-1', 'ev-4', 'assets/bad.jpg')).resolves.toBeNull()
+    await expect(store.publishPhoto('trips/trip-1', 'ev-4', 'assets/bad.jpg', onMade)).resolves.toBeNull()
+    expect(onMade).not.toHaveBeenCalled()
   })
 })
 
@@ -115,14 +125,29 @@ const IMMUTABLE = 'public, max-age=31536000, immutable'
 describe('S3 asset store: voice notes and videos', () => {
   beforeEach(() => s3Mock.reset())
 
-  /** The upload in the assets bucket. */
-  const original = (bytes: Buffer, size = bytes.length): void => {
+  /**
+   * The upload in the assets bucket, and the tags of each upload by key,
+   * which it returns. A tag write replaces the whole set, as in S3.
+   */
+  const original = (bytes: Buffer, size = bytes.length, tags = new Map<string, Tag[]>()): Map<string, Tag[]> => {
+    s3Mock
+      .on(GetObjectTaggingCommand, { Bucket: 'assets' })
+      .callsFake((input: { Key: string }) => ({ TagSet: tags.get(input.Key) ?? [] }))
+    s3Mock
+      .on(PutObjectTaggingCommand, { Bucket: 'assets' })
+      .callsFake((input: { Key: string; Tagging: { TagSet: Tag[] } }) => {
+        tags.set(input.Key, input.Tagging.TagSet)
+        return {}
+      })
     s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: size })
     s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).resolves({ Body: body(bytes) })
+    return tags
   }
-  /** What the web bucket already holds under the media key. */
+  /** The tag that records a refusal by this pipeline version. */
+  const REFUSED = { Key: 'wos-media-refused', Value: MEDIA_PIPELINE_VERSION }
+  /** What a read of any key in the web bucket finds: `metadata` with the ETag `"published"`, or no object. */
   const published = (metadata?: Record<string, string>): void => {
-    if (metadata) s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).resolves({ Metadata: metadata })
+    if (metadata) s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).resolves({ Metadata: metadata, ETag: '"published"' })
     else s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).rejects(Object.assign(new Error('NotFound'), { name: 'NotFound' }))
   }
   const storeWithLog = (skipExisting = false) => {
@@ -248,9 +273,40 @@ describe('S3 asset store: voice notes and videos', () => {
       media: { kind: 'video', src: 'assets/ev-2.mp4', durationSec: 3, w: 320, h: 240 },
       poster: { src: 'assets/ev-2.jpg', thumb: 'assets/ev-2.thumb.jpg', w: 320, h: 240 },
     })
-    expect(s3Mock.commandCalls(HeadObjectCommand)[0]!.args[0].input.Key).toBe('trips/trip-1/assets/ev-2.mp4')
+    // the video, then the two JPEGs of the poster it names
+    expect(s3Mock.commandCalls(HeadObjectCommand).map((call) => call.args[0].input.Key)).toEqual([
+      'trips/trip-1/assets/ev-2.mp4',
+      'trips/trip-1/assets/ev-2.jpg',
+      'trips/trip-1/assets/ev-2.thumb.jpg',
+    ])
     expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
     expect(puts()).toHaveLength(0)
+  })
+
+  it('tells of a file it made once it is stored, and of none that it found, refused or could not store', async () => {
+    const onMade = vi.fn(() => expect(puts()).toHaveLength(3)) // the two JPEGs of the poster, then the video
+    const publish = (kind: 'audio' | 'video') => {
+      published(kind === 'audio' ? { v: '0', d: '3' } : undefined)
+      return storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', kind, onMade)
+    }
+    original(fixture('clip-cover.mp4'))
+    s3Mock.on(PutObjectCommand).resolves({})
+    await publish('video')
+    expect(onMade).toHaveBeenCalledOnce()
+    onMade.mockClear()
+
+    original(fixture('clip-hevc.mov'))
+    await expect(publish('video')).resolves.toBeNull()
+
+    original(fixture('tone.m4a'))
+    s3Mock.on(PutObjectCommand).rejects(new Error('SlowDown'))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    await expect(publish('audio')).resolves.toBeNull()
+
+    s3Mock.reset()
+    published({ v: MEDIA_PIPELINE_VERSION, d: '3' })
+    await expect(storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', 'audio', onMade)).resolves.not.toBeNull()
+    expect(onMade).not.toHaveBeenCalled()
   })
 
   it('publishes again a file from another version, or one whose metadata it cannot read', async () => {
@@ -269,7 +325,10 @@ describe('S3 asset store: voice notes and videos', () => {
 
   it('a missing original, a codec it cannot copy and an oversized original publish no file and say why', async () => {
     published()
-    s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).rejects(Object.assign(new Error('NotFound'), { name: 'NotFound' }))
+    // the first request for the original reads its tags, and S3 answers NoSuchKey for a missing key
+    s3Mock
+      .on(GetObjectTaggingCommand, { Bucket: 'assets' })
+      .rejects(Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' }))
     const missing = storeWithLog()
     await expect(missing.store.publishMedia!('trips/trip-1', 'ev-1', 'raw/gone', 'audio')).resolves.toBeNull()
     expect(missing.lines).toEqual([
@@ -280,9 +339,11 @@ describe('S3 asset store: voice notes and videos', () => {
         eventId: 'ev-1',
         s3Key: 'raw/gone',
         kind: 'audio',
-        err: 'NotFound: NotFound',
+        err: 'NoSuchKey: The specified key does not exist.',
       }),
     ])
+    expect(s3Mock.commandCalls(HeadObjectCommand, { Bucket: 'assets' })).toHaveLength(0)
+    expect(s3Mock.commandCalls(PutObjectTaggingCommand)).toHaveLength(0)
 
     s3Mock.reset()
     published()
@@ -312,6 +373,7 @@ describe('S3 asset store: voice notes and videos', () => {
     Object.assign(new Error('We encountered an internal error. Please try again.'), { name: 'InternalError' })
   /** An upload that cannot be read this time. */
   const unreachableOriginal = (): void => {
+    s3Mock.on(GetObjectTaggingCommand, { Bucket: 'assets' }).resolves({ TagSet: [] })
     s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 100 })
     s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).rejects(passingFault())
   }
@@ -324,41 +386,95 @@ describe('S3 asset store: voice notes and videos', () => {
       ['trips/t/assets/ev.jpg', { v: '0', w: '320', h: '240' }],
       ['trips/t/assets/ev.thumb.jpg', { v: '0', w: '320', h: '240' }],
     ])
+  /** The errors S3 answers a conditional DELETE with: the object changed, it is being written, or it is gone. */
+  const preconditionFailed = () =>
+    Object.assign(new Error('At least one of the pre-conditions you specified did not hold'), {
+      name: 'PreconditionFailed',
+      $metadata: { httpStatusCode: 412 },
+    })
+  const conditionalConflict = () =>
+    Object.assign(new Error('A conflicting conditional operation is currently in progress against this resource.'), {
+      name: 'ConditionalRequestConflict',
+      $metadata: { httpStatusCode: 409 },
+    })
+  const noSuchKey = () =>
+    Object.assign(new Error('The specified key does not exist.'), {
+      name: 'NoSuchKey',
+      $metadata: { httpStatusCode: 404 },
+    })
+  /** The name the SDK gives a 404 that has no body. */
+  const notFound = () => Object.assign(new Error('NotFound'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } })
+  /**
+   * The ETag S3 gives an object stored by one PUT with SSE-S3, as the blog
+   * bucket is: the MD5 of its bytes. Its metadata plays no part.
+   */
+  const etagOf = (bytes: Uint8Array): string => `"${createHash('md5').update(bytes).digest('hex')}"`
+  /** Bytes that another version stored under `key`, which this version does not write. */
+  const oldBytes = (key: string): Buffer => Buffer.from(`another version's copy of ${key}`)
+  /** Bytes that this version stores, which differ from `oldBytes`. */
+  const NEW_BYTES = Buffer.from("this version's copy")
   /**
    * The web bucket in memory, from key to metadata, so that two stores can
-   * take turns. A PUT of a video waits for `upload`, `onPut` sees every key
-   * once it is stored, and a DELETE throws what `deleteFault` returns.
+   * take turns. `bodies` holds the bytes of each object, and an object seeded
+   * without them holds `oldBytes`. A DELETE must send an ETag as `IfMatch`,
+   * which S3 checks against `etagOf` the object's bytes: 412 for another
+   * ETag, 404 for an object that is gone. A PUT of a video waits for
+   * `upload`, and `onPut` sees every key once it is stored. `beforeDelete`
+   * runs as a DELETE arrives, before the check, with `store`. A DELETE
+   * throws what `deleteFault` returns. Returns `store`, which puts an object
+   * as another publisher would.
    */
+  type Store = (key: string, metadata: Record<string, string>, bytes: Uint8Array) => void
   const memoryWebBucket = (
     objects: Map<string, Record<string, string>>,
     {
+      bodies = new Map<string, Uint8Array>(),
       upload = Promise.resolve(),
       onPut = () => {},
+      beforeDelete = () => {},
       deleteFault = () => undefined,
     }: {
+      bodies?: Map<string, Uint8Array>
       upload?: Promise<void>
       onPut?: (key: string) => void
+      beforeDelete?: (key: string, store: Store) => void
       deleteFault?: (key: string) => Error | undefined
     } = {},
-  ): void => {
+  ): Store => {
+    for (const key of objects.keys()) if (!bodies.has(key)) bodies.set(key, oldBytes(key))
+    const store: Store = (key, metadata, bytes) => {
+      objects.set(key, metadata)
+      bodies.set(key, bytes)
+    }
     s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).callsFake((input: { Key: string }) => {
       const metadata = objects.get(input.Key)
       if (!metadata) throw Object.assign(new Error('NotFound'), { name: 'NotFound' })
-      return { Metadata: metadata }
+      return { Metadata: metadata, ETag: etagOf(bodies.get(input.Key)!) }
     })
-    s3Mock.on(PutObjectCommand, { Bucket: 'web' }).callsFake(async (input: { Key: string; Metadata?: Record<string, string> }) => {
-      if (input.Key.endsWith('.mp4')) await upload
-      objects.set(input.Key, input.Metadata ?? {})
-      onPut(input.Key)
-      return {}
-    })
-    s3Mock.on(DeleteObjectCommand, { Bucket: 'web' }).callsFake((input: { Key: string }) => {
+    s3Mock
+      .on(PutObjectCommand, { Bucket: 'web' })
+      .callsFake(async (input: { Key: string; Body: Uint8Array; Metadata?: Record<string, string> }) => {
+        if (input.Key.endsWith('.mp4')) await upload
+        store(input.Key, input.Metadata ?? {}, input.Body)
+        onPut(input.Key)
+        return {}
+      })
+    s3Mock.on(DeleteObjectCommand, { Bucket: 'web' }).callsFake((input: { Key: string; IfMatch?: string }) => {
+      if (input.IfMatch === undefined) throw new Error(`a delete of ${input.Key} without If-Match`)
+      beforeDelete(input.Key, store)
       const fault = deleteFault(input.Key)
       if (fault) throw fault
+      if (!objects.has(input.Key)) throw noSuchKey()
+      if (etagOf(bodies.get(input.Key)!) !== input.IfMatch) throw preconditionFailed()
       objects.delete(input.Key)
+      bodies.delete(input.Key)
       return {}
     })
+    return store
   }
+  /** Each DELETE sent, as its key and the ETag it was conditional on. */
+  const conditionalDeletes = () =>
+    s3Mock.commandCalls(DeleteObjectCommand).map((call) => [call.args[0].input.Key, call.args[0].input.IfMatch])
 
   it('removes the copy another version published when the cleaner refuses the file or it is too large', async () => {
     published(OLD_AUDIO)
@@ -459,6 +575,7 @@ describe('S3 asset store: voice notes and videos', () => {
       upload: new Promise((resolve) => (finishUpload = resolve)),
       onPut: (key) => key.endsWith('.thumb.jpg') && posterStored(),
     })
+    s3Mock.on(GetObjectTaggingCommand, { Bucket: 'assets' }).resolves({ TagSet: [] })
     s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 100 })
     s3Mock.on(GetObjectCommand, { Bucket: 'assets', Key: 'raw' }).resolves({ Body: body(fixture('clip-cover.mp4')) })
     // this publish cannot read the original, and fails once the other one has put its poster
@@ -590,6 +707,7 @@ describe('S3 asset store: voice notes and videos', () => {
         err: expect.stringContaining('corrupt header'),
       }),
     ])
+    expect(s3Mock.commandCalls(PutObjectTaggingCommand)).toHaveLength(0)
   })
 
   it('removes the poster another version stored when the new copy has none', async () => {
@@ -607,6 +725,449 @@ describe('S3 asset store: voice notes and videos', () => {
         msg: 'stale media removed',
         removed: ['trips/t/assets/ev.jpg', 'trips/t/assets/ev.thumb.jpg'],
       }),
+    ])
+  })
+
+  const CURRENT_AUDIO = { v: MEDIA_PIPELINE_VERSION, d: '3' }
+  const CURRENT_POSTER = { v: MEDIA_PIPELINE_VERSION, w: '320', h: '240' }
+  const CURRENT_VIDEO = { ...OLD_VIDEO, v: MEDIA_PIPELINE_VERSION }
+  /** What an event publishes from `CURRENT_VIDEO` under `trips/t/assets/ev.mp4` when its poster is incomplete. */
+  const VIDEO_WITHOUT_POSTER = {
+    media: { kind: 'video', src: 'assets/ev.mp4', durationSec: 3, w: 320, h: 240 },
+    poster: null,
+  }
+
+  it('deletes a stale copy that is unchanged since its read, on the ETag of that read', async () => {
+    const web = new Map([['trips/t/assets/ev.m4a', OLD_AUDIO]])
+    memoryWebBucket(web)
+    original(Buffer.from('not a recording'))
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/t', 'ev', 'raw', 'audio')).resolves.toBeNull()
+    expect(conditionalDeletes()).toEqual([['trips/t/assets/ev.m4a', etagOf(oldBytes('trips/t/assets/ev.m4a'))]])
+    expect(web.size).toBe(0)
+    expect(lines.map((line) => [line.msg, line.removed])).toEqual([
+      ['stale media removed', ['trips/t/assets/ev.m4a']],
+      ['media publish failed — event publishes without its file', undefined],
+    ])
+  })
+
+  it('keeps a stale copy that another publish of this version replaced with other bytes before the delete, and publishes the new copy', async () => {
+    const web = new Map([['trips/t/assets/ev.m4a', OLD_AUDIO]])
+    memoryWebBucket(web, { beforeDelete: (key, store) => store(key, CURRENT_AUDIO, NEW_BYTES) })
+    unreachableOriginal()
+    const audio = storeWithLog()
+
+    await expect(audio.store.publishMedia!('trips/t', 'ev', 'raw', 'audio')).resolves.toEqual({
+      media: { kind: 'audio', src: 'assets/ev.m4a', durationSec: 3 },
+      poster: null,
+    })
+    expect(web.get('trips/t/assets/ev.m4a')).toEqual(CURRENT_AUDIO)
+    // read to find it stale, again before the delete, and once more after the 412
+    expect(reads()).toBe(3)
+    expect(audio.lines.map((line) => line.msg)).toEqual([
+      'media publish failed — event publishes the copy another publish stored',
+    ])
+
+    // the other publish stores a whole video set after this one deleted the old poster
+    s3Mock.reset()
+    const set = oldVideoSet()
+    memoryWebBucket(set, {
+      beforeDelete: (key, store) => {
+        if (!key.endsWith('.mp4')) return
+        store('trips/t/assets/ev.jpg', CURRENT_POSTER, NEW_BYTES)
+        store('trips/t/assets/ev.thumb.jpg', CURRENT_POSTER, NEW_BYTES)
+        store(key, { ...OLD_VIDEO, v: MEDIA_PIPELINE_VERSION }, NEW_BYTES)
+      },
+    })
+    unreachableOriginal()
+    const video = storeWithLog()
+
+    await expect(video.store.publishMedia!('trips/t', 'ev', 'raw', 'video')).resolves.toEqual({
+      media: { kind: 'video', src: 'assets/ev.mp4', durationSec: 3, w: 320, h: 240 },
+      poster: { src: 'assets/ev.jpg', thumb: 'assets/ev.thumb.jpg', w: 320, h: 240 },
+    })
+    expect([...set.keys()].sort()).toEqual([
+      'trips/t/assets/ev.jpg',
+      'trips/t/assets/ev.mp4',
+      'trips/t/assets/ev.thumb.jpg',
+    ])
+    for (const metadata of set.values()) expect(metadata.v).toBe(MEDIA_PIPELINE_VERSION)
+    expect(video.lines.map((line) => [line.msg, line.removed])).toEqual([
+      ['stale media removed', ['trips/t/assets/ev.jpg', 'trips/t/assets/ev.thumb.jpg']],
+      ['media publish failed — event publishes the copy another publish stored', undefined],
+    ])
+  })
+
+  it('keeps a stale file whose delete meets a write of the same key, and publishes the copy that write stored', async () => {
+    const web = new Map([['trips/t/assets/ev.m4a', OLD_AUDIO]])
+    memoryWebBucket(web, {
+      beforeDelete: (key, store) => store(key, CURRENT_AUDIO, NEW_BYTES),
+      deleteFault: () => conditionalConflict(),
+    })
+    unreachableOriginal()
+    const audio = storeWithLog()
+
+    await expect(audio.store.publishMedia!('trips/t', 'ev', 'raw', 'audio')).resolves.toEqual({
+      media: { kind: 'audio', src: 'assets/ev.m4a', durationSec: 3 },
+      poster: null,
+    })
+    expect(web.get('trips/t/assets/ev.m4a')).toEqual(CURRENT_AUDIO)
+    expect(audio.lines.map((line) => line.msg)).toEqual([
+      'media publish failed — event publishes the copy another publish stored',
+    ])
+
+    // a poster JPEG that another publish is writing stays, and the removal goes on
+    s3Mock.reset()
+    const set = oldVideoSet()
+    memoryWebBucket(set, {
+      beforeDelete: (key, store) => key.endsWith('/ev.jpg') && store(key, CURRENT_POSTER, NEW_BYTES),
+      deleteFault: (key) => (key.endsWith('/ev.jpg') ? conditionalConflict() : undefined),
+    })
+    unreachableOriginal()
+    const video = storeWithLog()
+
+    await expect(video.store.publishMedia!('trips/t', 'ev', 'raw', 'video')).resolves.toBeNull()
+    expect([...set.entries()]).toEqual([['trips/t/assets/ev.jpg', CURRENT_POSTER]])
+    expect(video.lines.map((line) => [line.msg, line.removed])).toEqual([
+      ['stale media removed', ['trips/t/assets/ev.thumb.jpg', 'trips/t/assets/ev.mp4']],
+      ['media publish failed — event publishes without its file', undefined],
+    ])
+  })
+
+  it('reports nothing removed when another publish deleted the stale copy first', async () => {
+    for (const gone of [noSuchKey, notFound]) {
+      s3Mock.reset()
+      const web = new Map([['trips/t/assets/ev.m4a', OLD_AUDIO]])
+      memoryWebBucket(web, { beforeDelete: (key) => web.delete(key), deleteFault: gone })
+      unreachableOriginal()
+      const { store, lines } = storeWithLog()
+
+      await expect(store.publishMedia!('trips/t', 'ev', 'raw', 'audio'), gone.name).resolves.toBeNull()
+      expect(lines.map((line) => line.msg), gone.name).toEqual([
+        'media publish failed — event publishes without its file',
+      ])
+    }
+  })
+
+  it('reuses a video from its metadata only while both poster JPEGs of this version are in the bucket', async () => {
+    for (const [poster, jpegs] of [
+      ['a missing thumb', [['trips/t/assets/ev.jpg', CURRENT_POSTER]]],
+      [
+        'a JPEG from another version',
+        [
+          ['trips/t/assets/ev.jpg', { ...CURRENT_POSTER, v: '0' }],
+          ['trips/t/assets/ev.thumb.jpg', CURRENT_POSTER],
+        ],
+      ],
+    ] as const) {
+      s3Mock.reset()
+      const web = new Map<string, Record<string, string>>([['trips/t/assets/ev.mp4', CURRENT_VIDEO], ...jpegs])
+      memoryWebBucket(web)
+      original(fixture('clip-cover.mp4'))
+
+      await expect(storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', 'video'), poster).resolves.toMatchObject({
+        poster: { src: 'assets/ev.jpg', thumb: 'assets/ev.thumb.jpg', w: 320, h: 240 },
+      })
+      // the original is cleaned again, and the whole set stored
+      expect(s3Mock.commandCalls(GetObjectCommand), poster).toHaveLength(1)
+      expect(puts().map((put) => put.Key), poster).toEqual([
+        'trips/t/assets/ev.jpg',
+        'trips/t/assets/ev.thumb.jpg',
+        'trips/t/assets/ev.mp4',
+      ])
+      for (const metadata of web.values()) expect(metadata.v, poster).toBe(MEDIA_PIPELINE_VERSION)
+    }
+  })
+
+  it('keeps a video of this version whose poster is incomplete when no copy is made, and publishes it without a poster', async () => {
+    const mp4 = 'trips/t/assets/ev.mp4'
+    const jpg = 'trips/t/assets/ev.jpg'
+    const thumb = 'trips/t/assets/ev.thumb.jpg'
+    const copyStored = 'media publish failed — event publishes the copy another publish stored'
+    const refusedOriginal = (): void => void original(fixture('clip-hevc.mov'), undefined, new Map([['raw', [REFUSED]]]))
+    // the removal deletes only a JPEG of another version, and the video stays
+    const cases: [string, [string, Record<string, string>][], () => void, string[], string[]][] = [
+      ['a missing JPEG', [[thumb, CURRENT_POSTER]], unreachableOriginal, [], [copyStored]],
+      [
+        'a JPEG from another version',
+        [[jpg, { ...CURRENT_POSTER, v: '0' }], [thumb, CURRENT_POSTER]],
+        unreachableOriginal,
+        [jpg],
+        ['stale media removed', copyStored],
+      ],
+      ['a file refused earlier', [[thumb, CURRENT_POSTER]], refusedOriginal, [], []],
+    ]
+    for (const [poster, jpegs, seedOriginal, removed, messages] of cases) {
+      s3Mock.reset()
+      const web = new Map<string, Record<string, string>>([[mp4, CURRENT_VIDEO], ...jpegs])
+      memoryWebBucket(web)
+      seedOriginal()
+      const { store, lines } = storeWithLog()
+
+      await expect(store.publishMedia!('trips/t', 'ev', 'raw', 'video'), poster).resolves.toEqual(VIDEO_WITHOUT_POSTER)
+      expect(deletes(), poster).toEqual(removed)
+      expect([...web.keys()].sort(), poster).toEqual([mp4, thumb])
+      expect(lines.map((line) => line.msg), poster).toEqual(messages)
+    }
+  })
+
+  it('stores the set again after a removal deleted the poster that another publish put with the same bytes', async () => {
+    const jpg = 'trips/t/assets/ev.jpg'
+    const thumb = 'trips/t/assets/ev.thumb.jpg'
+    const mp4 = 'trips/t/assets/ev.mp4'
+    // The other publish puts its poster between this one's read of the old
+    // poster and its delete, and its video either after this publish or
+    // before this one reads the video again. A video of this version that
+    // the read finds stays, and the event publishes it without a poster.
+    for (const [when, atTheDelete, afterwards, removed, files] of [
+      ['its video after this publish', [jpg, thumb], [mp4], [jpg, mp4], null],
+      ['its video before this publish reads it again', [jpg, thumb, mp4], [], [jpg], VIDEO_WITHOUT_POSTER],
+    ] as const) {
+      s3Mock.reset()
+      const web = new Map<string, Record<string, string>>()
+      const bodies = new Map<string, Uint8Array>()
+      let race = (_key: string): void => {}
+      const store = memoryWebBucket(web, { bodies, beforeDelete: (key) => race(key) })
+      s3Mock.on(GetObjectTaggingCommand, { Bucket: 'assets' }).resolves({ TagSet: [] })
+      s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 100 })
+      s3Mock.on(GetObjectCommand, { Bucket: 'assets', Key: 'raw' }).resolves({ Body: body(fixture('clip-cover.mp4')) })
+      s3Mock.on(GetObjectCommand, { Bucket: 'assets', Key: 'raw-unreachable' }).rejects(passingFault())
+
+      // the set this version stores, then the same bytes marked as another version's
+      await storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', 'video')
+      const current = new Map([...web].map(([key, metadata]) => [key, { metadata, bytes: bodies.get(key)! }] as const))
+      const storeCurrent = (key: string): void => store(key, current.get(key)!.metadata, current.get(key)!.bytes)
+      for (const [key, metadata] of web) web.set(key, { ...metadata, v: '0' })
+
+      race = (key) => key === jpg && atTheDelete.forEach(storeCurrent)
+      const removal = storeWithLog()
+      await expect(removal.store.publishMedia!('trips/t', 'ev', 'raw-unreachable', 'video'), when).resolves.toEqual(files)
+      // S3 compares bytes, so the delete of the old poster took the poster of this version
+      expect(removal.lines[0], when).toMatchObject({ msg: 'stale media removed', removed })
+      afterwards.forEach(storeCurrent)
+
+      // the next publish finds the poster missing and cleans the original again
+      s3Mock.resetHistory()
+      await expect(storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', 'video'), when).resolves.toMatchObject({
+        poster: { src: 'assets/ev.jpg', thumb: 'assets/ev.thumb.jpg', w: 320, h: 240 },
+      })
+      expect(s3Mock.commandCalls(GetObjectCommand), when).toHaveLength(1)
+      expect([...web.keys()].sort(), when).toEqual([jpg, mp4, thumb])
+      for (const metadata of web.values()) expect(metadata.v, when).toBe(MEDIA_PIPELINE_VERSION)
+    }
+  })
+
+  /** Each request this store sent, in order, as `<operation> <bucket>`. */
+  const requests = (): string[] =>
+    s3Mock.calls().map((call) => {
+      const command = call.args[0] as unknown as { constructor: { name: string }; input: { Bucket: string } }
+      return `${command.constructor.name.replace(/Command$/, '')} ${command.input.Bucket}`
+    })
+
+  it("records a refusal in the original's tags, and a later publish leaves the original unread and logs below warning level", async () => {
+    const tooLarge = `the original is ${MAX_MEDIA_BYTES + 1} bytes, over the limit of ${MAX_MEDIA_BYTES}`
+    for (const [name, size, kind, reason, reads] of [
+      [
+        'clip-hevc.mov',
+        undefined,
+        'video',
+        'cannot copy the video track (hvc1, cannot_copy)',
+        ['HeadObject assets', 'GetObject assets'],
+      ],
+      ['tone.m4a', MAX_MEDIA_BYTES + 1, 'audio', tooLarge, ['HeadObject assets']],
+    ] as const) {
+      s3Mock.reset()
+      published()
+      const tags = original(fixture(name), size)
+      const first = storeWithLog()
+      await expect(first.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', kind)).resolves.toBeNull()
+      // the tags are read before the original, and the refusal is added to them
+      expect(requests()).toEqual(['HeadObject web', 'GetObjectTagging assets', ...reads, 'PutObjectTagging assets'])
+      expect(tags.get('raw')).toEqual([REFUSED])
+      expect(first.lines.map((line) => [line.level, line.msg, line.err])).toEqual([
+        ['warn', 'media publish failed — event publishes without its file', `MediaRejected: ${reason}`],
+      ])
+
+      s3Mock.resetHistory()
+      const later = storeWithLog()
+      await expect(later.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', kind)).resolves.toBeNull()
+      expect(requests()).toEqual(['HeadObject web', 'GetObjectTagging assets'])
+      expect(later.lines).toEqual([
+        {
+          level: 'info',
+          component: 'publisher',
+          msg: 'media refused earlier — event publishes without its file',
+          time: expect.any(String),
+          pageDir: 'trips/trip-1',
+          eventId: 'ev-1',
+          s3Key: 'raw',
+          kind,
+        },
+      ])
+    }
+  })
+
+  it("keeps the original's other tags, and cleans again a file that another pipeline version refused", async () => {
+    const PROJECT = { Key: 'project', Value: 'wandering-os' }
+    const OLD_REFUSAL = { Key: 'wos-media-refused', Value: '0' }
+    published()
+    const tags = original(Buffer.from('not a recording'), undefined, new Map([['raw', [PROJECT, OLD_REFUSAL]]]))
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(1)
+    expect(tags.get('raw')).toEqual([PROJECT, REFUSED])
+
+    // a file that this version accepts is published, and its tags stay as they were
+    s3Mock.reset()
+    published()
+    s3Mock.on(PutObjectCommand).resolves({})
+    const accepted = original(fixture('tone.m4a'), undefined, new Map([['raw', [OLD_REFUSAL]]]))
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toMatchObject({
+      media: { kind: 'audio', durationSec: 3 },
+    })
+    expect(s3Mock.commandCalls(PutObjectTaggingCommand)).toHaveLength(0)
+    expect(accepted.get('raw')).toEqual([OLD_REFUSAL])
+  })
+
+  it('records nothing for a failure that is not a refusal', async () => {
+    const failures: [string, () => void][] = [
+      ['an S3 error on the download', () => s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).rejects(passingFault())],
+      [
+        'a connection that drops during the download',
+        () =>
+          s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).resolves({
+            Body: {
+              transformToByteArray: async () => {
+                throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+              },
+            } as never,
+          }),
+      ],
+      [
+        'a copy that holds a box outside the allowlist',
+        () => {
+          const init = Conversion.init
+          vi.spyOn(Conversion, 'init').mockImplementation((options) =>
+            init.call(Conversion, { ...options, tags: (tags) => tags }),
+          )
+        },
+      ],
+    ]
+    for (const [failure, inject] of failures) {
+      s3Mock.reset()
+      published()
+      const tags = original(fixture('clip-h264.mov'))
+      inject()
+      try {
+        const { store, lines } = storeWithLog()
+        await expect(store.publishMedia!('trips/trip-1', 'ev-2', 'raw', 'video'), failure).resolves.toBeNull()
+        expect(lines.map((line) => line.msg), failure).toEqual(['media publish failed — event publishes without its file'])
+        expect(s3Mock.commandCalls(PutObjectTaggingCommand), failure).toHaveLength(0)
+        expect(tags.size, failure).toBe(0)
+      } finally {
+        vi.restoreAllMocks()
+      }
+    }
+  })
+
+  it('leaves the original unread when its tags cannot be read', async () => {
+    published()
+    original(fixture('tone.m4a'))
+    s3Mock.on(GetObjectTaggingCommand, { Bucket: 'assets' }).rejects(passingFault())
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(requests()).toEqual(['HeadObject web', 'GetObjectTagging assets'])
+    expect(lines.map((line) => [line.msg, line.err])).toEqual([
+      [
+        'media publish failed — event publishes without its file',
+        'InternalError: We encountered an internal error. Please try again.',
+      ],
+    ])
+  })
+
+  it('a failed tag write says that the next publish reads the file again, and the publish goes on as before', async () => {
+    published(OLD_AUDIO)
+    original(Buffer.from('not a recording'))
+    s3Mock
+      .on(PutObjectTaggingCommand, { Bucket: 'assets' })
+      .rejects(Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    // the copy another version stored is removed all the same
+    expect(deletes()).toEqual(['trips/trip-1/assets/ev-1.m4a'])
+    expect(lines).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'media refusal not recorded — the next publish reads the file again',
+        pageDir: 'trips/trip-1',
+        eventId: 'ev-1',
+        s3Key: 'raw',
+        kind: 'audio',
+        err: 'AccessDenied: Access Denied',
+      }),
+      expect.objectContaining({ level: 'warn', msg: 'stale media removed' }),
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'media publish failed — event publishes without its file',
+        err: expect.stringMatching(/^MediaRejected: unreadable file: /),
+      }),
+    ])
+  })
+
+  it('removes the copy another version stored for a file refused earlier, and publishes a copy of this version', async () => {
+    published(OLD_AUDIO)
+    original(fixture('tone.m4a'), undefined, new Map([['raw', [REFUSED]]]))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    const refused = storeWithLog()
+    await expect(refused.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(deletes()).toEqual(['trips/trip-1/assets/ev-1.m4a'])
+    expect(s3Mock.commandCalls(HeadObjectCommand, { Bucket: 'assets' })).toHaveLength(0)
+    expect(refused.lines.map((line) => [line.level, line.msg])).toEqual([
+      ['warn', 'stale media removed'],
+      ['info', 'media refused earlier — event publishes without its file'],
+    ])
+
+    // another publish stored a copy of this version since the first read, which the event publishes
+    s3Mock.reset()
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'web' })
+      .resolvesOnce({ Metadata: OLD_AUDIO })
+      .resolves({ Metadata: { v: MEDIA_PIPELINE_VERSION, d: '3' } })
+    original(fixture('tone.m4a'), undefined, new Map([['raw', [REFUSED]]]))
+    const stored = storeWithLog()
+    await expect(stored.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toEqual({
+      media: { kind: 'audio', src: 'assets/ev-1.m4a', durationSec: 3 },
+      poster: null,
+    })
+    expect(deletes()).toEqual([])
+    expect(stored.lines).toEqual([])
+  })
+
+  it('fails the publish, naming the event, when the copy another version stored for a file refused earlier cannot be removed', async () => {
+    const web = oldVideoSet()
+    const slowDown = Object.assign(new Error('Please reduce your request rate.'), { name: 'SlowDown' })
+    memoryWebBucket(web, { deleteFault: (key) => (key.endsWith('/ev.jpg') ? slowDown : undefined) })
+    original(fixture('clip-hevc.mov'), undefined, new Map([['raw', [REFUSED]]]))
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/t', 'ev', 'raw', 'video')).rejects.toThrow('Please reduce your request rate.')
+    // the stale video stays, so the next publish finishes the removal
+    expect(web.get('trips/t/assets/ev.mp4')).toEqual(OLD_VIDEO)
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
+    expect(lines).toEqual([
+      {
+        level: 'info',
+        component: 'publisher',
+        msg: 'media refused earlier — event publishes without its file',
+        time: expect.any(String),
+        pageDir: 'trips/t',
+        eventId: 'ev',
+        s3Key: 'raw',
+        kind: 'video',
+      },
     ])
   })
 })

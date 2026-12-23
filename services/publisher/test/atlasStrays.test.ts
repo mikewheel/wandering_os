@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   createLogger,
   createMemoryRevisionStore,
+  tripStartStored,
+  withheldReason,
   type Envelope,
   type GraphClient,
+  type TripVisibilityState,
   type WithheldReason,
 } from '@wos/shared'
-import { atlasSchema, type PublishedAsset } from '../src/schema.js'
+import { atlasSchema, type AtlasTrip, type PublishedAsset } from '../src/schema.js'
 import {
   createArchiveStraySource,
   createArchiveTripLister,
@@ -15,6 +18,7 @@ import {
   createGraphTripLister,
   strayEventsFromEnvelopes,
   type ArchiveReader,
+  type StrayEvent,
 } from '../src/source.js'
 import {
   ATLAS_ASSET_DIR,
@@ -22,6 +26,7 @@ import {
   ATLAS_KEY,
   publishAtlasStrays,
   rebuildAtlas,
+  upsertAtlasTrip,
   type AtlasStrayPorts,
 } from '../src/atlas.js'
 import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY } from '../src/tripsIndex.js'
@@ -93,6 +98,7 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
             id: eid(1),
             type: 'note',
             createdAt: at(60),
+            seq: 'a1',
             text: 'stray 1',
             lat: 37.7833,
             lon: -122.4021,
@@ -107,7 +113,7 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     }
     const rows = await createGraphStraySource(graph).loadStrays()
     expect(rows).toEqual([
-      { id: eid(1), type: 'note', t: at(60), text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
+      { id: eid(1), type: 'note', t: at(60), seq: 'a1', text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
     ])
     expect(queries[0]!.cypher).toContain('INCLUDES')
     // Synthetic (smoke) nodes are excluded in the query itself so they never
@@ -117,15 +123,38 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     expect((queries[0]!.params as { types: string[] }).types).not.toContain('llm_exchange')
   })
 
+  it('both sources name the question a stray reply answers, so a delete of the question takes it along', async () => {
+    const reply = { id: eid(9), type: 'bot_reply', createdAt: at(90), text: 'On the pier.', lat: null, lon: null, s3Key: null }
+    let cypher = ''
+    const graph: GraphClient = {
+      read: async (query) => {
+        cypher = query
+        return [{ ...reply, replyTo: eid(8) }]
+      },
+      transaction: async () => {
+        throw new Error('read-only')
+      },
+      close: async () => {},
+    }
+    const [fromGraph] = await createGraphStraySource(graph).loadStrays()
+    expect(cypher).toContain('REPLIES_TO')
+    expect(fromGraph).toMatchObject({ id: eid(9), replyTo: eid(8) })
+
+    const [fromArchive] = strayEventsFromEnvelopes([
+      makeEnvelope({ eventId: eid(9), type: 'bot_reply', tripId: null, text: 'On the pier.', createdAt: at(90), meta: { replyTo: eid(8) } }),
+    ])
+    expect(fromArchive).toMatchObject({ id: eid(9), replyTo: eid(8) })
+  })
+
   it('both sources keep untripped videos now that video is a published type', async () => {
     const rows = strayEventsFromEnvelopes([
       makeEnvelope({
-        eventId: eid(7), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(60),
+        eventId: eid(7), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(60), seq: 'a7',
         meta: { s3Key: 'assets/ferry.mp4', lat: 37.7955, lon: -122.3937 },
       }),
     ])
     expect(rows).toEqual([
-      { id: eid(7), type: 'video', t: at(60), text: 'Ferry leaving', lat: 37.7955, lon: -122.3937, s3Key: 'assets/ferry.mp4' },
+      { id: eid(7), type: 'video', t: at(60), seq: 'a7', text: 'Ferry leaving', lat: 37.7955, lon: -122.3937, s3Key: 'assets/ferry.mp4' },
     ])
 
     let params: unknown
@@ -427,6 +456,92 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
     expect(second.changed).toBe(false)
     expect(ports.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
   })
+
+  describe("the bot's reply to a stray question", () => {
+    const question = strayNote(1, { text: '@bot where am I?' })
+    const replyTo = (id: string) =>
+      makeEnvelope({
+        eventId: eid(2), type: 'bot_reply', tripId: null, text: 'On the pier.', createdAt: at(70), meta: { replyTo: id },
+      })
+    const publishedStrays = async (ports: ReturnType<typeof strayPorts>) => {
+      await publishAtlasStrays(ports)
+      return atlasSchema.parse(ports.writer.files.get(ATLAS_KEY)).strays
+    }
+
+    it('names the question, and no other stray has the key', async () => {
+      const strays = await publishedStrays(strayPorts([question, replyTo(eid(1)), strayNote(3)]))
+      expect(strays.map((stray) => [stray.eventId, stray.replyTo])).toEqual([
+        [eid(1), undefined],
+        [eid(2), eid(1)],
+        [eid(3), undefined],
+      ])
+      expect(strays.map((stray) => 'replyTo' in stray)).toEqual([false, true, false])
+    })
+
+    it('names it by the id the atlas lists, in whichever case the reply wrote it', async () => {
+      const id = '7C1FACAC-6669-8141-8C85-F63BE14B15BB'
+      const strays = await publishedStrays(strayPorts([{ ...question, eventId: id }, replyTo(id.toLowerCase())]))
+      expect(strays[1]!.replyTo).toBe(id)
+    })
+
+    it.each<[string, Envelope[]]>([
+      ['a trip', [{ ...question, tripId: 'test-trip-1' }]],
+      ['a trip that is held', [
+        makeEnvelope({ eventId: eid(5), type: 'trip_start', tripId: 'test-held', text: 'L', createdAt: at(0), meta: { publishWhileLive: false } }),
+        { ...question, tripId: 'test-held' },
+      ]],
+      ['a type that is not published', [{ ...question, type: 'llm_exchange' }]],
+      ['no source', []],
+    ])('does not name a question of %s', async (_where, envelopes) => {
+      const ports = strayPorts([...envelopes, replyTo(eid(1)), strayNote(3)])
+      const strays = await publishedStrays(ports)
+      expect(strays.map((stray) => stray.eventId)).toEqual([eid(2), eid(3)])
+      expect(strays[0]).not.toHaveProperty('replyTo')
+      expect(JSON.stringify(ports.writer.files.get(ATLAS_KEY))).not.toContain(eid(1))
+    })
+
+    it('leaves with a deleted question, and does not name one that only the source knows is gone', async () => {
+      const revisions = createMemoryRevisionStore()
+      const ports = strayPorts([question, replyTo(eid(1))], { loadRevisions: (tripId) => revisions.list(tripId) })
+      expect(await publishedStrays(ports)).toHaveLength(2)
+      await revisions.record(
+        makeEnvelope({ eventId: eid(802), type: 'event_delete', tripId: null, createdAt: at(900), meta: { targetEventId: eid(1) } }),
+      )
+      expect(await publishedStrays(ports)).toEqual([])
+
+      // the graph has dropped the question, and the ledger has no delete of it
+      const reply: StrayEvent = {
+        id: eid(2), type: 'bot_reply', t: at(70), seq: null, text: 'On the pier.', lat: null, lon: null, s3Key: null, replyTo: eid(1),
+      }
+      const strays = await publishedStrays(strayPorts([], { strays: { loadStrays: async () => [reply] } }))
+      expect(strays).toHaveLength(1)
+      expect(strays[0]).not.toHaveProperty('replyTo')
+    })
+
+    it('is the only stray that names one, whatever the source gives the others', async () => {
+      const [asked, answer] = strayEventsFromEnvelopes([question, replyTo(eid(1))])
+      const note: StrayEvent = { ...asked!, id: eid(3), replyTo: eid(1) }
+      const strays = await publishedStrays(
+        strayPorts([], { strays: { loadStrays: async () => [asked!, answer!, note] } }),
+      )
+      expect(strays.filter((stray) => stray.replyTo !== undefined).map((stray) => stray.eventId)).toEqual([eid(2)])
+    })
+
+    it('keeps the name through a publish of a trip, and a second run writes nothing', async () => {
+      const ports = strayPorts([question, replyTo(eid(1))])
+      const strays = await publishedStrays(ports)
+      expect((await publishAtlasStrays(ports)).changed).toBe(false)
+
+      const trip: AtlasTrip = {
+        id: 'test-trip-1', name: 'A · Jul 2026', status: 'live', startedAt: at(0), endedAt: null,
+        bbox: null, route: null, counts: { events: 1, photos: 0 },
+      }
+      const { atlas } = upsertAtlasTrip(ports.writer.files.get(ATLAS_KEY), trip.id, trip, at(1000))
+      expect(atlas.strays).toEqual(strays)
+      expect(atlas.strays[1]!.replyTo).toBe(eid(1))
+      expect(upsertAtlasTrip(atlas, trip.id, trip, at(2000)).changed).toBe(false)
+    })
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -560,5 +675,73 @@ describe('rebuildAtlas (CLI backfill)', () => {
       throw new Error('ledger read throttled')
     }
     await expect(rebuildAtlas(ports)).rejects.toThrow('ledger read throttled')
+  })
+
+  describe('a trip whose trip_start is not stored', () => {
+    const EARLY = 'test-early'
+    const earlyNote = makeEnvelope({
+      eventId: eid(18), type: 'note', tripId: EARLY, text: 'sent before the trip_start', createdAt: at(300),
+    })
+    /** A rebuild over the graph's trips, with the ledger row of the early one as given. */
+    const rebuild = async (rowOf: () => TripVisibilityState | undefined, index?: unknown) => {
+      const { ports, writer } = world([earlyNote])
+      if (index) await writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
+      const lines: Record<string, unknown>[] = []
+      await rebuildAtlas({
+        ...ports,
+        withheldReason: async (tripId) =>
+          tripId === EARLY ? withheldReason(rowOf()) : (withheld[tripId] ?? null),
+        tripStarted: async (tripId) => tripId !== EARLY || tripStartStored(rowOf()),
+        log: createLogger('test', (line) => lines.push(JSON.parse(line) as Record<string, unknown>)),
+      })
+      return {
+        trips: atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips.map((trip) => trip.id),
+        aboutEarly: lines.filter((line) => line.tripId === EARLY).map((line) => line.msg),
+      }
+    }
+
+    it.each([
+      ['no row', undefined],
+      ['a row of the graph-writer', {}],
+    ])('is left out and logged, with %s in the ledger', async (_, row) => {
+      expect(await rebuild(() => row)).toEqual({
+        trips: ['test-a'],
+        aboutEarly: ['atlas rebuild skipped a trip without a trip_start'],
+      })
+    })
+
+    it('is listed once its trip_start is stored', async () => {
+      expect(await rebuild(() => ({ startedAt: at(290) }))).toEqual({
+        trips: [EARLY, 'test-a'],
+        aboutEarly: [],
+      })
+    })
+
+    it('is listed when it has been published', async () => {
+      const index = {
+        trips: [{ id: EARLY, name: EARLY, status: 'live', startedAt: at(300), endedAt: null }],
+      }
+      expect(await rebuild(() => undefined, index)).toEqual({ trips: [EARLY, 'test-a'], aboutEarly: [] })
+    })
+
+    it('stays out when the trip_start and its hold are stored between the two reads of the ledger', async () => {
+      const rows = [undefined, { startedAt: at(290), publishWhileLive: false }]
+      expect((await rebuild(() => rows.shift())).trips).toEqual(['test-a'])
+    })
+
+    it('is left out without a word when it is withheld', async () => {
+      expect(await rebuild(() => ({ visibility: 'hidden', deletedAt: at(310) }))).toEqual({
+        trips: ['test-a'],
+        aboutEarly: [],
+      })
+    })
+
+    it('a failing read of the trip_start fails the rebuild', async () => {
+      const { ports } = world([earlyNote])
+      const tripStarted = async () => {
+        throw new Error('ledger read throttled')
+      }
+      await expect(rebuildAtlas({ ...ports, tripStarted })).rejects.toThrow('ledger read throttled')
+    })
   })
 })

@@ -1,6 +1,6 @@
 # Infrastructure
 
-AWS CDK (TypeScript) code for everything Wandering OS runs in AWS: ten CloudFormation stacks in one account, region `us-east-1`. Two services live outside AWS and are reached over the internet with credentials held here: the Kafka cluster (Confluent Cloud, Basic), defined in Terraform in [confluent/](confluent/README.md), and the graph database (Neo4j AuraDB).
+AWS CDK (TypeScript) code for everything Wandering OS runs in AWS: eleven CloudFormation stacks in one account, region `us-east-1`. Two services live outside AWS and are reached over the internet with credentials held here: the Kafka cluster (Confluent Cloud, Basic), defined in Terraform in [confluent/](confluent/README.md), and the graph database (Neo4j AuraDB).
 
 ![Containers: capture flow, consumer fan-out, reader flow and bot loop](../docs/diagrams/c4-containers.svg)
 
@@ -20,11 +20,12 @@ AWS CDK (TypeScript) code for everything Wandering OS runs in AWS: ten CloudForm
 | [WosBusStack](docs/wos-bus-stack.md) | Kafka credentials, dead-letter queue, archiver | Core |
 | [WosGraphStack](docs/wos-graph-stack.md) | Graph credentials (or a Neptune cluster), graph-writer | Core, Bus |
 | [WosMcpStack](docs/wos-mcp-stack.md) | MCP server for AI clients | Core, Graph |
-| [WosWebStack](docs/wos-web-stack.md) | CloudFront, site bucket, WAF, publisher, live-publisher and its one-minute schedule | Dns, Core, Bus, Graph, Mcp |
+| [WosWebStack](docs/wos-web-stack.md) | CloudFront with the site's security headers, site bucket, WAF, publisher, live-publisher and its one-minute schedule | Dns, Core, Bus, Graph, Mcp |
 | [WosApiStack](docs/wos-api-stack.md) | HTTP API the phone calls | Dns, Core, Bus, Web |
 | [WosBotStack](docs/wos-bot-stack.md) | `@bot` responder | Core, Bus, Graph, Api |
 | [WosFlinkStack](docs/wos-flink-stack.md) | Managed Flink application | Core, Bus |
 | [WosCiStack](docs/wos-ci-stack.md) | GitHub OIDC provider and deploy role | Core, Graph |
+| [WosObservabilityStack](docs/wos-observability-stack.md) | CloudWatch dashboard `wos-overview` and the saved Logs Insights query `WosTrace` | Core, Bus, Graph, Mcp, Web, Api, Bot |
 
 ## Helpers in `lib/`
 
@@ -110,4 +111,5 @@ A new always-on resource needs a row in the cost table in [PRD §16.1](../docs/P
 
 1. Create `lib/<name>-stack.ts` and call `applyStandardTags(this)` at the end of the constructor.
 2. Construct it in `makeApp()` and add it to the `WosApp` interface.
-3. Add assertions to [test/synth.test.ts](test/synth.test.ts) and a page in [docs/](docs/README.md).
+3. Add the stack to `templates` and to the tag test in [test/synth.test.ts](test/synth.test.ts), with assertions of its own, and add a page in [docs/](docs/README.md).
+4. Put each new Lambda function or alarm on the dashboard in [WosObservabilityStack](docs/wos-observability-stack.md#adding-a-function-or-an-alarm). The synth tests fail until it is there.

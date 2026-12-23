@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
-import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient, GetCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
   DeleteObjectsCommand,
@@ -42,6 +42,7 @@ const makeDeps = (over: Partial<TripsDeps> = {}): TripsDeps => ({
     webBucket: 'wos-blog',
     distributionId: 'E123EXAMPLE',
     publisherFn: 'WosWebStack-PublisherFn',
+    archiveBucket: 'wos-archive',
   },
   ...over,
 })
@@ -50,6 +51,7 @@ const publishEvent = (token?: string) =>
   apiEvent({
     method: 'POST',
     path: `/v1/trips/${TRIP}/publish`,
+    routeKey: 'POST /v1/trips/{tripId}/publish',
     pathParameters: { tripId: TRIP },
     headers: token ? { authorization: `Bearer ${token}` } : {},
   })
@@ -58,6 +60,24 @@ const deleteEvent = (token?: string) =>
   apiEvent({
     method: 'DELETE',
     path: `/v1/trips/${TRIP}`,
+    routeKey: 'DELETE /v1/trips/{tripId}',
+    pathParameters: { tripId: TRIP },
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+
+const listEvent = (token?: string) =>
+  apiEvent({
+    method: 'GET',
+    path: '/v1/trips',
+    routeKey: 'GET /v1/trips',
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+
+const getEvent = (token?: string) =>
+  apiEvent({
+    method: 'GET',
+    path: `/v1/trips/${TRIP}`,
+    routeKey: 'GET /v1/trips/{tripId}',
     pathParameters: { tripId: TRIP },
     headers: token ? { authorization: `Bearer ${token}` } : {},
   })
@@ -369,7 +389,7 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     // NoSuchKey from beforeEach → no atlas write here)
     s3Mock
       .on(GetObjectCommand, { Bucket: 'wos-blog', Key: 'trips/index.json' })
-      .resolves({ Body: indexBody({ trips: [OTHER_ENTRY, INDEX_ENTRY] }) })
+      .resolves({ ETag: '"index-v1"', Body: indexBody({ trips: [OTHER_ENTRY, INDEX_ENTRY] }) })
     const handler = createTripsHandler(makeDeps())
     expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
 
@@ -381,6 +401,8 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
       Key: 'trips/index.json',
       ContentType: 'application/json',
       CacheControl: 'public, max-age=30',
+      // conditional on the version read, as the publishers write the file
+      IfMatch: '"index-v1"',
     })
     // same pretty-printed + trailing-newline shape the publisher writes
     expect(put.Body).toBe(JSON.stringify({ trips: [OTHER_ENTRY] }, null, 2) + '\n')
@@ -440,6 +462,103 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
       s3Mock.commandCalls(PutObjectCommand).filter((c) => c.args[0].input.Key === ATLAS_KEY),
     ).toHaveLength(0)
   })
+
+  type StoredList = { trips: { id: string }[] }
+  /**
+   * trips/index.json or atlas/data.json as S3 keeps it: every write gives the
+   * file a new ETag, and a write whose If-Match names an older one is refused
+   * with `refusal`. `afterRead` runs after each read, where another writer
+   * would come in between.
+   */
+  const storedList = (
+    key: string,
+    initial: StoredList,
+    { refusal = 'PreconditionFailed', afterRead }: { refusal?: string; afterRead?: () => void } = {},
+  ) => {
+    let version = 1
+    const file = {
+      list: initial,
+      write: (list: StoredList) => {
+        file.list = list
+        version += 1
+      },
+    }
+    s3Mock.on(GetObjectCommand, { Key: key }).callsFake(() => {
+      const read = { ETag: `"v${version}"`, Body: indexBody(file.list) }
+      afterRead?.()
+      return read
+    })
+    s3Mock.on(PutObjectCommand, { Key: key }).callsFake((input: { Body: string; IfMatch?: string }) => {
+      if (input.IfMatch !== undefined && input.IfMatch !== `"v${version}"`) {
+        throw Object.assign(new Error(refusal), { name: refusal })
+      }
+      file.write(JSON.parse(input.Body) as StoredList)
+      return {}
+    })
+    return file
+  }
+
+  const writesOf = (key: string) =>
+    s3Mock.commandCalls(PutObjectCommand).filter((call) => call.args[0].input.Key === key)
+  /** The writes that mark the takedown as complete. */
+  const stamps = () =>
+    ddbMock
+      .commandCalls(UpdateCommand)
+      .filter((call) => call.args[0].input.UpdateExpression?.includes('takedownCompletedAt'))
+
+  it.each([
+    ['trips/index.json', 'PreconditionFailed'],
+    ['trips/index.json', 'ConditionalRequestConflict'],
+    [ATLAS_KEY, 'PreconditionFailed'],
+    [ATLAS_KEY, 'ConditionalRequestConflict'],
+  ])('keeps what another writer adds to %s between the read and the write (%s)', async (key, refusal) => {
+    let rivals = 1
+    const file = storedList(key, { trips: [OTHER_ENTRY, INDEX_ENTRY] }, {
+      refusal,
+      afterRead: () => {
+        if (rivals-- > 0) file.write({ trips: [{ ...OTHER_ENTRY, id: 'new-trip' }, ...file.list.trips] })
+      },
+    })
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+    expect(file.list.trips.map((trip) => trip.id)).toEqual(['new-trip', 'other-trip'])
+  })
+
+  it.each(['trips/index.json', ATLAS_KEY])(
+    'answers 500 without the completion stamp when its write of %s keeps losing, and a retry finishes',
+    async (key) => {
+      let contested = true
+      const file = storedList(key, { trips: [OTHER_ENTRY, INDEX_ENTRY] }, {
+        afterRead: () => {
+          if (contested) file.write(file.list)
+        },
+      })
+      const handler = createTripsHandler(makeDeps())
+      expect((await handler(deleteEvent(OWNER))).statusCode).toBe(500)
+      expect(writesOf(key)).toHaveLength(3)
+      expect(stamps()).toHaveLength(0)
+
+      contested = false
+      ddbMock.on(GetCommand).resolves({ Item: stateItem({ visibility: 'hidden' }) })
+      expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+      expect(file.list.trips.map((trip) => trip.id)).toEqual(['other-trip'])
+      expect(stamps()).toHaveLength(1)
+    },
+  )
+
+  it.each(['trips/index.json', ATLAS_KEY])(
+    'answers 500 without the completion stamp when S3 refuses the write of %s for another reason',
+    async (key) => {
+      storedList(key, { trips: [OTHER_ENTRY, INDEX_ENTRY] })
+      s3Mock
+        .on(PutObjectCommand, { Key: key })
+        .rejects(Object.assign(new Error('Please reduce your request rate.'), { name: 'SlowDown' }))
+      const handler = createTripsHandler(makeDeps())
+      expect((await handler(deleteEvent(OWNER))).statusCode).toBe(500)
+      expect(writesOf(key)).toHaveLength(1)
+      expect(stamps()).toHaveLength(0)
+    },
+  )
 
   it('leaves trips/index.json alone when the trip is not listed (and when absent)', async () => {
     const handler = createTripsHandler(makeDeps())
@@ -597,29 +716,639 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
   })
 })
 
-describe('method guard', () => {
-  it('anything but POST-publish/DELETE is 405', async () => {
+/** A STATE row with the fields the writers keep beside the ones the trip list reads. */
+const fullRow = (tripId: string, over: Record<string, unknown> = {}) => ({
+  pk: `TRIP#${tripId}`,
+  sk: 'STATE',
+  tripId,
+  name: `Trip ${tripId}`,
+  status: 'archived',
+  startedAt: '2026-07-02T15:05:00.000Z',
+  tz: -420,
+  summary: 'Fog, then sun.',
+  lastEventId: 'e-9',
+  lastGeoLat: 37.8,
+  lastGeoLon: -122.4,
+  count_Geo: 120,
+  publishTriggeredAt: '2026-07-06T17:00:00.000Z',
+  ...over,
+})
+
+const RELEASED = '2026-07-05T00:00:00.000Z'
+const ENDED = '2026-07-06T17:00:00.000Z'
+
+const tripIdsOf = (result: { body?: string }) =>
+  (parseBody(result).trips as { tripId: string }[]).map((trip) => trip.tripId)
+
+describe('GET /v1/trips (the owner trip list)', () => {
+  it('401s without a token and 403s a friend token, without reading the ledger', async () => {
     const handler = createTripsHandler(makeDeps())
-    const result = await handler(
-      apiEvent({
-        method: 'GET',
-        path: `/v1/trips/${TRIP}`,
-        pathParameters: { tripId: TRIP },
-        headers: { authorization: `Bearer ${OWNER}` },
-      }),
-    )
-    expect(result.statusCode).toBe(405)
+    expect((await handler(listEvent())).statusCode).toBe(401)
+    const friend = await handler(listEvent(FRIEND))
+    expect(friend.statusCode).toBe(403)
+    expect(parseBody(friend)).toEqual({ error: 'trips are owner-only' })
+    expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(0)
   })
 
-  it('a missing tripId path parameter is a 404, not a crash', async () => {
+  it('lists every trip the ledger has started, newest start first, with only the listed fields', async () => {
+    ddbMock
+      .on(ScanCommand)
+      .resolvesOnce({
+        Items: [
+          fullRow('jun-trip', { name: 'Jun', startedAt: '2026-06-01T09:00:00.000Z', endedAt: '2026-06-04T18:00:00.000Z' }),
+        ],
+        LastEvaluatedKey: { pk: 'TRIP#jun-trip', sk: 'STATE' },
+      })
+      .resolvesOnce({
+        Items: [
+          fullRow('jul-trip', {
+            name: 'Jul',
+            visibility: 'hidden',
+            hiddenAt: '2026-07-06T12:00:00.000Z',
+            takedownCompletedAt: '2026-07-06T12:00:05.000Z',
+          }),
+          fullRow('aug-trip', { name: 'Aug', status: 'live', startedAt: '2026-08-01T14:00:00.000Z', publishWhileLive: false }),
+        ],
+      })
+
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      trips: [
+        { tripId: 'aug-trip', name: 'Aug', startedAt: '2026-08-01T14:00:00.000Z', endedAt: null, status: 'live', withheld: 'held', holdReleasedAt: null },
+        { tripId: 'jul-trip', name: 'Jul', startedAt: '2026-07-02T15:05:00.000Z', endedAt: null, status: 'archived', withheld: 'hidden', holdReleasedAt: null },
+        { tripId: 'jun-trip', name: 'Jun', startedAt: '2026-06-01T09:00:00.000Z', endedAt: '2026-06-04T18:00:00.000Z', status: 'archived', withheld: null, holdReleasedAt: null },
+      ],
+    })
+    expect(ddbMock.commandCalls(ScanCommand).map((call) => call.args[0].input.TableName)).toEqual([
+      'wos-ledger',
+      'wos-ledger',
+    ])
+    // a read: nothing written, nothing published
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0)
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+  })
+
+  it('orders by the time each trip started, whatever offset its start was written with', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        fullRow('utc-1am', { startedAt: '2026-07-03T01:00:00.000Z' }),
+        fullRow('pdt-11pm', { startedAt: '2026-07-02T23:30:00-07:00' }), // 06:30 UTC on Jul 3
+        fullRow('b-same', { startedAt: '2026-06-01T09:00:00.000Z' }),
+        fullRow('a-same', { startedAt: '2026-06-01T09:00:00.000Z' }),
+      ],
+    })
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(tripIdsOf(result)).toEqual(['pdt-11pm', 'utc-1am', 'a-same', 'b-same'])
+  })
+
+  it('leaves out a deleted trip and a trip whose trip_start is not stored', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        fullRow('kept'),
+        fullRow('deleted', { visibility: 'hidden', deletedAt: ENDED }),
+        { tripId: 'deleted-unseen', visibility: 'hidden', deletedAt: ENDED },
+        { tripId: 'early', lastEventId: 'e-1', count_Geo: 12 },
+      ],
+    })
+    expect(tripIdsOf(await createTripsHandler(makeDeps())(listEvent(OWNER)))).toEqual(['kept'])
+  })
+
+  it.each([
+    { trip: 'an ordinary trip', over: {}, withheld: null, holdReleasedAt: null },
+    { trip: 'a hidden trip', over: { visibility: 'hidden' }, withheld: 'hidden', holdReleasedAt: null },
+    { trip: 'a trip published again', over: { visibility: 'visible' }, withheld: null, holdReleasedAt: null },
+    { trip: 'a held trip', over: { status: 'live', publishWhileLive: false }, withheld: 'held', holdReleasedAt: null },
+    {
+      trip: 'a released trip',
+      over: { status: 'live', publishWhileLive: false, holdReleasedAt: RELEASED },
+      withheld: null,
+      holdReleasedAt: RELEASED,
+    },
+    { trip: 'a held trip that ended', over: { publishWhileLive: false, endedAt: ENDED }, withheld: null, holdReleasedAt: null },
+    {
+      trip: 'a held trip that is also hidden',
+      over: { status: 'live', publishWhileLive: false, visibility: 'hidden' },
+      withheld: 'hidden',
+      holdReleasedAt: null,
+    },
+  ])('gives $trip withheld $withheld', async ({ over, withheld, holdReleasedAt }) => {
+    ddbMock.on(ScanCommand).resolves({ Items: [fullRow(TRIP, over)] })
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(parseBody(result).trips).toEqual([expect.objectContaining({ tripId: TRIP, withheld, holdReleasedAt })])
+  })
+
+  it('names a trip without a name by its id, and reads any status but live as archived', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [fullRow(TRIP, { name: undefined, status: undefined })] })
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(parseBody(result).trips).toEqual([expect.objectContaining({ name: TRIP, status: 'archived' })])
+  })
+
+  it('gives an empty list for a ledger without trips', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [] })
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({ trips: [] })
+  })
+
+  it('answers 500 when the ledger cannot be read', async () => {
+    ddbMock.on(ScanCommand).rejects(new Error('throttled'))
+    expect((await createTripsHandler(makeDeps())(listEvent(OWNER))).statusCode).toBe(500)
+  })
+})
+
+describe('GET /v1/trips/{tripId}', () => {
+  it('401s without a token and 403s a friend token, without reading the ledger', async () => {
     const handler = createTripsHandler(makeDeps())
-    const result = await handler(
-      apiEvent({
-        method: 'POST',
-        path: '/v1/trips//publish',
-        headers: { authorization: `Bearer ${OWNER}` },
-      }),
-    )
+    expect((await handler(getEvent())).statusCode).toBe(401)
+    expect((await handler(getEvent(FRIEND))).statusCode).toBe(403)
+    expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0)
+  })
+
+  it('gives the owner the trip with only the listed fields, from a consistent read', async () => {
+    ddbMock.on(GetCommand).resolves({
+      Item: fullRow(TRIP, { name: 'SF · Jul 2026', status: 'live', publishWhileLive: false, holdReleasedAt: RELEASED }),
+    })
+    const result = await createTripsHandler(makeDeps())(getEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      tripId: TRIP,
+      name: 'SF · Jul 2026',
+      startedAt: '2026-07-02T15:05:00.000Z',
+      endedAt: null,
+      status: 'live',
+      withheld: null,
+      holdReleasedAt: RELEASED,
+    })
+    // a release the owner made a moment ago is in the answer
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toMatchObject({
+      TableName: 'wos-ledger',
+      Key: { pk: `TRIP#${TRIP}`, sk: 'STATE' },
+      ConsistentRead: true,
+    })
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0)
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+  })
+
+  it('reads hidden for a held trip the owner also hid, and no release', async () => {
+    ddbMock.on(GetCommand).resolves({
+      Item: fullRow(TRIP, { status: 'live', publishWhileLive: false, visibility: 'hidden' }),
+    })
+    const result = await createTripsHandler(makeDeps())(getEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ withheld: 'hidden', holdReleasedAt: null })
+  })
+
+  it('404s a trip the ledger does not have, and one whose trip_start is not stored', async () => {
+    ddbMock
+      .on(GetCommand)
+      .resolvesOnce({})
+      .resolvesOnce({ Item: { pk: `TRIP#${TRIP}`, sk: 'STATE', tripId: TRIP, lastEventId: 'e-1', count_Geo: 12 } })
+    const handler = createTripsHandler(makeDeps())
+    const unknown = await handler(getEvent(OWNER))
+    expect(unknown.statusCode).toBe(404)
+    expect(parseBody(unknown)).toEqual({ error: `no trip ${TRIP}` })
+    const early = await handler(getEvent(OWNER))
+    expect(early.statusCode).toBe(404)
+    expect(parseBody(early)).toEqual({ error: `no trip ${TRIP}` })
+  })
+
+  it('410s a deleted trip', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: fullRow(TRIP, { visibility: 'hidden', deletedAt: ENDED }) })
+    const result = await createTripsHandler(makeDeps())(getEvent(OWNER))
+    expect(result.statusCode).toBe(410)
+    expect(parseBody(result)).toEqual({ error: 'this trip was deleted' })
+  })
+})
+
+describe('GET /v1/events/{eventId}', () => {
+  const EVENT = '7a1f4b3c-0d2e-4f56-8a9b-1c2d3e4f5a6b'
+  const ARCHIVE_KEY = `events/2026/07/02/${EVENT}/event.json`
+  /** Longer than the 200-character excerpt the homepage atlas keeps. */
+  const LONG = 'Oakland ferry dock, no trip running, and the bay keeps its own schedule. '.repeat(6)
+
+  const readEvent = (token?: string, eventId: string | undefined = EVENT) =>
+    apiEvent({
+      method: 'GET',
+      path: `/v1/events/${eventId}`,
+      routeKey: 'GET /v1/events/{eventId}',
+      pathParameters: eventId === undefined ? undefined : { eventId },
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    })
+
+  /** The receipt row the produce Lambda writes, after the archiver stamped it. */
+  const receipt = (over: Record<string, unknown> = {}) => ({
+    pk: `EV#${EVENT}`,
+    sk: 'META',
+    eventId: EVENT,
+    status: 'produced',
+    type: 'note',
+    tripId: null,
+    createdAt: '2026-07-02T15:06:00.000Z',
+    receivedAt: '2026-07-02T15:06:02.000Z',
+    seq: '01J1Z0000000000000000000',
+    archivedAt: '2026-07-02T15:06:09.000Z',
+    s3EventKey: ARCHIVE_KEY,
+    gsi1pk: 'TRIP#UNTRIPPED',
+    gsi1sk: '01J1Z0000000000000000000',
+    ...over,
+  })
+
+  /** The archived envelope, device metadata included, as the archiver wrote it. */
+  const archived = (over: Record<string, unknown> = {}) =>
+    ({
+      transformToString: async () =>
+        JSON.stringify({
+          schema: 'wos.event.v1',
+          eventId: EVENT,
+          type: 'note',
+          createdAt: '2026-07-02T15:06:00.000Z',
+          tzOffsetMin: -420,
+          tripId: null,
+          text: LONG,
+          meta: { lat: 37.795, lon: -122.393, deviceModel: 'iPhone', batteryLevel: 0.42 },
+          ...over,
+        }),
+    }) as never
+
+  /** Serve the ledger rows the route reads; anything else is absent. */
+  const ledgerHas = (rows: {
+    receipt?: Record<string, unknown>
+    state?: Record<string, unknown>
+    revision?: Record<string, unknown>
+    revisionPk?: string
+  }) => {
+    ddbMock.on(GetCommand).resolves({})
+    if (rows.receipt) {
+      ddbMock.on(GetCommand, { Key: { pk: `EV#${EVENT}`, sk: 'META' } }).resolves({ Item: rows.receipt })
+    }
+    if (rows.state) {
+      ddbMock.on(GetCommand, { Key: { pk: `TRIP#${TRIP}`, sk: 'STATE' } }).resolves({ Item: rows.state })
+    }
+    if (rows.revision) {
+      const pk = rows.revisionPk ?? 'REV#UNTRIPPED'
+      ddbMock.on(GetCommand, { Key: { pk, sk: EVENT } }).resolves({ Item: { pk, sk: EVENT, ...rows.revision } })
+    }
+  }
+
+  const archiveHas = (body = archived()) =>
+    s3Mock.on(GetObjectCommand, { Bucket: 'wos-archive', Key: ARCHIVE_KEY }).resolves({ Body: body })
+
+  const keysRead = () =>
+    ddbMock.commandCalls(GetCommand).map((call) => call.args[0].input.Key as { pk: string; sk: string })
+
+  it('401s without a token and 403s a friend token, without reading the ledger', async () => {
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(readEvent())).statusCode).toBe(401)
+    const friend = await handler(readEvent(FRIEND))
+    expect(friend.statusCode).toBe(403)
+    expect(parseBody(friend)).toEqual({ error: 'events are owner-only' })
+    expect(ddbMock.calls()).toHaveLength(0)
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('gives a stray its whole archived text, its time and its place, with only the listed fields', async () => {
+    ledgerHas({ receipt: receipt() })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: null,
+      type: 'note',
+      text: LONG,
+      createdAt: '2026-07-02T15:06:00.000Z',
+      place: { lat: 37.795, lon: -122.393 },
+      edited: false,
+      deleted: false,
+    })
+    // the receipt and the revision, both strongly consistent; a stray has no trip row
+    expect(keysRead()).toEqual([
+      { pk: `EV#${EVENT}`, sk: 'META' },
+      { pk: 'REV#UNTRIPPED', sk: EVENT },
+    ])
+    for (const call of ddbMock.commandCalls(GetCommand)) {
+      expect(call.args[0].input).toMatchObject({ TableName: 'wos-ledger', ConsistentRead: true })
+    }
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(1)
+  })
+
+  const EDITED_AT = '2026-07-03T08:00:00.000Z'
+  const editedText = (text: string) => ({ text, editedAt: EDITED_AT, editSeq: '01J2' })
+  const editedTime = (newCreatedAt: string) => ({ newCreatedAt, timeEditedAt: EDITED_AT, timeEditSeq: '01J2' })
+  const editedPlace = (place: { lat: number; lon: number } | null) =>
+    ({ place, placeEditedAt: EDITED_AT, placeEditSeq: '01J2' })
+
+  it('gives the text of the newest edit, with the time and place of the capture', async () => {
+    ledgerHas({
+      receipt: receipt({ tripId: TRIP, gsi1pk: `TRIP#${TRIP}` }),
+      state: stateItem(),
+      revision: editedText('Ferry dock, rewritten.'),
+      revisionPk: `REV#${TRIP}`,
+    })
+    archiveHas(archived({ tripId: TRIP }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: TRIP,
+      type: 'note',
+      text: 'Ferry dock, rewritten.',
+      createdAt: '2026-07-02T15:06:00.000Z',
+      place: { lat: 37.795, lon: -122.393 },
+      edited: true,
+      deleted: false,
+    })
+    expect(keysRead()).toContainEqual({ pk: `REV#${TRIP}`, sk: EVENT })
+  })
+
+  it('gives the empty text of an edit that cleared it', async () => {
+    ledgerHas({ receipt: receipt(), revision: editedText('') })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ text: '', edited: true, deleted: false })
+  })
+
+  it('gives the time and place of the newest edits, with the archived text', async () => {
+    ledgerHas({
+      receipt: receipt(),
+      revision: { ...editedTime('2026-07-02T14:30:00.000Z'), ...editedPlace({ lat: 37.808, lon: -122.41 }) },
+    })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({
+      text: LONG,
+      createdAt: '2026-07-02T14:30:00.000Z',
+      place: { lat: 37.808, lon: -122.41 },
+      edited: false,
+    })
+  })
+
+  it('gives a null place once an edit removed it', async () => {
+    ledgerHas({ receipt: receipt(), revision: editedPlace(null) })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ text: LONG, place: null })
+  })
+
+  it('gives a null place for an event captured without coordinates', async () => {
+    ledgerHas({ receipt: receipt() })
+    archiveHas(archived({ meta: { deviceModel: 'iPhone' } }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ text: LONG, place: null })
+  })
+
+  it('reads the coordinates under the names of the v0.1.0 app, which the app still sends', async () => {
+    ledgerHas({ receipt: receipt() })
+    archiveHas(archived({ meta: { latitude: 37.795, longitude: -122.393, horizontalAccuracy: 5, altitude: 12 } }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    // neither the altitude nor the accuracy leaves the archive
+    expect(parseBody(result).place).toEqual({ lat: 37.795, lon: -122.393 })
+  })
+
+  it('gives the captured time in UTC, whatever offset the client sent', async () => {
+    ledgerHas({ receipt: receipt({ createdAt: '2026-07-02T08:06:00.120-07:00' }) })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ createdAt: '2026-07-02T15:06:00.120Z' })
+  })
+
+  it('needs no archive for an event whose text and place both come from edits', async () => {
+    const answers: unknown[] = []
+    for (const place of [{ lat: 37.808, lon: -122.41 }, null]) {
+      ledgerHas({
+        receipt: receipt({ archivedAt: undefined, s3EventKey: undefined }),
+        revision: { ...editedText('Ferry dock, rewritten.'), ...editedPlace(place) },
+      })
+      const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+      expect(result.statusCode).toBe(200)
+      answers.push(parseBody(result))
+    }
+    expect(answers).toMatchObject([
+      { text: 'Ferry dock, rewritten.', place: { lat: 37.808, lon: -122.41 } },
+      { text: 'Ferry dock, rewritten.', place: null },
+    ])
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('gives an edited text without the place while the archiver has not stored the event', async () => {
+    ledgerHas({
+      receipt: receipt({ archivedAt: undefined, s3EventKey: undefined }),
+      revision: { ...editedText('Ferry dock, rewritten.'), ...editedTime('2026-07-02T14:30:00.000Z') },
+    })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: null,
+      type: 'note',
+      text: 'Ferry dock, rewritten.',
+      createdAt: '2026-07-02T14:30:00.000Z',
+      edited: true,
+      deleted: false,
+    })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('gives an edited text without the place when the archived envelope cannot be read', async () => {
+    ledgerHas({ receipt: receipt(), revision: editedText('Ferry dock, rewritten.') })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    const answer = parseBody(result)
+    expect(answer).toMatchObject({ text: 'Ferry dock, rewritten.', createdAt: '2026-07-02T15:06:00.000Z' })
+    expect(answer).not.toHaveProperty('place')
+  })
+
+  it.each([
+    ['a blank rename of a trip', 'trip_start', editedText('  ')],
+    ['a text edit of a type that keeps its text', 'trip_end', editedText('rewritten')],
+    ['a new time for a type that keeps its time', 'trip_end', editedTime('2026-07-02T14:30:00.000Z')],
+    ['a new place for a type that keeps its place', 'trip_end', editedPlace({ lat: 37.808, lon: -122.41 })],
+    ['a removed place of a position', 'location', editedPlace(null)],
+    ['a delete of a type that cannot be deleted', 'trip_start', { deletedAt: EDITED_AT }],
+  ])('gives the captured event past %s', async (_case, type, revision) => {
+    ledgerHas({
+      receipt: receipt({ type, tripId: TRIP, gsi1pk: `TRIP#${TRIP}` }),
+      state: stateItem(),
+      revision,
+      revisionPk: `REV#${TRIP}`,
+    })
+    archiveHas(archived({ type, tripId: TRIP, text: 'SF · Jul 2026' }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: TRIP,
+      type,
+      text: 'SF · Jul 2026',
+      createdAt: '2026-07-02T15:06:00.000Z',
+      place: { lat: 37.795, lon: -122.393 },
+      edited: false,
+      deleted: false,
+    })
+  })
+
+  it('answers deleted with no text and no place for a deleted event, archived or not', async () => {
+    ledgerHas({
+      receipt: receipt({ archivedAt: undefined, s3EventKey: undefined }),
+      revision: {
+        deletedAt: EDITED_AT,
+        ...editedText('edited first'),
+        ...editedTime('2026-07-02T14:30:00.000Z'),
+        ...editedPlace({ lat: 37.808, lon: -122.41 }),
+      },
+    })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: null,
+      type: 'note',
+      text: null,
+      createdAt: '2026-07-02T14:30:00.000Z',
+      place: null,
+      edited: false,
+      deleted: true,
+    })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('gives null for an archived event without text', async () => {
+    ledgerHas({ receipt: receipt({ type: 'photo' }) })
+    archiveHas(archived({ type: 'photo', text: null }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ type: 'photo', text: null, edited: false, deleted: false })
+  })
+
+  it('reads an id in capitals as its lowercase form, the one in the ledger', async () => {
+    ledgerHas({ receipt: receipt() })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER, EVENT.toUpperCase()))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toMatchObject({ eventId: EVENT })
+    expect(keysRead()).toEqual([
+      { pk: `EV#${EVENT}`, sk: 'META' },
+      { pk: 'REV#UNTRIPPED', sk: EVENT },
+    ])
+  })
+
+  it('404s an event the ledger has no receipt for, without reading the archive', async () => {
+    ledgerHas({})
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
     expect(result.statusCode).toBe(404)
+    expect(parseBody(result)).toEqual({ error: `no event ${EVENT}` })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it.each([
+    ['unedited', undefined],
+    ['with a new time and place', { ...editedTime('2026-07-02T14:30:00.000Z'), ...editedPlace({ lat: 37.808, lon: -122.41 }) }],
+  ])('409s an event the archiver has not stored yet, %s', async (_case, revision) => {
+    ledgerHas({ receipt: receipt({ status: 'received', archivedAt: undefined, s3EventKey: undefined }), revision })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(409)
+    expect(result.body).toBe('{"error":"not archived yet"}')
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('410s an event of a deleted trip, without reading its revision or the archive', async () => {
+    ledgerHas({
+      receipt: receipt({ tripId: TRIP, gsi1pk: `TRIP#${TRIP}` }),
+      state: stateItem({ visibility: 'hidden', deletedAt: '2026-07-04T00:00:00.000Z' }),
+      revision: { text: 'never shown' },
+      revisionPk: `REV#${TRIP}`,
+    })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(410)
+    expect(parseBody(result)).toEqual({ error: 'this trip was deleted' })
+    expect(keysRead()).not.toContainEqual({ pk: `REV#${TRIP}`, sk: EVENT })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  describe('a row that a replay wrote after the ledger was lost', () => {
+    /** `just replay --reset` leaves the key alone, and the archiver stamps it. */
+    const bare = { pk: `EV#${EVENT}`, sk: 'META', archivedAt: '2026-12-01T00:00:00.000Z', s3EventKey: ARCHIVE_KEY }
+
+    it('gives the type, the trip and the time of the archived envelope, and the edits', async () => {
+      ledgerHas({
+        receipt: bare,
+        state: stateItem(),
+        revision: editedText('Ferry dock, rewritten.'),
+        revisionPk: `REV#${TRIP}`,
+      })
+      archiveHas(archived({ tripId: TRIP, createdAt: '2026-07-02T08:06:00.120-07:00' }))
+      const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+      expect(result.statusCode).toBe(200)
+      expect(parseBody(result)).toEqual({
+        eventId: EVENT,
+        tripId: TRIP,
+        type: 'note',
+        text: 'Ferry dock, rewritten.',
+        createdAt: '2026-07-02T15:06:00.120Z',
+        place: { lat: 37.795, lon: -122.393 },
+        edited: true,
+        deleted: false,
+      })
+    })
+
+    it('410s an event of a deleted trip', async () => {
+      ledgerHas({ receipt: bare, state: stateItem({ visibility: 'hidden', deletedAt: '2026-07-04T00:00:00.000Z' }) })
+      archiveHas(archived({ tripId: TRIP }))
+      const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+      expect(result.statusCode).toBe(410)
+    })
+  })
+
+  it('answers 500 when the archived envelope cannot be read', async () => {
+    ledgerHas({ receipt: receipt() })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(500)
+    expect(parseBody(result)).toEqual({ error: 'internal error' })
+  })
+})
+
+describe('routing', () => {
+  const ownerEvent = (routeKey: string, pathParameters?: Record<string, string>) =>
+    apiEvent({
+      method: routeKey.split(' ')[0],
+      path: '/v1/trips',
+      routeKey,
+      pathParameters,
+      headers: { authorization: `Bearer ${OWNER}` },
+    })
+
+  it.each(['PUT /v1/trips/{tripId}', 'POST /v1/trips', 'DELETE /v1/trips/{tripId}/publish'])(
+    'answers 405 to %s, a trips path with another method',
+    async (routeKey) => {
+      const result = await createTripsHandler(makeDeps())(ownerEvent(routeKey, { tripId: TRIP }))
+      expect(result.statusCode).toBe(405)
+      expect(ddbMock.calls()).toHaveLength(0)
+    },
+  )
+
+  it.each(['$default', 'GET /v1/health'])('answers 404 to the route %s', async (routeKey) => {
+    const result = await createTripsHandler(makeDeps())(ownerEvent(routeKey, { tripId: TRIP }))
+    expect(result.statusCode).toBe(404)
+    expect(ddbMock.calls()).toHaveLength(0)
+  })
+
+  it('checks the token before the route', async () => {
+    const result = await createTripsHandler(makeDeps())(
+      apiEvent({ method: 'PUT', path: '/v1/trips', routeKey: 'PUT /v1/trips' }),
+    )
+    expect(result.statusCode).toBe(401)
+  })
+
+  it('a missing path parameter is a 404, not a crash', async () => {
+    const handler = createTripsHandler(makeDeps())
+    for (const routeKey of [
+      'POST /v1/trips/{tripId}/publish',
+      'GET /v1/trips/{tripId}',
+      'DELETE /v1/trips/{tripId}',
+      'GET /v1/events/{eventId}',
+    ]) {
+      const result = await handler(ownerEvent(routeKey))
+      expect(result.statusCode).toBe(404)
+    }
+    expect(ddbMock.calls()).toHaveLength(0)
   })
 })

@@ -30,6 +30,7 @@ export class GraphStack extends Stack {
   readonly vpc?: ec2.Vpc
   /** https://<cluster>:8182 — only in neptune mode; consumers wire WOS_NEPTUNE_ENDPOINT from it */
   readonly neptuneEndpoint?: string
+  readonly writer: KafkaConsumer
 
   constructor(scope: Construct, id: string, props: GraphStackProps) {
     super(scope, id, props)
@@ -121,12 +122,14 @@ export class GraphStack extends Stack {
       alertTopic: props.core.alertTopic,
       environment,
       memorySize: 1024,
-      // Each event takes several round trips to the graph, up to a second when
-      // the database is on another continent. A batch that times out is retried whole.
+      // With the database on another continent, 25 location fixes in order take
+      // about half a second, 25 other new events about ten seconds, and 25 moves
+      // or deletes about a minute. A batch that times out is retried whole.
       batchSize: 25,
       timeout: Duration.minutes(5),
       ...(vpc ? { vpc } : {}),
     })
+    this.writer = writer
     props.core.ledgerTable.grantReadWriteData(writer.fn)
     this.graphSecret?.grantRead(writer.fn)
     if (props.config.graphMode === 'neptune') {

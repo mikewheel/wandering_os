@@ -4,19 +4,18 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { TripVisibilityState } from '@wos/shared'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
-import {
-  hiddenTripsFor,
-  mcpWithheldReason,
-  type WithheldTripSource,
-} from '../src/hiddenTrips.js'
+import { hiddenTripsFor, mcpWithheldReason } from '../src/hiddenTrips.js'
+import type { LedgerScanSource } from '../src/ledgerScan.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * A trip that started with "Publish while live" off is held until it ends
  * (PRD §9.3). Friends and anonymous callers get the answer a trip that does
  * not exist gets, from every tool; the owner token sees the trip. The same
  * holds before the trip's trip_start is stored, because that event can hold
- * the trip. The hold comes from the ledger STATE row through the server's
- * rule, as in production.
+ * the trip, and while the ledger scan has no STATE row for the trip at all.
+ * The hold comes from the ledger STATE row through the server's rule, as in
+ * production.
  */
 
 const HELD = 'test-held-1'
@@ -54,8 +53,11 @@ const heldGraph: Graph = {
       return hidden.includes(HELD) ? [{ trip: heldTrip, nodes: [heldNote], days: [heldDay] }] : []
     }
     if (cypher.includes('$hidden')) {
-      // where_at excludes withheld trips in the query itself
-      return hidden.includes(HELD) ? [] : [{ ...heldNote, dtSec: 0 }]
+      // where_at excludes withheld trips in the query itself, and keeps a
+      // caller limited to the trips the ledger shows to those
+      const visible = params.visible as string[] | null | undefined
+      const shown = !hidden.includes(HELD) && (visible == null || visible.includes(HELD))
+      return shown ? [{ ...heldNote, dtSec: 0 }] : []
     }
     if (cypher.includes('AS eventCount')) return [{ ...heldTrip, eventCount: 1, km: 1.2 }]
     if (cypher.includes('t.summary AS summary')) return params.tripId === HELD ? [heldTrip] : []
@@ -87,7 +89,10 @@ const heldGraph: Graph = {
 /** The same graph without the trip: the answers a trip that does not exist gets. */
 const emptyGraph: Graph = { read: async () => [] }
 
-const TOOLS: { name: string; args: Record<string, unknown> }[] = [
+type Tool = { name: string; args: Record<string, unknown> }
+
+/** The tools every tier has. */
+const TOOLS: Tool[] = [
   { name: 'list_trips', args: {} },
   { name: 'get_trip', args: { tripId: HELD } },
   { name: 'get_route', args: { tripId: HELD } },
@@ -95,31 +100,33 @@ const TOOLS: { name: string; args: Record<string, unknown> }[] = [
   { name: 'get_stays', args: { tripId: HELD } },
   { name: 'get_event', args: { eventId: heldNote.eventId } },
   { name: 'where_at', args: { iso_time: heldNote.createdAt } },
+]
+
+/** query_graph answers the owner token only. */
+const QUERIES: Tool[] = [
   { name: 'query_graph', args: { cypher: 'MATCH (t:Trip) RETURN t.name AS name, t.startedAt AS startedAt' } },
   { name: 'query_graph', args: { cypher: 'MATCH (d:Day) RETURN d.key AS key, d.tz AS tz' } },
   { name: 'query_graph', args: { cypher: 'MATCH (t:Trip) RETURN t.status AS status, t.tz AS tz' } },
 ]
 
+/** What one tier can call. */
+const toolsOf = (role: WosRole): Tool[] => (role === 'owner' ? [...TOOLS, ...QUERIES] : TOOLS)
+
 /** A STATE row: the fields the rule reads, and pointers and counts that it ignores. */
 type StateRow = TripVisibilityState & Record<string, unknown>
 
-/** The ledger as the MCP handler reads it: one STATE row, classified by the server's rule. */
-const ledgerWith = (state: StateRow): WithheldTripSource => ({
-  load: async () => {
-    const reason = mcpWithheldReason(state)
-    return new Map(reason ? [[HELD, reason]] : [])
-  },
-})
+/**
+ * The ledger as the MCP handler reads it: the trip's STATE row, classified by
+ * the server's rule, or no row for the trip at all.
+ */
+const ledgerWith = (state: StateRow | undefined): LedgerScanSource =>
+  ledgerOf(state ? [[HELD, mcpWithheldReason(state)]] : [])
 
-async function answer(
-  role: WosRole,
-  state: StateRow,
-  graph: Graph,
-  tool: { name: string; args: Record<string, unknown> },
-): Promise<string> {
+async function answer(role: WosRole, state: StateRow | undefined, graph: Graph, tool: Tool): Promise<string> {
   const server = createWosMcpServer({
     graph,
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     hiddenTrips: hiddenTripsFor(role, ledgerWith(state)),
     presign: async (key) => `https://stub/${key}`,
     role,
@@ -148,11 +155,16 @@ const released: StateRow = { ...held, holdReleasedAt: '2026-07-11T08:00:00.000Z'
  */
 const early: StateRow = { lastEventId: heldNote.eventId, lastEventT: heldNote.t, count_Note: 1 }
 
+/** A trip the ledger scan has no STATE row for, such as one that started after the cached scan. */
+const unknown = undefined
+
 describe.each([
   ['friend', 'a held trip', held],
   ['public', 'a held trip', held],
   ['friend', 'a trip whose trip_start is not stored yet', early],
   ['public', 'a trip whose trip_start is not stored yet', early],
+  ['friend', 'a trip with no STATE row in the scan', unknown],
+  ['public', 'a trip with no STATE row in the scan', unknown],
 ] as const)('asked by the %s tier, %s', (role, _, state) => {
   it.each(TOOLS)('$name answers as for a trip that does not exist', async (tool) => {
     const asked = await answer(role, state, heldGraph, tool)
@@ -165,8 +177,9 @@ describe.each([
 describe.each([
   ['a held trip', held],
   ['a trip whose trip_start is not stored yet', early],
+  ['a trip with no STATE row in the scan', unknown],
 ] as const)('asked by the owner token, %s', (_, state) => {
-  it.each(TOOLS)('$name shows the trip', async (tool) => {
+  it.each(toolsOf('owner'))('$name shows the trip', async (tool) => {
     expect(await answer('owner', state, heldGraph, tool)).not.toBe(
       await answer('owner', state, emptyGraph, tool),
     )
@@ -188,7 +201,7 @@ describe.each([
   ['the owner’s release', released],
 ] as const)('after %s, every tier sees the trip', (_, state) => {
   it.each(
-    (['owner', 'friend', 'public'] as const).flatMap((role) => TOOLS.map((tool) => ({ role, ...tool }))),
+    (['owner', 'friend', 'public'] as const).flatMap((role) => toolsOf(role).map((tool) => ({ role, ...tool }))),
   )('$role: $name shows the trip', async ({ role, ...tool }) => {
     expect(await answer(role, state, heldGraph, tool)).not.toBe(
       await answer(role, state, emptyGraph, tool),

@@ -11,6 +11,7 @@ struct LLMChatView: View {
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
+    @OpenedTrip private var openedTrip
 
     @State private var service = LLMService()
     @State private var model: ModelChoice = .default
@@ -173,7 +174,8 @@ struct LLMChatView: View {
             metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
         }
 
-        let event = store.create(type: .llm, text: prompt.trimmed, metadata: metadata)
+        let event = store.create(type: .llm, text: prompt.trimmed, metadata: metadata,
+                                 trip: .capture(openedDuring: openedTrip))
         producer.submit(event)
         dismiss()
     }

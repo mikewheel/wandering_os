@@ -1,18 +1,19 @@
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
-import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
   createDdbRevisionStore,
   createGraphClient,
   createLogger,
   graphConfigFromEnv,
   resolveSecretEnv,
-  tripStartStored,
 } from '@wos/shared'
 import {
+  GRAPH_WAIT_MS,
   createArchiveStraySource,
   createArchiveTripSource,
+  createDdbTripStartedLoader,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
   createFallbackStraySource,
@@ -34,35 +35,6 @@ import {
 } from './live.js'
 
 const log = createLogger('live-publisher')
-
-/**
- * Whether a trip's `trip_start` is stored, by the shared `tripStartStored`
- * rule over its `TRIP#<id>/STATE` row. The produce function writes
- * `startedAt` before `trip_start` reaches Kafka, and a replay rebuilds it in
- * the graph-writer. A missing table counts as started, as in the visibility
- * loader; any other read failure throws.
- */
-export function createDdbTripStartedLoader(
-  ddb: DynamoDBDocumentClient,
-  table: string,
-): (tripId: string) => Promise<boolean> {
-  return async (tripId) => {
-    try {
-      const { Item } = await ddb.send(
-        new GetCommand({
-          TableName: table,
-          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
-          ConsistentRead: true,
-          ProjectionExpression: 'startedAt',
-        }),
-      )
-      return tripStartStored(Item)
-    } catch (error) {
-      if ((error as Error).name === 'ResourceNotFoundException') return true
-      throw error
-    }
-  }
-}
 
 /**
  * ESM wiring (PRD §5.5/§9.3): same source composition as the final-pass
@@ -96,7 +68,7 @@ export function depsFromEnv(
   let source: TripSource | undefined
   let strays: StraySource | undefined
   if (graphConfigured) {
-    const graph = createGraphClient(graphConfigFromEnv(env))
+    const graph = createGraphClient(graphConfigFromEnv(env), { giveUpAfterMs: GRAPH_WAIT_MS })
     source = createGraphTripSource(graph)
     strays = createGraphStraySource(graph)
   }

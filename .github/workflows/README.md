@@ -9,9 +9,9 @@ Nine workflows. Four run tests automatically. Five change production and change 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
 | [app-ci.yml](app-ci.yml) | Pull requests touching `app/` | Builds the iOS app and runs its unit tests in a simulator. macOS runners cost ten times the Linux rate, so it skips pushes to `main`. |
-| [backend-ci.yml](backend-ci.yml) | Pull requests and pushes to `main` touching `services/`, `infra/`, `tools/` or the root `package.json` | Type check, tests of every npm workspace with coverage thresholds, `cdk synth` |
+| [backend-ci.yml](backend-ci.yml) | Pull requests and pushes to `main` touching `services/`, `infra/`, `tools/`, `bootstrap/`, the `justfile`, `web/src/securityHeaders.ts` (which the CDK app imports), the root `package.json`, `package-lock.json` or `tsconfig.base.json` | Type check, tests of every npm workspace with coverage thresholds, `cdk synth` |
 | [flink-ci.yml](flink-ci.yml) | Pull requests and pushes to `main` touching `flink/` | `./gradlew test` on Java 17 |
-| [web-ci.yml](web-ci.yml) | Pull requests and pushes to `main` touching `web/` | Unit tests and build, then Playwright tests against the fixture trips |
+| [web-ci.yml](web-ci.yml) | Pull requests and pushes to `main` touching `web/`, `services/api/src/multipart.ts` (with which the browser tests read what the page sends), the root `package.json`, `package-lock.json` or `tsconfig.base.json` | Unit tests and build; Playwright tests against the fixture trips; the voice note and video tests again in WebKit on macOS |
 
 All four can also be dispatched by hand.
 
@@ -20,7 +20,7 @@ All four can also be dispatched by hand.
 | Workflow | Does |
 | --- | --- |
 | [backend-deploy.yml](backend-deploy.yml) | Reads the Kafka address from SSM, runs `cdk deploy --all`, then runs the [smoke test](../../tools/src/smoke.ts) |
-| [web-deploy.yml](web-deploy.yml) | Builds the viewer, syncs it to the site bucket and invalidates CloudFront. Leaves `trips/*` and `atlas/*`, which the publishers own, and the MapLibre worker files of earlier builds. |
+| [web-deploy.yml](web-deploy.yml) | Builds the viewer, syncs it to the site bucket and invalidates CloudFront. Leaves `trips/*` and `atlas/*`, which the publishers own, and the scripts and styles of earlier builds. |
 | [flink-deploy.yml](flink-deploy.yml) | Builds the JAR, uploads it and updates the Flink application. Fails if the application is running; run `just live-down` first. |
 | [confluent-deploy.yml](confluent-deploy.yml) | Plans [infra/confluent](../../infra/confluent/README.md)'s Terraform, signed in to Confluent as the project's identity pool, and applies it when dispatched with `apply=true`. A merge that changes `infra/confluent` runs the plan alone. |
 | [flink-live-smoke.yml](flink-live-smoke.yml) | Starts the Flink application, checks it for restarts, then stops it. Exits without changes if the application is already running. |

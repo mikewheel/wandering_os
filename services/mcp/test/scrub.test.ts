@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { haversineMeters, type PrivacyZone } from '@wos/shared'
 import {
+  collectDeletedEventValues,
   collectHiddenTripValues,
   collectSyntheticValues,
   containsHiddenTripRef,
@@ -244,6 +245,17 @@ describe('mask-to-point zones (West End → North Station)', () => {
     ])
   })
 
+  it('gives the decoy without the altitude and the accuracy of the real place', () => {
+    const rows = [
+      { eventId: 'a', ...INTERIOR, alt: 16.2, hAcc: 4.7 },
+      { latitude: INTERIOR.lat, longitude: INTERIOR.lon, altitude: 16.2, horizontalAccuracy: 4.7 },
+    ]
+    expect(scrubRows(rows, MZ)).toEqual([
+      { eventId: 'a', ...MASK, alt: null, hAcc: null },
+      { latitude: MASK.lat, longitude: MASK.lon, altitude: null, horizontalAccuracy: null },
+    ])
+  })
+
   it('still drops rows whose only zone evidence is an anonymous numeric pair — errs private', () => {
     // `RETURN g.lat AS x, g.lon AS y` cannot be safely rewritten, so it drops
     const rows = [{ x: INTERIOR.lat, y: INTERIOR.lon }]
@@ -295,6 +307,15 @@ describe('drop-zone rows keep their content, lose their coordinates (S5)', () =>
   it('nulls legacy latitude/longitude keys too', () => {
     const rows = [{ id: 'b', latitude: INTERIOR.lat, longitude: INTERIOR.lon }]
     expect(scrubRows(rows, ZONES)).toEqual([{ id: 'b', latitude: null, longitude: null }])
+  })
+
+  it('nulls the altitude and the accuracy with the coordinates, and only there', () => {
+    const measured = { alt: 16.2, hAcc: 4.7 }
+    const rows = [{ g: { ...INTERIOR, ...measured } }, { g: { ...EXTERIOR, ...measured } }]
+    expect(scrubRows(rows, ZONES)).toEqual([
+      { g: { lat: null, lon: null, alt: null, hAcc: null } },
+      { g: { ...EXTERIOR, ...measured } },
+    ])
   })
 
   it('aliased anonymous pairs still drop the whole row — errs private', () => {
@@ -579,5 +600,71 @@ describe('collectSyntheticValues', () => {
         throw new Error('graph down')
       }),
     ).rejects.toThrow('graph down')
+  })
+})
+
+describe('collectDeletedEventValues', () => {
+  const SESSION = '0197d2a6-0000-4000-8000-000000000001'
+  const QUESTION = '0197d2a6-0000-4000-8000-000000000002'
+  const node = (properties: Record<string, unknown>) => ({
+    eventId: properties.eventId as string,
+    tripId: 'test-trip-1',
+    properties,
+  })
+  const deletedFix = node({
+    eventId: 'e-fix',
+    type: 'location_stream',
+    createdAt: '2026-08-20T15:02:00.000Z',
+    t: 1787238120000,
+    seq: '01J0000000000000000000000A',
+    tzOffsetMin: -420,
+    lat: 47.612,
+    lon: -122.34,
+    streamSessionId: SESSION,
+  })
+  const deletedReply = node({
+    eventId: 'e-reply',
+    type: 'bot_reply',
+    text: 'It rained all day',
+    replyTo: QUESTION,
+    gapStart: '2026-08-20T10:00:00.000Z',
+    gapEnd: '2026-08-20T14:00:00.000Z',
+  })
+
+  it('takes the values that tell a deleted event apart', () => {
+    const values = collectDeletedEventValues([deletedFix, deletedReply])
+    expect([...values.strings].sort()).toEqual([
+      '01J0000000000000000000000A',
+      '2026-08-20T15:02:00.000Z',
+      'It rained all day',
+      'e-fix',
+      'e-reply',
+    ])
+    expect([...values.numbers].sort()).toEqual([-122.34, 1787238120000, 47.612])
+  })
+
+  it('keeps the events that share a value with a deleted one', () => {
+    const kept = [
+      // the next fix of the same stream
+      { id: 'e-next-fix', session: SESSION, lat: 47.62, lon: -122.35 },
+      // the question whose answer was deleted, and the event the reply's gap starts at
+      { id: QUESTION, text: '@bot did it rain?' },
+      { id: 'e-before-gap', createdAt: '2026-08-20T10:00:00.000Z' },
+      // another run
+      { id: 'e-run', kind: 'running' },
+    ]
+    const values = collectDeletedEventValues([
+      deletedFix,
+      deletedReply,
+      node({ eventId: 'e-deleted-run', type: 'workout', activityType: 'running' }),
+    ])
+    expect(
+      dropRowsWithHiddenValues([...kept, { id: 'e-fix' }, { lat: 47.612 }, { said: 'It rained all day' }], values),
+    ).toEqual(kept)
+  })
+
+  it('has nothing to drop when nothing is deleted', () => {
+    const rows = [{ x: 1 }]
+    expect(dropRowsWithHiddenValues(rows, collectDeletedEventValues([]))).toBe(rows)
   })
 })

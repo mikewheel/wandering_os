@@ -1,4 +1,5 @@
 import { STAY_ZONE_MARGIN_M, zoneVerdict, type PrivacyZone, type RunFn } from '@wos/shared'
+import type { DeletedNode } from './deletedEvents.js'
 
 /**
  * Privacy scrubbing (PRD §7.3) — every tool output passes through here.
@@ -73,6 +74,9 @@ const inScrubZone = (lat: number, lon: number, zones: PrivacyZone[], marginM: nu
 const marginOf = (record: Rec, marginM: number): number =>
   record.type === 'stay' ? Math.max(marginM, STAY_ZONE_MARGIN_M) : marginM
 
+/** What a fix measured besides its coordinates, in both spellings. It describes the real place, beside a decoy too. */
+const MEASURED_KEYS = ['alt', 'hAcc', 'altitude', 'horizontalAccuracy']
+
 /**
  * §7.3(a)/(d): rewrite key-named coordinates at any depth. Mask zones relocate
  * the pair to the mask target; drop zones null it out — the row's non-spatial
@@ -80,7 +84,8 @@ const marginOf = (record: Rec, marginM: number): number =>
  * public blog already shows a drop-zone note's text with coords:null, so MCP
  * hiding the whole row protected nothing and made friends see less than the
  * public). Only `lat`/`lon` (and the v0.1.0 `latitude`/`longitude`) keys are
- * rewritten — anonymous pairs can't be attributed safely and are left for the
+ * rewritten, and the altitude and accuracy beside them go to null in either
+ * kind of zone — anonymous pairs can't be attributed safely and are left for the
  * drop check in `containsZoneCoord`, which stays the unweakened final gate.
  */
 export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[], marginM = 0): T {
@@ -106,6 +111,9 @@ export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[], marginM = 0
       if (typeof out.latitude === 'number') out.latitude = null
       if (typeof out.longitude === 'number') out.longitude = null
     }
+    if (verdict.kind !== 'clear') {
+      for (const key of MEASURED_KEYS) if (typeof out[key] === 'number') out[key] = null
+    }
   }
   return out as T
 }
@@ -115,9 +123,9 @@ export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[], marginM = 0
  * `RETURN g.lat AS x, g.lon AS y` (or `collect([g.lat, g.lon])`) would slip
  * past a key-name check. Any ordered pair of numbers in the SAME container
  * that lands inside a zone as (lat, lon) marks the row — false positives are
- * acceptable (the scrub errs private). A determined adversary could still
- * exfiltrate via arithmetic or string casts; query_graph protects against
- * accidental leakage by friendly agents, not adversarial queries.
+ * acceptable (the scrub errs private). The check sees only numbers, and only a
+ * pair inside one container, so `toString(g.lat)` or one coordinate per row
+ * passes it. query_graph answers the owner token only for that reason (§7.1).
  */
 function numericPairInZone(values: unknown[], zones: PrivacyZone[], marginM: number): boolean {
   const nums = values.filter((item): item is number => typeof item === 'number')
@@ -283,8 +291,8 @@ export function collectHiddenTripValues(rows: unknown[]): HiddenTripValues {
  * Does this row carry any value harvested from a hidden trip's subgraph, at
  * any depth? False positives (a visible row that happens to share a hidden
  * value) are acceptable — the scrub errs private. Like the zone aliasing
- * defense above, this protects against accidental leakage by friendly
- * agents; arithmetic/string-cast exfiltration is out of scope (§7.3).
+ * defense above, it compares stored values, so a value the query computes,
+ * such as `round(g.lat, 4)` or `toUpper(t.name)`, passes it (§7.3).
  */
 export function containsHiddenTripValue(value: unknown, values: HiddenTripValues): boolean {
   if (typeof value === 'string') return values.strings.has(value)
@@ -307,6 +315,27 @@ export function containsHiddenTripValue(value: unknown, values: HiddenTripValues
  */
 export async function collectSyntheticValues(read: RunFn): Promise<HiddenTripValues> {
   return collectHiddenTripValues(await read('MATCH (e:Synthetic) RETURN properties(e) AS event'))
+}
+
+/**
+ * Properties whose value a deleted event has in common with events that
+ * remain: the session of its location stream, the kind of a workout, and on a
+ * bot reply the question it answers and the times of the events around the gap
+ * it asked about.
+ */
+const SHARED_VALUE_KEY_RE = /^(streamSessionId|activityType|replyTo|gapStart|gapEnd)$/
+
+/**
+ * The same value fingerprint for the deleted events that the graph still
+ * holds. Values they share with other events stay out of it: one deleted fix
+ * would otherwise take the rows of its whole stream along.
+ */
+export function collectDeletedEventValues(nodes: readonly DeletedNode[]): HiddenTripValues {
+  return collectHiddenTripValues(
+    nodes.map(({ properties }) =>
+      Object.fromEntries(Object.entries(properties).filter(([key]) => !SHARED_VALUE_KEY_RE.test(key))),
+    ),
+  )
 }
 
 /** Drop rows carrying hidden-subgraph values — the whole row, never a husk. */

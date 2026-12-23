@@ -42,8 +42,8 @@ enum OutboxRow: Identifiable {
 }
 
 /// Splits one trip's (already session-collapsed) rows into unsent work and
-/// sent history, and maps `onDelete` offsets back to deletable events
-/// (PRD §4.1: unsent stays prominent, sent tucks into collapsed sections).
+/// sent history (PRD §4.1: unsent stays prominent, sent tucks into collapsed
+/// sections), and lists the events behind a row.
 enum OutboxSectioning {
     /// Row-level delivery status: a single event's own status, or a session's
     /// worst-of aggregate.
@@ -55,8 +55,10 @@ enum OutboxSectioning {
     }
 
     /// Order-preserving split: rows still in flight (pending/sending/failed —
-    /// including partially-sent sessions) vs fully sent history.
-    static func partition(_ rows: [OutboxRow]) -> (active: [OutboxRow], sent: [OutboxRow]) {
+    /// including partially-sent sessions) vs fully sent history. The rows of
+    /// a deleted trip are all history, because none of them is sent any more.
+    static func partition(_ rows: [OutboxRow], tripDeleted: Bool = false) -> (active: [OutboxRow], sent: [OutboxRow]) {
+        guard !tripDeleted else { return ([], rows) }
         var active: [OutboxRow] = []
         var sent: [OutboxRow] = []
         for row in rows {
@@ -73,13 +75,6 @@ enum OutboxSectioning {
         }
     }
 
-    /// The events behind the rows at `offsets` — session rows expand to every
-    /// fix. `offsets` must index the SAME array the section's `ForEach`
-    /// renders, so the mapping stays aligned per section.
-    static func events(at offsets: IndexSet, in rows: [OutboxRow]) -> [Event] {
-        offsets.filter(rows.indices.contains).flatMap { events(of: rows[$0]) }
-    }
-
     /// Events (not rows) behind a section — "Sent · N" counts every fix.
     static func eventCount(of rows: [OutboxRow]) -> Int {
         rows.reduce(0) { count, row in
@@ -88,6 +83,37 @@ enum OutboxSectioning {
             case .session(let session): return count + session.events.count
             }
         }
+    }
+}
+
+/// Where the Outbox lists each event. A deleted trip lists its unsent edits
+/// and deletions with its other events, and none of its events counts as
+/// pending. The deletion of the trip itself stands with the other edits and
+/// deletions, because it goes out.
+enum OutboxContents {
+    /// Every event except edits and deletions, which only a deleted trip's
+    /// section lists, while they are unsent.
+    static func captures(in events: [Event], deletedTrips: Set<UUID>) -> [Event] {
+        events.filter { !$0.type.isChange || (staysHere($0, deletedTrips) && $0.status != .sent) }
+    }
+
+    /// Edits and deletions the server does not have yet, for the "Edits and
+    /// deletions" section. Delivered ones are done and not listed.
+    static func changes(in events: [Event], deletedTrips: Set<UUID>) -> [Event] {
+        events.filter { $0.type.isChange && $0.status != .sent && !staysHere($0, deletedTrips) }
+    }
+
+    /// Pending and failed events, which "Send all" sends.
+    static func pendingCount(in events: [Event], deletedTrips: Set<UUID>) -> Int {
+        events.filter {
+            ($0.status == .pending || $0.status == .failed) && !staysHere($0, deletedTrips)
+                && $0.tripDeletionState != .refused
+        }.count
+    }
+
+    /// `TripManager.keepsHere` for a given set of deleted trips.
+    private static func staysHere(_ event: Event, _ deletedTrips: Set<UUID>) -> Bool {
+        event.type != .tripDelete && (event.tripId.map(deletedTrips.contains) ?? false)
     }
 }
 

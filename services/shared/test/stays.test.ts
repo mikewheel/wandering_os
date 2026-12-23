@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  deletedFixTime,
   deletedFixTimes,
   deletedFixTimesIn,
   envelopeSchema,
@@ -71,13 +72,24 @@ describe('deleted fixes in the ledger', () => {
   it('lists the capture time of each deleted event that had coordinates', () => {
     const revisions = new Map<string, EventRevision>([
       ['a', { deleted: true, fixT: startT + 1 }],
-      ['b', { deleted: true }], // deleted, without coordinates or not seen yet
+      ['b', { deleted: true }], // not known yet
       ['c', { deleted: false, text: 'edited' }],
       ['d', { deleted: true, fixT: startT + 2 }],
       ['e', { deleted: false, fixT: startT + 3 }], // a time without a delete counts for nothing
+      ['f', { deleted: true, fixT: null }], // captured without coordinates
+      ['g', { deleted: true, captureT: startT + 4 }], // not known whether with coordinates
     ])
     expect(deletedFixTimes(revisions)).toEqual([startT + 1, startT + 2])
     expect(deletedFixTimes(new Map())).toEqual([])
+  })
+
+  it('gives the capture time of a deleted event that a reader still finds among the fixes', () => {
+    const fix = { t: startT + 9 } // where an edit of the time may have put it
+    expect(deletedFixTime({ fixT: startT }, fix)).toBe(startT)
+    expect(deletedFixTime({ fixT: null }, fix)).toBeUndefined() // its place came from an edit
+    expect(deletedFixTime({ captureT: startT }, fix)).toBe(startT)
+    expect(deletedFixTime({ captureT: startT, fixT: null }, fix)).toBeUndefined()
+    expect(deletedFixTime({}, fix)).toBe(startT + 9) // the ledger has no row for the event
   })
 })
 

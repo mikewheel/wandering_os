@@ -6,17 +6,17 @@ struct PendingDeletion {
     let events: [Event]
     let confirmation: OutboxDeleteConfirmation
 
-    init(_ events: [Event]) {
+    /// `tripMark`: the mark of the trip the events belong to.
+    init(_ events: [Event], tripMark: TripDeletedMark? = nil) {
         self.events = events
-        confirmation = OutboxDeleteConfirmation(events: events)
+        confirmation = OutboxDeleteConfirmation(events: events, tripMark: tripMark)
     }
 }
 
 extension View {
     /// Asks whether to delete the events everywhere or remove them from this phone.
-    func deleteConfirmation(_ pending: Binding<PendingDeletion?>,
-                            onDelete: @escaping () -> Void = {}) -> some View {
-        modifier(DeleteConfirmationDialog(pending: pending, onDelete: onDelete))
+    func deleteConfirmation(_ pending: Binding<PendingDeletion?>) -> some View {
+        modifier(DeleteConfirmationDialog(pending: pending))
     }
 }
 
@@ -24,7 +24,6 @@ private struct DeleteConfirmationDialog: ViewModifier {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Binding var pending: PendingDeletion?
-    let onDelete: () -> Void
 
     func body(content: Content) -> some View {
         content.confirmationDialog(
@@ -35,22 +34,33 @@ private struct DeleteConfirmationDialog: ViewModifier {
         ) { deletion in
             if deletion.confirmation.offersDeleteEverywhere {
                 Button(OutboxDeleteConfirmation.deleteEverywhereLabel, role: .destructive) {
-                    onDelete()
                     store.deleteEverywhere(deletion.events)
                     Task { await producer.resendDue() }
                 }
                 Button(deletion.confirmation.removeLabel) { remove(deletion.events) }
-            } else {
+            } else if deletion.confirmation.offersRemoval {
                 Button(deletion.confirmation.removeLabel, role: .destructive) { remove(deletion.events) }
             }
-            Button("Cancel", role: .cancel) {}
+            if deletion.confirmation.offersRemoval {
+                Button("Cancel", role: .cancel) {}
+            } else {
+                Button("OK") {}
+            }
         } message: { deletion in
             Text(deletion.confirmation.message)
         }
     }
 
     private func remove(_ events: [Event]) {
-        onDelete()
-        store.delete(events)
+        let stored = events.filter(\.isStored)
+        // A pass can send the deletion of a trip while the question is up.
+        guard stored.allSatisfy(\.canBeRemoved) else {
+            // Closing the question clears `pending`, so the new one comes after.
+            Task { pending = PendingDeletion(stored) }
+            return
+        }
+        store.delete(stored)
+        // A trip whose deletion was discarded has events to send again.
+        Task { await producer.resendDue() }
     }
 }

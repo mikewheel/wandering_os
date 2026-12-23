@@ -26,11 +26,16 @@ is \`:Event:Photo:Geo:Imported\`; a detected dwell is \`:Event:Stay:Geo:Derived\
 
 ## Event properties
 
-\`{eventId, seq, type, createdAt, t, text, s3Key, mime, lat, lon, alt, hAcc,
-streamSessionId, durationMin, endT, transcript}\` — sparse; only what the event carries.
+\`{eventId, seq, type, createdAt, t, tzOffsetMin, text, s3Key, mime, lat, lon,
+alt, hAcc, streamSessionId, durationMin, endT, transcript, replyTo}\` — sparse;
+only what the event carries. \`tzOffsetMin\` is the UTC offset of the event's local
+time, in minutes. The owner can give an event a new time and place after
+capture; the node holds the new values.
 A \`:Stay\` runs from \`t\` to \`endT\` (epoch ms); \`durationMin\` is rounded
 to the minute. A stay without \`endT\` ends at \`t + durationMin * 60000\`.
-\`transcript\` is the app's transcript of a voice note or video.
+\`transcript\` is the app's transcript of a voice note or video. A \`:Reply\`
+stored since \`replyTo\` was added names its question's \`eventId\` there; an
+older one may lack it.
 
 **The ordering idiom (important):** every event stores \`t\` (epoch **ms** —
 use it for all time arithmetic and comparisons) alongside \`createdAt\` (ISO
@@ -49,7 +54,7 @@ projecting.
 | \`(:Event)-[:NEXT {dtSec}]->(:Event)\` | temporal spine, consecutive events |
 | \`(:Geo)-[:TRACK {dtSec, meters}]->(:Geo)\` | spatial track, consecutive fixes; \`meters\` is haversine |
 | \`(:Event)-[:AT {dtSec}]->(:Geo)\` | a non-Geo event anchored to its nearest-in-time fix (≤ 15 min) |
-| \`(:Reply)-[:REPLIES_TO]->(:Event)\` | bot answers |
+| \`(:Reply)-[:REPLIES_TO]->(:Event)\` | bot answers, when the question was stored before the reply |
 | \`(:Day)-[:NEXT]->(:Day)\` | day chain per trip |
 
 ## Worked queries
@@ -80,7 +85,10 @@ MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
 RETURN s.lat AS lat, s.lon AS lon, s.durationMin AS durationMin
 ORDER BY s.durationMin DESC
 \`\`\`
+`
 
+/** The end of `graph://schema` for the owner, the one tier with `query_graph`. */
+export const QUERY_GRAPH_NOTES_MD = `
 Notes for \`query_graph\`: read-only (writes are rejected twice), a
 \`LIMIT 200\` is injected when you don't provide one, queries time out after
 10 s, and results are privacy-scrubbed — rows inside the owner's privacy

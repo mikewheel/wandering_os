@@ -13,11 +13,14 @@ import {
   REQUEST_ID_HEADER,
   TOPICS,
   bearerFrom,
+  canClearPlace,
   canDelete,
   canEditText,
+  canMove,
   createDdbRevisionStore,
   createLogger,
   childLogger,
+  geoOf,
   getProducer,
   kafkaConfigFromEnv,
   newSeq,
@@ -27,6 +30,7 @@ import {
   reviseEnvelope,
   revisionOf,
   verifyToken,
+  type Capture,
   type Envelope,
   type LegacyBlobDescriptor,
   type Logger,
@@ -41,7 +45,7 @@ import {
   uploadKeyFor,
 } from './attachments.js'
 import { loadTokensFromSsm } from './auth.js'
-import { createLedger } from './ledger.js'
+import { createLedger, type ReceivedEvent, type TripWindow } from './ledger.js'
 import { bodyBuffer, error, headerOf, json, type ApiResult } from './http.js'
 import { parseMultipart, type ParsedFile } from './multipart.js'
 
@@ -73,14 +77,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * The event id a payload will be accepted under, read before validation: the
- * canonical `eventId`, or a v0.1.0 `id` lowercased as normalizeEnvelope does.
+ * canonical `eventId` or a v0.1.0 `id`, lowercased as normalizeEnvelope does.
  * Undefined when the payload names no UUID.
  */
 const claimedEventId = (payload: unknown): string | undefined => {
   if (typeof payload !== 'object' || payload === null) return undefined
   const { eventId, id } = payload as Record<string, unknown>
-  if (typeof eventId === 'string') return UUID_RE.test(eventId) ? eventId : undefined
-  return typeof id === 'string' && UUID_RE.test(id.trim()) ? id.trim().toLowerCase() : undefined
+  const claimed = typeof eventId === 'string' ? eventId : typeof id === 'string' ? id.trim() : ''
+  return UUID_RE.test(claimed) ? claimed.toLowerCase() : undefined
 }
 
 /** The event ids in the `events` or `event` part, for a request refused before the part is read. */
@@ -97,8 +101,56 @@ const claimedEventIds = (fields: Record<string, string | undefined>): string[] =
   return items.map(claimedEventId).filter((id) => id !== undefined)
 }
 
+/** One event of a request, as it arrived. */
+interface Incoming {
+  input: unknown
+  /** Its JSON text, from which an event without an id gets one. */
+  rawJson: string
+  file?: ParsedFile
+}
+
+interface StoredFile {
+  mime: string
+  bytes: number
+}
+
+/** An event's file at its permanent key, as the event's `meta` describes it. */
+interface Attached extends StoredFile {
+  s3Key: string
+}
+
+/** What an edit or delete names: the event's row in the ledger, or an event earlier in the batch. */
+type Target = ReceivedEvent | Envelope
+
+/** The target as it was captured, which the row of a delete keeps for the stays around it. */
+const captureOf = (target: Target): Capture => {
+  const t = Date.parse(target.createdAt ?? '')
+  return {
+    ...(Number.isNaN(t) ? {} : { t }),
+    located: 'meta' in target ? geoOf(target) !== null : target.located,
+  }
+}
+
+/** An event that passed every check, and what storing it needs. */
+interface Checked {
+  envelope: Envelope
+  /** Sent in the v0.1.0 shape, which names no trip. */
+  legacy: boolean
+  /** The event an edit or delete names. */
+  target?: Target
+  /** Puts the event's file at its permanent key. */
+  attach?: () => Promise<Attached>
+}
+
+/** An event whose rows are in the ledger. */
+interface Stored {
+  envelope: Envelope
+  duplicate: boolean
+  mustProduce: boolean
+}
+
 /** What the `accepted` line says about one event: its ids and what happened, never its content. */
-const acceptedFields = (stored: { envelope: Envelope; duplicate: boolean; mustProduce: boolean }) => {
+const acceptedFields = (stored: Stored) => {
   const { eventId, type, tripId, seq, meta } = stored.envelope
   return {
     eventId,
@@ -117,11 +169,6 @@ const extensionFor = (file: ParsedFile, blob?: LegacyBlobDescriptor): string => 
   const fromName = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : ''
   if (fromName && fromName.length <= 5) return fromName
   return EXT_BY_MIME[file.contentType.toLowerCase()] ?? 'bin'
-}
-
-interface StoredFile {
-  mime: string
-  bytes: number
 }
 
 const isNamed = (err: unknown, name: string): boolean => err instanceof Error && err.name === name
@@ -184,98 +231,175 @@ async function deleteStaged(
   }
 }
 
+/** Store a file that came with the request at its permanent key. */
+async function putFile(
+  s3: S3Client,
+  bucket: string,
+  eventId: string,
+  file: ParsedFile,
+  blob?: LegacyBlobDescriptor,
+): Promise<Attached> {
+  const s3Key = `assets/${eventId}/attachment.${extensionFor(file, blob)}`
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: s3Key,
+      Body: file.data,
+      ContentType: file.contentType,
+    }),
+  )
+  return { s3Key, mime: file.contentType, bytes: file.data.length }
+}
+
 /**
- * Move a file uploaded through `/v1/uploads` to its permanent key,
- * `assets/<eventId>/attachment.<ext>`, and return what to stamp on the event.
+ * Check a file uploaded through `/v1/uploads` and return the step that
+ * attaches it: a move to its permanent key, `assets/<eventId>/attachment.<ext>`.
  * A file already at the permanent key stays as it is and any copy at the
  * upload key is deleted, so a repeated request ends where the first one did,
  * and a link that is still valid cannot replace an attached file.
  */
-async function promoteUpload(
+async function checkUpload(
   s3: S3Client,
   bucket: string,
   eventId: string,
   uploadKey: string,
   log: Logger,
-): Promise<StoredFile & { s3Key: string }> {
+): Promise<() => Promise<Attached>> {
   const s3Key = finalKeyFor(eventId, uploadKey)
   if (!s3Key) throw new EnvelopeError('attachment.uploadKey does not belong to this event')
 
-  const attached = await describeObject(s3, bucket, s3Key)
-  if (attached) {
-    // a retry after the copy, or a file uploaded again after the event had one
-    await deleteStaged(s3, bucket, eventId, uploadKey, log)
-    return { s3Key, ...attached }
+  const present = await describeObject(s3, bucket, s3Key)
+  if (present) {
+    return async () => {
+      // a retry after the copy, or a file uploaded again after the event had one
+      await deleteStaged(s3, bucket, eventId, uploadKey, log)
+      return { s3Key, ...present }
+    }
+  }
+
+  // another request for this event may move the file after the check above
+  const movedMeanwhile = async (): Promise<Attached> => {
+    const moved = await describeObject(s3, bucket, s3Key)
+    if (moved) return { s3Key, ...moved }
+    log.warn('attachment upload missing', { eventId, uploadKey })
+    throw new UploadMissingError()
   }
 
   const staged = await describeObject(s3, bucket, uploadKey)
-  if (staged) {
-    // the link was signed for an accepted type and size; the object is checked
-    // again so a cap or a type list that changed since still holds
-    const type = acceptedUpload(staged.mime, staged.bytes)
-    if (uploadKey !== uploadKeyFor(eventId, type)) {
-      throw new UploadError(
-        415,
-        `uploaded file is ${type.contentType}, which does not match ${uploadKey} — ` +
-          'ask /v1/uploads for a new link and upload it again',
-      )
-    }
-    if (await copyObject(s3, bucket, uploadKey, s3Key)) {
-      await deleteStaged(s3, bucket, eventId, uploadKey, log)
-      log.info('attachment promoted', { eventId, bytes: staged.bytes })
-      return { s3Key, mime: type.contentType, bytes: staged.bytes }
-    }
+  if (!staged) {
+    const moved = await movedMeanwhile()
+    return async () => moved
   }
+  // the link was signed for an accepted type and size; the object is checked
+  // again so a cap or a type list that changed since still holds
+  const type = acceptedUpload(staged.mime, staged.bytes)
+  if (uploadKey !== uploadKeyFor(eventId, type)) {
+    throw new UploadError(
+      415,
+      `uploaded file is ${type.contentType}, which does not match ${uploadKey} — ` +
+        'ask /v1/uploads for a new link and upload it again',
+    )
+  }
+  return async () => {
+    if (!(await copyObject(s3, bucket, uploadKey, s3Key))) return movedMeanwhile()
+    await deleteStaged(s3, bucket, eventId, uploadKey, log)
+    log.info('attachment promoted', { eventId, bytes: staged.bytes })
+    return { s3Key, mime: type.contentType, bytes: staged.bytes }
+  }
+}
 
-  // another request for this event may have moved the file since the first check
-  const moved = await describeObject(s3, bucket, s3Key)
-  if (moved) return { s3Key, ...moved }
+/** How far past its receipt an edit may set an event's time, for a phone clock that runs ahead. */
+const FUTURE_SLACK_MS = 5 * 60_000
 
-  log.warn('attachment upload missing', { eventId, uploadKey })
-  throw new UploadMissingError()
+/** Why a time lies outside the trip, with the trip's start or end; undefined inside it. */
+function outsideTrip(t: number, trip: TripWindow): string | undefined {
+  const iso = (value: string) => new Date(value).toISOString()
+  if (trip.startedAt !== undefined && t < Date.parse(trip.startedAt)) {
+    return `before the trip, which started at ${iso(trip.startedAt)}`
+  }
+  if (trip.endedAt !== undefined && t > Date.parse(trip.endedAt)) {
+    return `after the trip, which ended at ${iso(trip.endedAt)}`
+  }
+  return undefined
 }
 
 export function createProduceHandler(deps: ProduceDeps) {
-  const ledger = createLedger(deps.ddb, deps.env.ledgerTable)
-  const revisions = createDdbRevisionStore(deps.ddb, deps.env.ledgerTable)
+  const { s3, env } = deps
+  const ledger = createLedger(deps.ddb, env.ledgerTable)
+  const revisions = createDdbRevisionStore(deps.ddb, env.ledgerTable)
   const now = deps.now ?? (() => new Date())
 
-  /**
-   * Check an edit or delete against its target and file it under the target's
-   * trip, which puts both on the same Kafka partition. A target that has not
-   * arrived yet (phones upload out of order) is accepted on the client's word.
-   */
-  const resolveRevision = async (env: Envelope) => {
-    const revision = revisionOf(env)
-    if (!revision) return undefined
-    const target = await ledger.getReceived(revision.targetEventId)
-    if (!target) return undefined
-    const allowed = revision.kind === 'edit' ? canEditText(target.type) : canDelete(target.type)
-    if (!allowed) {
-      const verb = revision.kind === 'edit' ? 'edited' : 'deleted'
-      throw new EnvelopeError(`a ${target.type} event cannot be ${verb}`)
+  /** A trip's start and end once the earlier events of the batch are in the ledger. */
+  const tripWindowAfter = async (earlier: Checked[], tripId: string): Promise<TripWindow> => {
+    const trip = { ...(await ledger.getTripWindow(tripId)) }
+    for (const { envelope } of earlier) {
+      if (envelope.tripId !== tripId) continue
+      if (envelope.type === 'trip_start') trip.startedAt ??= envelope.createdAt
+      if (envelope.type === 'trip_end') trip.endedAt = envelope.createdAt
     }
-    if (target.type === 'trip_start' && revision.kind === 'edit' && revision.text.trim() === '') {
+    return trip
+  }
+
+  /**
+   * Check an edit or delete against its target and return the target. One that
+   * has not arrived yet (phones upload out of order) is undefined, and the
+   * change is accepted on the client's word.
+   */
+  const checkRevision = async (
+    envelope: Envelope,
+    receivedAt: Date,
+    earlier: Checked[],
+  ): Promise<Target | undefined> => {
+    const revision = revisionOf(envelope)
+    if (!revision) return undefined
+    const newT =
+      revision.kind === 'edit' && revision.createdAt ? Date.parse(revision.createdAt) : undefined
+    if (newT !== undefined && newT > receivedAt.getTime() + FUTURE_SLACK_MS) {
+      throw new EnvelopeError('meta.newCreatedAt is more than five minutes in the future')
+    }
+    const target =
+      (await ledger.getReceived(revision.targetEventId)) ??
+      earlier.find((event) => event.envelope.eventId === revision.targetEventId)?.envelope
+    if (!target) return undefined
+    if (revision.kind === 'delete') {
+      if (!canDelete(target.type)) throw new EnvelopeError(`a ${target.type} event cannot be deleted`)
+      return target
+    }
+    if (revision.text !== undefined && !canEditText(target.type)) {
+      throw new EnvelopeError(`a ${target.type} event cannot be edited`)
+    }
+    if ((newT !== undefined || revision.place !== undefined) && !canMove(target.type)) {
+      throw new EnvelopeError(`a ${target.type} event cannot be moved`)
+    }
+    if (revision.place === null && !canClearPlace(target.type)) {
+      throw new EnvelopeError(`a ${target.type} event needs a place`)
+    }
+    if (target.type === 'trip_start' && revision.text?.trim() === '') {
       throw new EnvelopeError('a trip needs a name')
     }
-    env.tripId = target.tripId
+    if (newT !== undefined && target.tripId) {
+      const outside = outsideTrip(newT, await tripWindowAfter(earlier, target.tripId))
+      if (outside) throw new EnvelopeError(`meta.newCreatedAt is ${outside}`)
+    }
     return target
   }
 
-  const stampAndStore = async (
+  /**
+   * Everything that can refuse an event, without writing anything. `earlier`
+   * holds the events ahead of it in the batch, which an edit or delete may name.
+   */
+  const check = async (
+    { input, rawJson, file }: Incoming,
+    receivedAt: Date,
+    earlier: Checked[],
     requestLog: Logger,
-    input: unknown,
-    rawJson: string,
-    file?: ParsedFile,
-    blobDescriptor?: LegacyBlobDescriptor,
-  ): Promise<{ envelope: Envelope; duplicate: boolean; mustProduce: boolean }> => {
-    const receivedAt = now()
+  ): Promise<Checked> => {
     const isLegacyShaped = typeof input === 'object' && input !== null && !('schema' in input)
-    const activeTripId = isLegacyShaped ? await ledger.getActiveTripId() : null
-    const { envelope: base, blob, upload } = normalizeEnvelope(input, {
+    const { envelope, blob, upload, legacy } = normalizeEnvelope(input, {
       rawEventJson: rawJson,
       receivedAt,
-      activeTripId,
+      // the trip active before the batch: accept() asks again after storing the events ahead
+      activeTripId: isLegacyShaped ? await ledger.getActiveTripId() : null,
     })
     if (file && upload) {
       throw new EnvelopeError(
@@ -283,45 +407,19 @@ export function createProduceHandler(deps: ProduceDeps) {
       )
     }
     // its meta stays empty: consumers refuse a trip_delete that carries one
-    if (base.type === 'trip_delete' && (file || upload)) {
+    if (envelope.type === 'trip_delete' && (file || upload)) {
       throw new EnvelopeError('trip_delete carries no attachment')
     }
-    const target = await resolveRevision(base)
-    const envelope: Envelope = {
-      ...base,
-      seq: newSeq(receivedAt.getTime()),
-      receivedAt: receivedAt.toISOString(),
-    }
+    const target = await checkRevision(envelope, receivedAt, earlier)
+    const { eventId } = envelope
+    const attach = file
+      ? () => putFile(s3, env.assetsBucket, eventId, file, blob)
+      : upload && (await checkUpload(s3, env.assetsBucket, eventId, upload.uploadKey, requestLog))
+    return { envelope, legacy, target, attach }
+  }
 
-    let s3Key: string | undefined
-    if (file) {
-      s3Key = `assets/${envelope.eventId}/attachment.${extensionFor(file, blob ?? blobDescriptor)}`
-      await deps.s3.send(
-        new PutObjectCommand({
-          Bucket: deps.env.assetsBucket,
-          Key: s3Key,
-          Body: file.data,
-          ContentType: file.contentType,
-        }),
-      )
-      envelope.meta = {
-        ...envelope.meta,
-        s3Key,
-        mime: file.contentType,
-        bytes: file.data.length,
-      }
-    } else if (upload) {
-      const stored = await promoteUpload(
-        deps.s3,
-        deps.env.assetsBucket,
-        envelope.eventId,
-        upload.uploadKey,
-        requestLog,
-      )
-      s3Key = stored.s3Key
-      envelope.meta = { ...envelope.meta, s3Key, mime: stored.mime, bytes: stored.bytes }
-    }
-
+  /** Write an event's rows. A repeat of the event writes only what is missing. */
+  const store = async ({ envelope, legacy, target }: Checked, s3Key?: string): Promise<Stored> => {
     const outcome = await ledger.putEventIfAbsent(envelope, { s3Key })
     if (outcome.kind !== 'created') {
       // Duplicate POST — restore the ORIGINAL receipt identifiers so replays
@@ -329,10 +427,13 @@ export function createProduceHandler(deps: ProduceDeps) {
       // (the responder keys its inbox rows on it).
       envelope.seq = outcome.seq ?? envelope.seq
       envelope.receivedAt = outcome.receivedAt ?? envelope.receivedAt
+      // A v0.1.0 event names no trip, and another one may be active by now. A
+      // delete goes by the trip in the row, so the event is sent under it.
+      if (legacy && outcome.tripId !== undefined) envelope.tripId = outcome.tripId
     }
     // Everything below is idempotent — run it on every path so a crash between
     // the conditional put and these writes is repaired by the retry.
-    await revisions.record(envelope)
+    await revisions.record(envelope, target && captureOf(target))
     const isTripText = (type?: string) => type === 'trip_start' || type === 'trip_summary'
     const current = isTripText(envelope.type)
       ? reviseEnvelope(envelope, await revisions.get(envelope.tripId, envelope.eventId))
@@ -351,6 +452,50 @@ export function createProduceHandler(deps: ProduceDeps) {
       duplicate: outcome.kind !== 'created',
       mustProduce: outcome.kind !== 'duplicate-produced',
     }
+  }
+
+  /**
+   * Accept the events of one request: check them all, attach their files,
+   * write their ledger rows, then send them to Kafka. Nothing is written
+   * before every event has passed its checks, so a refused one leaves nothing
+   * of the request behind. A file that vanishes between its check and its move
+   * is refused later, still ahead of the first ledger row.
+   */
+  const accept = async (
+    requestLog: Logger,
+    incoming: Incoming[],
+    kafkaHeaders?: Record<string, string>,
+  ): Promise<Stored[]> => {
+    const receivedAt = now()
+    // two seqs of one millisecond come in either order, so sorting keeps that of the events
+    const seqs = incoming.map(() => newSeq(receivedAt.getTime())).sort()
+
+    const events: Checked[] = []
+    for (const item of incoming) events.push(await check(item, receivedAt, events, requestLog))
+
+    const files: (Attached | undefined)[] = []
+    for (const event of events) files.push(await event.attach?.())
+
+    const stored: Stored[] = []
+    for (const [i, event] of events.entries()) {
+      const { envelope, legacy, target } = event
+      // the events ahead of it may have changed the active trip
+      if (legacy && i > 0) envelope.tripId = await ledger.getActiveTripId()
+      // a change shares the Kafka partition of the event it names
+      if (target) envelope.tripId = target.tripId
+      envelope.meta = { ...envelope.meta, ...files[i] }
+      envelope.seq = seqs[i]
+      envelope.receivedAt = receivedAt.toISOString()
+      stored.push(await store(event, files[i]?.s3Key))
+    }
+
+    const toProduce = stored.filter((event) => event.mustProduce)
+    if (toProduce.length > 0) {
+      await deps.sendEnvelopes(toProduce.map((event) => event.envelope), kafkaHeaders)
+      for (const event of toProduce) await ledger.markProduced(event.envelope.eventId)
+    }
+    for (const event of stored) requestLog.info('accepted', acceptedFields(event))
+    return stored
   }
 
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
@@ -405,18 +550,10 @@ export function createProduceHandler(deps: ProduceDeps) {
         if (!Array.isArray(parsed)) return rejected(400, 'events part must be a JSON array')
         eventIds = parsed.map(claimedEventId).filter((id) => id !== undefined)
         requestLog.info('request', { events: parsed.length, eventIds })
-        const results: { envelope: Envelope; duplicate: boolean; mustProduce: boolean }[] = []
-        for (const item of parsed) {
-          results.push(await stampAndStore(requestLog, item, JSON.stringify(item)))
-        }
-        const toProduce = results.filter((r) => r.mustProduce)
-        if (toProduce.length > 0) {
-          await deps.sendEnvelopes(toProduce.map((r) => r.envelope), kafkaHeaders)
-          for (const r of toProduce) await ledger.markProduced(r.envelope.eventId)
-        }
-        for (const r of results) requestLog.info('accepted', acceptedFields(r))
-        const accepted = results.filter((r) => !r.duplicate).length
-        const duplicates = results.length - accepted
+        const items = parsed.map((input: unknown) => ({ input, rawJson: JSON.stringify(input) }))
+        const stored = await accept(requestLog, items, kafkaHeaders)
+        const accepted = stored.filter((event) => !event.duplicate).length
+        const duplicates = stored.length - accepted
         requestLog.info('batch accepted', { accepted, duplicates })
         return json(202, { accepted, duplicates })
       }
@@ -432,17 +569,9 @@ export function createProduceHandler(deps: ProduceDeps) {
       }
       eventIds = [claimedEventId(parsed)].filter((id) => id !== undefined)
       requestLog.info('request', { events: 1, eventIds })
-      const { envelope, duplicate, mustProduce } = await stampAndStore(
-        requestLog,
-        parsed,
-        fields.event,
-        file,
-      )
-      if (mustProduce) {
-        await deps.sendEnvelopes([envelope], kafkaHeaders)
-        await ledger.markProduced(envelope.eventId)
-      }
-      requestLog.info('accepted', acceptedFields({ envelope, duplicate, mustProduce }))
+      const item = { input: parsed, rawJson: fields.event, file }
+      const [stored] = await accept(requestLog, [item], kafkaHeaders)
+      const { envelope, duplicate } = stored!
       return json(202, { eventId: envelope.eventId, duplicate, seq: envelope.seq })
     } catch (err) {
       if (err instanceof EnvelopeError) return rejected(400, err.message)

@@ -63,6 +63,11 @@ export interface MapViewProps {
   styleUrl: string
   onMarkerClick: (index: number) => void
   portRef: RefObject<MapPort | null>
+  /**
+   * The style the map switched to, a URL or `osm` for the raster style: the
+   * owner's basemap pick, or the raster fallback when the style cannot load.
+   */
+  onStyleChange?: (styleUrl: string) => void
 }
 
 /**
@@ -70,7 +75,16 @@ export interface MapViewProps {
  * the tiny MapPort seam to the brush-link hook. If WebGL is unavailable the
  * viewer degrades to card + timeline instead of dying.
  */
-export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerClick, portRef }: MapViewProps) {
+export function MapView({
+  route,
+  stays,
+  events,
+  activeIndex,
+  styleUrl,
+  onMarkerClick,
+  portRef,
+  onStyleChange,
+}: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MLMap | null>(null)
   const markersRef = useRef(new Map<string, ShownMarker & { marker: maplibregl.Marker }>())
@@ -81,6 +95,8 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
   const [basemap, setBasemap] = useState(() => basemapNameOf(styleUrl))
   const clickRef = useRef(onMarkerClick)
   clickRef.current = onMarkerClick
+  const styleChangeRef = useRef(onStyleChange)
+  styleChangeRef.current = onStyleChange
 
   /** User picked a basemap: persist, swap the style; the style.load listener
    *  re-adds the trip sources/layers (DOM markers survive on their own). */
@@ -91,7 +107,9 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
     } catch {
       // storage blocked (private mode) — the choice just won't persist
     }
-    mapRef.current?.setStyle(styleOf(name))
+    const style = styleOf(name)
+    mapRef.current?.setStyle(style)
+    onStyleChange?.(typeof style === 'string' ? style : 'osm')
   }
 
   useEffect(() => {
@@ -136,6 +154,7 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
         fellBack = true
         setBasemap('osm') // reflect the fallback in the switcher; not persisted
         map.setStyle(OSM_RASTER_STYLE)
+        styleChangeRef.current?.('osm')
       }
     })
 

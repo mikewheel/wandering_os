@@ -10,8 +10,11 @@ struct LocationCaptureView: View {
     @Environment(LocationStreamEngine.self) private var engine
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(TripManager.self) private var trips
+    @OpenedTrip private var openedTrip
 
     @State private var isCapturing = false
+    /// Why the last tap on "Capture location now" sent nothing.
+    @State private var captureError: String?
 
     var body: some View {
         Form {
@@ -23,11 +26,11 @@ struct LocationCaptureView: View {
                         if isCapturing { ProgressView() }
                     }
                 }
-                .disabled(isCapturing)
+                .disabled(isCapturing || !zoneStore.areKnown)
             } header: {
                 Text("Single point")
             } footer: {
-                Text("Grabs one timestamped GPS fix and sends it.")
+                Text(zoneStore.areKnown ? "Grabs one timestamped GPS fix and sends it." : ZoneFilter.incompleteNotice)
             }
 
             Section {
@@ -42,7 +45,7 @@ struct LocationCaptureView: View {
                 if trips.isPaused {
                     Text("Tracking is off while the trip is paused. Resume the trip on the Capture tab to track again.")
                 } else {
-                    Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Pausing or ending a trip stops tracking. Change the profile in Settings while idle.")
+                    Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Pausing or ending a trip stops tracking. If you swipe the app closed during a trip, tracking stops until you open the app again. Change the profile in Settings while idle.")
                 }
             }
 
@@ -66,7 +69,7 @@ struct LocationCaptureView: View {
                 }
             }
 
-            if let error = location.lastError ?? engine.lastError {
+            if let error = captureError ?? engine.lastError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
@@ -97,6 +100,7 @@ struct LocationCaptureView: View {
 
     private func captureSingle() async {
         isCapturing = true
+        captureError = nil
         defer { isCapturing = false }
         do {
             let fix = try await location.currentLocation()
@@ -104,13 +108,14 @@ struct LocationCaptureView: View {
             // fixes too — the coordinate never enters the queue.
             guard !zoneStore.filter.excludes(lat: fix.coordinate.latitude,
                                              lon: fix.coordinate.longitude) else {
-                location.lastError = "Inside a privacy zone — fix not captured."
+                captureError = "Inside a privacy zone — fix not captured."
                 return
             }
-            let event = store.create(type: .location, metadata: LocationService.metadata(for: fix))
+            let event = store.create(type: .location, metadata: LocationService.metadata(for: fix),
+                                     trip: .capture(openedDuring: openedTrip))
             producer.submit(event)
         } catch {
-            location.lastError = error.localizedDescription
+            captureError = error.localizedDescription
         }
     }
 }

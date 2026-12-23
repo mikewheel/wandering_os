@@ -43,6 +43,7 @@ export interface BotStackProps extends StackProps {
  */
 export class BotStack extends Stack {
   readonly ownerTokenSecret: secretsmanager.Secret
+  readonly responder: KafkaConsumer
 
   constructor(scope: Construct, id: string, props: BotStackProps) {
     super(scope, id, props)
@@ -64,6 +65,8 @@ export class BotStack extends Stack {
       WOS_PRODUCE_URL: `${props.api.httpApi.apiEndpoint}/v1/produce`,
       WOS_OWNER_TOKEN_SECRET_ARN: this.ownerTokenSecret.secretArn,
       WOS_INBOX_TABLE: props.core.inboxTable.tableName,
+      // a question deleted before its turn gets no reply
+      WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
       // photo asks must SEE the image (§8.1 step 2)
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       // guards (§8.2): 30 replies/day
@@ -115,9 +118,11 @@ export class BotStack extends Stack {
         ? { vpc: props.graph.vpc }
         : {}),
     })
+    this.responder = responder
 
-    // Grants: inbox items + BOTCAP counter + asked-gap scans, asset reads.
+    // Grants: inbox items + BOTCAP counter + asked-gap scans, deletes, zones, asset reads.
     props.core.inboxTable.grantReadWriteData(responder.fn)
+    props.core.ledgerTable.grantReadData(responder.fn)
     props.core.zonesTable.grantReadData(responder.fn)
     props.core.assetsBucket.grantRead(responder.fn)
     this.ownerTokenSecret.grantRead(responder.fn)

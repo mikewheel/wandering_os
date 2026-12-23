@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { uuidFromSha256, newSeq, isSeq } from '../src/index.js'
+import { botReplyIdFor, uuidFromSha256, newSeq, isSeq } from '../src/index.js'
+
+describe('botReplyIdFor', () => {
+  it('never drifts: a delete of a question finds the replies already stored by this id', () => {
+    expect(botReplyIdFor('0197d2a6-0000-4000-8000-000000000042')).toBe(
+      'f57dd78c-df3f-817f-bdc9-cf42c211e80a',
+    )
+  })
+})
 
 describe('uuidFromSha256 (deterministic idempotency keys, PRD §3.2/§10.1)', () => {
   it('is deterministic and input-sensitive', () => {
