@@ -25,6 +25,7 @@ const REPLIES_TRIP = 'test-wb6-golden-replies'
 const PLACES_TRIP = 'test-wb6-golden-places'
 const ANCHORS_TRIP = 'test-wb6-golden-anchors'
 const SUMMARIES_TRIP = 'test-wb6-golden-summaries'
+const MOMENT_TRIP = 'test-wb6-golden-moment'
 
 const fixes = [
   { lat: 37.7833, lon: -122.4021 },
@@ -435,6 +436,23 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     for (const envelope of seed) await writeEnvelope(envelope, ports)
     expect((await createGraphTripSource(h.graph).load(SUMMARIES_TRIP)).summary).toBe('the newer')
     expect(buildSnapshotFromEnvelopes(SUMMARIES_TRIP, seed).summary).toBe('the newer')
+  })
+
+  it('gives an event without `seq` after the others of its moment, as the archive source does', async () => {
+    const note = (n: number, over: Partial<Envelope> = {}) =>
+      makeEnvelope({ eventId: eid(n), type: 'note', tripId: MOMENT_TRIP, text: `note ${n}`, createdAt: at(60), ...over })
+    const seed = [
+      makeEnvelope({ eventId: eid(141), type: 'trip_start', tripId: MOMENT_TRIP, text: 'Moment', createdAt: at(0) }),
+      note(142, { seq: undefined }),
+      note(143),
+      note(144),
+    ]
+    const ports = h.makePorts()
+    for (const envelope of seed) await writeEnvelope(envelope, ports)
+    const order = [eid(141), eid(143), eid(144), eid(142)]
+    const { events } = await createGraphTripSource(h.graph).load(MOMENT_TRIP)
+    expect(events.map((event) => event.id)).toEqual(order)
+    expect(buildSnapshotFromEnvelopes(MOMENT_TRIP, seed).events.map((event) => event.id)).toEqual(order)
   })
 
   describe('a graph that lacks some of the edits and deletes in the ledger', () => {
