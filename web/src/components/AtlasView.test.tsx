@@ -502,6 +502,13 @@ describe('AtlasView owner mode: strays', () => {
     const rowStatus = (eventId: string) => within(rowOf(eventId)!).getByRole('status').textContent
     const SAVED = 'Saved. The public homepage shows it within two minutes.'
     const NOT_SHOWN = 'The public homepage does not show 1 change yet. Reload to check.'
+    const TWO_NOT_SHOWN = 'The public homepage does not show 2 changes yet. Reload to check.'
+    /** The atlas once it shows the deletes of these strays. */
+    const atlasWithout = (...eventIds: string[]) => ({
+      ...LONG_ATLAS,
+      trips: [LIVE_TRIP],
+      strays: LONG_ATLAS.strays.filter((s) => !eventIds.includes(s.eventId)),
+    })
 
     async function editNote(text: string) {
       await act(async () => fireEvent.click(within(rowOf('n1')!).getByRole('button', { name: 'Edit note' })))
@@ -541,6 +548,52 @@ describe('AtlasView owner mode: strays', () => {
       await advance(30_000)
       expect(rowOf('p1')).not.toBeNull()
       expect(strayStatus()).toBe(NOT_SHOWN)
+    })
+
+    it('counts changes that expired at different polls together, and counts down as the atlas shows them', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await deleteStray('p1', 'Delete photo')
+      await advance(60_000)
+      await deleteStray('a1', 'Delete voice note')
+      await advance(OVERLAY_TTL_MS - 30_000)
+      expect(rowOf('p1')).not.toBeNull()
+      expect(rowOf('a1')).toBeNull()
+      expect(strayStatus()).toBe(NOT_SHOWN)
+
+      await advance(60_000)
+      expect(rowOf('a1')).not.toBeNull()
+      expect(strayStatus()).toBe(TWO_NOT_SHOWN)
+
+      atlasBody = atlasWithout('p1')
+      await advance(30_000)
+      expect(strayStatus()).toBe(NOT_SHOWN)
+
+      atlasBody = atlasWithout('p1', 'a1')
+      await advance(30_000)
+      expect(strayStatus()).toBe('')
+    })
+
+    it('keeps counting an expired change after the owner changes another stray', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await deleteStray('p1', 'Delete photo')
+      await advance(OVERLAY_TTL_MS + 30_000)
+      expect(strayStatus()).toBe(NOT_SHOWN)
+
+      // The row speaks for an edit.
+      await editNote('From the homepage.')
+      expect(rowStatus('n1')).toBe(SAVED)
+      expect(strayStatus()).toBe(NOT_SHOWN)
+
+      // The line speaks for a delete, until the next change expires.
+      await deleteStray('a1', 'Delete voice note')
+      expect(strayStatus()).toMatch(/^Deleted: “Sound of rain”/)
+      await advance(30_000)
+      expect(strayStatus()).toMatch(/^Deleted: “Sound of rain”/)
+      atlasBody = atlasWithout('a1')
+      await advance(OVERLAY_TTL_MS)
+      expect(strayStatus()).toBe(TWO_NOT_SHOWN)
     })
 
     it('takes the Saved line away once the atlas shows the edit, and says nothing else', async () => {

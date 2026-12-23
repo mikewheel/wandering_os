@@ -19,10 +19,16 @@ import { OSM_RASTER_STYLE, basemapNameOf, flattenBuildings, styleOf } from '../l
 import { typeColor, typeLabel } from '../lib/colors'
 import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
 import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
-import { recordChange, type OwnerChange } from '../lib/ownerChanges'
+import type { OwnerChange } from '../lib/ownerChanges'
 import { eventName } from '../lib/ownerRules'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
-import { applyStrayChanges, settleStrayChanges, strayCatchUpStatus } from '../lib/strayChanges'
+import {
+  applyStrayChanges,
+  recordStrayChange,
+  settleStrayChanges,
+  strayCatchUpStatus,
+  type StraySettlement,
+} from '../lib/strayChanges'
 import type { Media } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
 import { MediaPlayer } from './MediaPlayer'
@@ -41,9 +47,9 @@ const POLL_MS = 30_000
  * the API rather than the published files, and each stray gets Edit and
  * Delete in its row and its popup (StrayOwnerActions). An accepted change
  * shows at once, and stays on the page until an atlas the page reads shows
- * it or, unshown, for `OVERLAY_TTL_MS`, when a line under "Stray captures"
- * says that the public homepage lacks it. The page reads the atlas again
- * only while a trip is live.
+ * it or, unshown, for `OVERLAY_TTL_MS`. A line under "Stray captures" then
+ * says how many changes the public homepage lacks, until an atlas shows
+ * them. The page reads the atlas again only while a trip is live.
  */
 
 type StrayOpener = (stray: AtlasStrayEntry) => void
@@ -461,14 +467,15 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     setOwnerToken(token)
   }
   // The owner's accepted edits and deletes of strays that the atlas may not show yet.
-  const [strayChanges, setStrayChanges] = useState<readonly OwnerChange[]>([])
+  const [strayChanges, setStrayChanges] = useState<StraySettlement>({ pending: [], expired: [] })
   // The newest of them, ahead of the render that shows them.
   const strayChangesRef = useRef(strayChanges)
-  const commitStrayChanges = (changes: readonly OwnerChange[]) => {
+  const commitStrayChanges = (changes: StraySettlement) => {
     strayChangesRef.current = changes
     setStrayChanges(changes)
   }
-  const [strayStatus, setStrayStatus] = useState('')
+  // The line about the owner's last delete. It replaces the line about expired changes until one more expires.
+  const [strayDeleted, setStrayDeleted] = useState('')
   // Counts deletes: each one moves focus to the heading when the row that had it leaves.
   const [strayFocus, setStrayFocus] = useState(0)
   const [popup, setPopup] = useState<OpenPopup | null>(null)
@@ -506,10 +513,10 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
       if (!result || seq < polls.current.applied) return
       polls.current.applied = seq
       setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
-      const { pending, expired } = settleStrayChanges(result.atlas.strays, strayChangesRef.current, Date.now())
-      commitStrayChanges(pending)
-      const status = strayCatchUpStatus(expired)
-      if (status) setStrayStatus(status)
+      const { pending, expired } = strayChangesRef.current
+      const unshown = settleStrayChanges(result.atlas.strays, [...expired, ...pending], Date.now())
+      commitStrayChanges(unshown)
+      if (unshown.expired.some((change) => !expired.includes(change))) setStrayDeleted('')
     }, POLL_MS)
     return () => clearInterval(id)
   }, [live])
@@ -521,7 +528,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   )
   const shownAtlas = useMemo(() => {
     if (!loaded) return null
-    const strays = applyStrayChanges(loaded.atlas.strays, strayChanges)
+    const strays = applyStrayChanges(loaded.atlas.strays, strayChanges.pending)
     return strays === loaded.atlas.strays ? loaded.atlas : { ...loaded.atlas, strays }
   }, [loaded, strayChanges])
   const straysNewestFirst = useMemo(() => (shownAtlas ? [...shownAtlas.strays].reverse() : []), [shownAtlas])
@@ -562,12 +569,12 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const owner = ownerToken && config.apiBase ? { token: ownerToken, apiBase: config.apiBase } : null
   // The row says that an edit is saved. The line under the heading speaks for a delete, whose row leaves.
   const onStrayAccepted = (stray: AtlasStrayEntry) => (change: OwnerChange) => {
-    commitStrayChanges(recordChange(strayChangesRef.current, change))
-    setStrayStatus(change.kind === 'delete' ? strayDeletedStatus(stray) : '')
+    commitStrayChanges(recordStrayChange(strayChangesRef.current, change))
+    setStrayDeleted(change.kind === 'delete' ? strayDeletedStatus(stray) : '')
     if (change.kind === 'delete') setStrayFocus((n) => n + 1)
   }
   const editPending = (stray: AtlasStrayEntry) =>
-    strayChanges.some((change) => change.kind === 'text' && change.eventId === stray.eventId)
+    strayChanges.pending.some((change) => change.kind === 'text' && change.eventId === stray.eventId)
   const popupStray = popup && atlas.strays.find((s) => s.eventId === popup.eventId)
 
   return (
@@ -685,7 +692,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             <p className="atlas-panel-hint">Moments logged between trips.</p>
             {owner && (
               <p className="atlas-stray-status" role="status">
-                {strayStatus}
+                {strayDeleted || strayCatchUpStatus(strayChanges.expired)}
               </p>
             )}
             {straysNewestFirst.length === 0 && (

@@ -3,6 +3,7 @@ import type { AtlasStrayEntry } from './atlas'
 import { OVERLAY_TTL_MS, type OwnerChange } from './ownerChanges'
 import {
   applyStrayChanges,
+  recordStrayChange,
   settleStrayChanges,
   STRAY_TEXT_MAX,
   strayCatchUpStatus,
@@ -66,6 +67,33 @@ describe('applyStrayChanges', () => {
 
   it('ignores a gap-fill insert, which only a trip page sends', () => {
     expect(applyStrayChanges(STRAYS, [INSERT])).toEqual(STRAYS)
+  })
+})
+
+describe('recordStrayChange', () => {
+  it('adds an accepted change to those on the page, and keeps the expired ones of other strays', () => {
+    const changes = { pending: [edit('n1', 'first')], expired: [removal('n2')] }
+    expect(recordStrayChange(changes, edit('n1', 'second'))).toEqual({
+      pending: [edit('n1', 'second')],
+      expired: [removal('n2')],
+    })
+  })
+
+  it('drops the expired changes that the new one replaces', () => {
+    const expired = [edit('n1', 'first'), removal('n2')]
+    expect(recordStrayChange({ pending: [], expired }, edit('n1', 'second'))).toEqual({
+      pending: [edit('n1', 'second')],
+      expired: [removal('n2')],
+    })
+    expect(recordStrayChange({ pending: [], expired }, removal('n1'))).toEqual({
+      pending: [removal('n1')],
+      expired: [removal('n2')],
+    })
+    // the stray came back, and the owner deletes it again
+    expect(recordStrayChange({ pending: [], expired }, removal('n2'))).toEqual({
+      pending: [removal('n2')],
+      expired: [edit('n1', 'first')],
+    })
   })
 })
 

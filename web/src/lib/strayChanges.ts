@@ -1,5 +1,5 @@
 import type { AtlasStrayEntry } from './atlas'
-import { OVERLAY_TTL_MS, type OwnerChange } from './ownerChanges'
+import { OVERLAY_TTL_MS, recordChange, type OwnerChange } from './ownerChanges'
 
 /**
  * The owner's accepted edits and deletes of strays, shown on the homepage
@@ -8,8 +8,8 @@ import { OVERLAY_TTL_MS, type OwnerChange } from './ownerChanges'
  * Each atlas the page reads drops the changes it shows, and those it has not
  * shown within `OVERLAY_TTL_MS`, as on a trip page: the page then shows what
  * the atlas has, a newer edit made on the phone for one, and says how many
- * changes the atlas lacks. A page that reads no newer atlas keeps a change
- * until it reloads.
+ * changes the atlas lacks until an atlas shows them. A page that reads no
+ * newer atlas keeps a change until it reloads.
  *
  * The rules mirror how the publisher builds a stray (services/publisher:
  * `reviseRow` in revisions.ts and the stray excerpt in atlas.ts).
@@ -40,11 +40,20 @@ export function applyStrayChanges(
   return shown
 }
 
+/** The accepted changes that no atlas has shown. */
 export interface StraySettlement {
   /** Changes the atlas does not show yet. They stay on the page. */
   pending: OwnerChange[]
-  /** Changes the atlas has not shown within `OVERLAY_TTL_MS`. They leave the page. */
+  /** Changes the atlas has not shown within `OVERLAY_TTL_MS`. They leave the page, which goes on counting them. */
   expired: OwnerChange[]
+}
+
+/** Adds an accepted change. It replaces older changes of the same stray as `recordChange` does, expired ones too. */
+export function recordStrayChange({ pending, expired }: StraySettlement, change: OwnerChange): StraySettlement {
+  return {
+    pending: recordChange(pending, change),
+    expired: recordChange(expired, change).filter((kept) => kept !== change),
+  }
 }
 
 /** Sorts the changes the fetched strays do not show by age. Those they show are done. */
@@ -71,7 +80,7 @@ function shows(fetched: readonly AtlasStrayEntry[], change: OwnerChange): boolea
   return stray === undefined || stray.text === strayExcerpt(change.text)
 }
 
-/** What the line under "Stray captures" says after a fetch, or null to leave it as it is. */
+/** What the line under "Stray captures" says of the expired changes, or null while there are none. */
 export function strayCatchUpStatus(expired: readonly OwnerChange[]): string | null {
   const count = expired.length
   if (count === 0) return null
