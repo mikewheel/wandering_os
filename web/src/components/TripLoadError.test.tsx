@@ -535,12 +535,55 @@ describe('TripLoadError: what the API says about the trip', () => {
       expect(alertText()).toBe(FAILURE + HINT)
     })
 
-    it('waits for a question that is open when the answer arrives', async () => {
+    /** Renders the screen with its question about the trip out, and returns what answers it. */
+    async function renderUnanswered() {
       let answer!: (res: Response) => void
       tripLookup.mockImplementation(() => new Promise<Response>((resolve) => (answer = resolve)))
       await renderOwnerScreen()
+      return () => act(async () => answer(deletedAnswer()))
+    }
+    const homeLink = () => screen.getByRole('link', { name: 'Go to the homepage' })
+
+    it('gives the focus of Re-publish to the link that takes its place', async () => {
+      const answerDeleted = await renderUnanswered()
+      republish().focus()
+      await answerDeleted()
+      expect(document.activeElement).toBe(homeLink())
+    })
+
+    it.each([
+      ['Cancel', (dialog: HTMLElement) => fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))],
+      ['Escape', (dialog: HTMLElement) => fireEvent.keyDown(dialog, { key: 'Escape' })],
+    ])('gives the focus to the link when %s closes the question that was open', async (_name, close) => {
+      const answerDeleted = await renderUnanswered()
       fireEvent.click(republish())
-      await act(async () => answer(deletedAnswer()))
+      await answerDeleted()
+      close(question())
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(document.activeElement).toBe(homeLink())
+    })
+
+    it('leaves the focus where it was outside the buttons', async () => {
+      const answerDeleted = await renderUnanswered()
+      fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+      const field = screen.getByLabelText('Owner token')
+      field.focus()
+      await answerDeleted()
+      expect(homeLink()).toBeTruthy()
+      expect(document.activeElement).toBe(field)
+    })
+
+    it('takes no focus when nothing had it', async () => {
+      const answerDeleted = await renderUnanswered()
+      await answerDeleted()
+      expect(homeLink()).toBeTruthy()
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('waits for a question that is open when the answer arrives', async () => {
+      const answerDeleted = await renderUnanswered()
+      fireEvent.click(republish())
+      await answerDeleted()
 
       const dialog = screen.getByRole('alertdialog', { name: 'Publish this trip now?' })
       fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))

@@ -53,7 +53,8 @@ export interface TripLoadErrorProps {
  *   in place of Re-publish, stops looking for the trip, and ignores a look
  *   that still finds it. A 410 says the trip was deleted before, and the
  *   screen says that in place of everything the owner could do. Both leave
- *   out `hint`, as a reload finds no trip, and link to the homepage.
+ *   out `hint`, as a reload finds no trip, and link to the homepage. The link
+ *   takes the focus that the buttons had.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on
@@ -131,6 +132,11 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
   const [show, setShow] = useState<(() => void) | null>(null)
   const [asking, setAsking] = useState(false)
   const ownerRef = useRef<HTMLDivElement>(null)
+  const homeRef = useRef<HTMLAnchorElement>(null)
+  const askingRef = useRef(asking)
+  askingRef.current = asking
+  // Focus was on the buttons, or in a question over them, when the API said that the trip was deleted.
+  const hadFocusRef = useRef(false)
   const reloadRef = useRef(reload)
   reloadRef.current = reload
 
@@ -144,6 +150,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
       },
       (err: unknown) => {
         if (stopped) return
+        hadFocusRef.current = askingRef.current || (ownerRef.current?.contains(document.activeElement) ?? false)
         setTrip(null)
         setGone(err instanceof OwnerRequestError && err.status === 410)
       },
@@ -201,6 +208,16 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
     if (show && !asking && !deleted) show()
   }, [show, asking, deleted])
 
+  // The buttons leave with the line that says so, and browsers leave their
+  // focus on <body>. A question gives its focus back to its button first.
+  const showsGone = gone && !asking
+  useEffect(() => {
+    if (!showsGone || !hadFocusRef.current) return
+    hadFocusRef.current = false
+    const active = document.activeElement
+    if (active === null || active === document.body) homeRef.current?.focus()
+  }, [showsGone])
+
   const lookAgain = () => {
     setFailure(null)
     setWait('waiting')
@@ -222,11 +239,11 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
     setWait('idle')
   }
 
-  if (gone && !asking) {
+  if (showsGone) {
     return (
       <div className="load-error-owner">
         <p role="status">
-          This trip was deleted. <HomeLink />
+          This trip was deleted. <HomeLink ref={homeRef} />
         </p>
       </div>
     )
