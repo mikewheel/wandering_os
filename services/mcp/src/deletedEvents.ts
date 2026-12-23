@@ -111,7 +111,9 @@ async function findDeletedNodes(
 
   const fixTimes = new Map<string | null, number[]>()
   const addFixTime = (tripId: string | null, t: number): void => {
-    fixTimes.set(tripId, [...(fixTimes.get(tripId) ?? []), t])
+    const times = fixTimes.get(tripId)
+    if (times) times.push(t)
+    else fixTimes.set(tripId, [t])
   }
   for (const { tripId, fixT } of deletedEvents) if (fixT !== undefined) addFixTime(tripId, fixT)
   for (const node of nodes.values()) {
