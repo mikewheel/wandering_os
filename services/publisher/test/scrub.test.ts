@@ -202,6 +202,44 @@ describe('geotagged content events through the scrub ("Include Location" capture
   })
 })
 
+describe('the mark of a place from the route, through the scrub', () => {
+  // The first fix lies in the zone and the second outside it. Each note
+  // borrows the place of the fix ten seconds before it.
+  const trip = 'test-scrub-lent-place'
+  const inside = pointAtMeters(50)
+  const outside = pointAtMeters(900)
+  const MASK = { lat: 37.7549, lon: -122.421 }
+  const envelopes = [
+    makeEnvelope({ eventId: eid(61), type: 'location_stream', tripId: trip, createdAt: at(0), meta: inside }),
+    makeEnvelope({ eventId: eid(62), type: 'note', tripId: trip, text: 'by the fix inside', createdAt: at(10) }),
+    makeEnvelope({ eventId: eid(63), type: 'photo', tripId: trip, text: 'geotagged inside', createdAt: at(20), meta: inside }),
+    makeEnvelope({ eventId: eid(64), type: 'location_stream', tripId: trip, createdAt: at(600), meta: outside }),
+    makeEnvelope({ eventId: eid(65), type: 'note', tripId: trip, text: 'by the fix outside', createdAt: at(610) }),
+  ]
+  const placesWith = async (zones: PrivacyZone[]) => {
+    const snapshot = buildSnapshotFromEnvelopes(trip, envelopes)
+    const { data } = await buildPublishedTrip(snapshot, zones, async () => null)
+    return data.events.map(({ text, coords, ...rest }) => [text, coords, 'coordsFrom' in rest])
+  }
+  const lonLat = (p: { lat: number; lon: number }) => [round6(p.lon), round6(p.lat)]
+
+  it('drop zone: a dropped place leaves no mark, borrowed or not', async () => {
+    expect(await placesWith([zone])).toEqual([
+      ['by the fix inside', null, false],
+      ['geotagged inside', null, false],
+      ['by the fix outside', lonLat(outside), true],
+    ])
+  })
+
+  it('mask zone: the decoy of a borrowed place keeps the mark, and that of an own place has none', async () => {
+    expect(await placesWith([{ ...zone, id: 'z-mask-lent', maskTo: MASK }])).toEqual([
+      ['by the fix inside', lonLat(MASK), true],
+      ['geotagged inside', lonLat(MASK), false],
+      ['by the fix outside', lonLat(outside), true],
+    ])
+  })
+})
+
 describe('stays at the edge of a zone', () => {
   // The app sends nothing from inside a zone, so a night in one is recorded at
   // the last fix outside it.

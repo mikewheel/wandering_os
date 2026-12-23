@@ -105,10 +105,25 @@ describe('edits and deletes on a published trip', () => {
     const page = pageOf(writer)
     expect(JSON.stringify(page)).not.toContain('44.31')
     expect(page.route.coordinates).toEqual([[-68.25, 44.33], [-68.26, 44.34]])
-    expect(page.events.find((event) => event.id === eid(3))!.coords).toEqual([-68.25, 44.33])
+    // the next fix lends its place, and the mark stays
+    expect(page.events.find((event) => event.id === eid(3))).toMatchObject({
+      coords: [-68.25, 44.33],
+      coordsFrom: 'route',
+    })
     expect(page.trip.stats.km).toBe(
       Math.round(haversineMeters(44.33, -68.25, 44.34, -68.26) / 100) / 10,
     )
+  })
+
+  it('leaves no place and no mark once every fix near an event is deleted', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    for (const fix of [eid(2), eid(5), eid(6)]) await revisions.record(del(fix))
+    await publishTrip(TRIP, portsFor(writer, staleSnapshot(), revisions))
+
+    const note = pageOf(writer).events.find((event) => event.id === eid(3))!
+    expect(note.coords).toBeNull()
+    expect(note).not.toHaveProperty('coordsFrom')
   })
 
   it('applies text edits, the trip name and the summary', async () => {

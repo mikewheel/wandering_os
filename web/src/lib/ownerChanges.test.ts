@@ -1,3 +1,4 @@
+import { revisionFor } from '@wos/shared'
 import { describe, expect, it } from 'vitest'
 import type { Ev, EvType, TripData } from '../types'
 import {
@@ -13,6 +14,7 @@ import {
   type OwnerChange,
   type Settlement,
 } from './ownerChanges'
+import { OWNER_EVENT_TYPES } from './ownerRules'
 
 const at = (minute: number): string => new Date(Date.UTC(2026, 5, 26, 16, minute)).toISOString()
 
@@ -31,6 +33,8 @@ const PHOTO = ev('photo', 'photo', 10, 'Badge pickup at Moscone')
 const NOTE = ev('note', 'note', 20, 'Ferry Building: paid $9 for a coffee')
 const SUMMARY = ev('summary', 'trip_summary', 30, 'One long day on foot')
 const END = ev('end', 'trip_end', 40, null)
+/** The bot's answer to the photo, whose caption asks it something. */
+const REPLY: Ev = { ...ev('reply', 'bot_reply', 12, 'The west entrance is open until six'), replyTo: 'photo' }
 
 const DATA: TripData = {
   trip: {
@@ -65,6 +69,10 @@ const place = (
   from: [number, number] | null = [-122.401, 37.784],
   acceptedAt = ACCEPTED,
 ): OwnerChange => ({ kind: 'place', eventId, coords, from, acceptedAt })
+
+/** The note at a place the route lends it, as data.json marks it. */
+const LENT: [number, number] = [-122.393, 37.795]
+const LENT_NOTE: Ev = { ...NOTE, coords: LENT, coordsFrom: 'route' }
 
 const ids = (data: TripData): string[] => data.events.map((e) => e.id)
 const result = (parts: Partial<Settlement>): Settlement => ({
@@ -121,6 +129,49 @@ describe('applyChanges', () => {
     expect(applyChanges(DATA, [remove('summary')]).trip.summary).toBeNull()
   })
 
+  describe('a deleted question', () => {
+    const answered = withEvents([START, PHOTO, REPLY, NOTE, SUMMARY, END])
+
+    it("takes the bot's reply off the page with it, and counts both", () => {
+      const view = applyChanges(answered, [remove('photo')])
+      expect(ids(view)).toEqual(['start', 'note', 'summary', 'end'])
+      expect(view.trip.stats.events).toBe(213)
+      expect(view.trip.summary).toBe('One long day on foot')
+      expect(ids(answered)).toContain('reply')
+    })
+
+    it('leaves the question when the owner deletes the reply, and counts each once when both are deleted', () => {
+      const view = applyChanges(answered, [remove('reply')])
+      expect(ids(view)).toEqual(['start', 'photo', 'note', 'summary', 'end'])
+      expect(view.trip.stats.events).toBe(214)
+      const both = applyChanges(answered, [remove('reply'), remove('photo')])
+      expect(ids(both)).toEqual(['start', 'note', 'summary', 'end'])
+      expect(both.trip.stats.events).toBe(213)
+    })
+
+    it('hides a reply that the page shows without its question', () => {
+      const view = applyChanges(withEvents([START, REPLY, NOTE, SUMMARY, END]), [remove('photo')])
+      expect(ids(view)).toEqual(['start', 'note', 'summary', 'end'])
+      expect(view.trip.stats.events).toBe(214)
+    })
+
+    it('takes the reply along when only the question has its id in capitals', () => {
+      const asked = withEvents([START, { ...PHOTO, id: 'PHOTO' }, REPLY, NOTE, END])
+      expect(ids(applyChanges(asked, [remove('PHOTO')]))).toEqual(['start', 'note', 'end'])
+    })
+
+    it.each(OWNER_EVENT_TYPES)('hides a %s that names it when the publisher does, in any case of the id', (type) => {
+      const answer: Ev = { ...REPLY, type, replyTo: 'PHOTO' }
+      const view = applyChanges(withEvents([START, PHOTO, answer, NOTE, END]), [remove('photo')])
+      const published = revisionFor(new Map([['photo', { deleted: true }]]), {
+        eventId: answer.id,
+        type,
+        replyTo: answer.replyTo,
+      })
+      expect(ids(view).includes('reply')).toBe(published?.deleted !== true)
+    })
+  })
+
   it('puts an inserted note in time order and counts it', () => {
     const view = applyChanges(DATA, [insert()])
     expect(ids(view)).toEqual(['start', 'photo', 'inserted', 'note', 'summary', 'end'])
@@ -169,6 +220,18 @@ describe('applyChanges', () => {
     expect(moved.trip).toBe(DATA.trip)
     expect(applyChanges(DATA, [place('photo', null)]).events[1]?.coords).toBeNull()
     expect(DATA.events[1]?.coords).toEqual([-122.401, 37.784])
+  })
+
+  it("makes a place the owner gives the event's own, and leaves no mark on a removed one", () => {
+    const lent = withEvents([START, PHOTO, LENT_NOTE, SUMMARY, END])
+    const noteAfter = (change: OwnerChange) => applyChanges(lent, [change]).events.find((e) => e.id === 'note')!
+    expect(noteAfter(place('note', PICK, LENT)).coords).toEqual(PICK)
+    expect(noteAfter(place('note', PICK, LENT)).coordsFrom).toBeUndefined()
+    expect(noteAfter(place('note', null, LENT)).coords).toBeNull()
+    expect(noteAfter(place('note', null, LENT)).coordsFrom).toBeUndefined()
+    // A new text or time leaves the event where the route put it.
+    expect(noteAfter(text('note', 'Coffee at the pier'))).toMatchObject({ coords: LENT, coordsFrom: 'route' })
+    expect(noteAfter(move('note', at(5)))).toMatchObject({ coords: LENT, coordsFrom: 'route' })
   })
 
   it('applies a new text, time and place saved together', () => {
@@ -262,6 +325,30 @@ describe('settle', () => {
     expect(settle([change], withEvents([START, NOTE, SUMMARY, END]), now).settled).toEqual([change])
   })
 
+  describe('a deleted question', () => {
+    const change = remove('photo')
+    const answered = withEvents([START, PHOTO, REPLY, NOTE, SUMMARY, END])
+
+    it('settles once the page shows neither the question nor its reply', () => {
+      expect(settle([change], answered, now)).toEqual(result({ pending: [change] }))
+      expect(settle([change], withEvents([START, REPLY, NOTE, SUMMARY, END]), now)).toEqual(
+        result({ pending: [change] }),
+      )
+      expect(settle([change], withEvents([START, NOTE, SUMMARY, END]), now)).toEqual(result({ settled: [change] }))
+    })
+
+    it('brings both back when it expires', () => {
+      const settlement = settle([change], answered, ACCEPTED + OVERLAY_TTL_MS)
+      expect(settlement).toEqual(result({ expired: [change] }))
+      expect(applyChanges(answered, settlement.pending)).toBe(answered)
+    })
+
+    it('leaves a deleted reply to settle by itself', () => {
+      const reply = remove('reply')
+      expect(settle([reply], withEvents([START, PHOTO, NOTE, SUMMARY, END]), now)).toEqual(result({ settled: [reply] }))
+    })
+  })
+
   it('settles an insert when the note is there, and keeps it pending while it is not', () => {
     const change = insert()
     expect(settle([change], DATA, now).pending).toEqual([change])
@@ -339,13 +426,12 @@ describe('settle', () => {
 
   describe('a place the page does not show', () => {
     const ttl = ACCEPTED + OVERLAY_TTL_MS
-    const LENT: [number, number] = [-122.393, 37.795]
     const DECOY: [number, number] = [-122.42, 37.79]
     const showing = (coords: [number, number] | null, base: Ev = PHOTO) =>
       withEvents(DATA.events.map((e) => (e.id === base.id ? { ...base, coords } : e)))
 
-    it('leaves a removed place the route lends the event when the overlay ends', () => {
-      // A note with no place of its own shows the route's point nearest its time.
+    it('leaves a removed place when the overlay ends and the page still shows it, without a mark', () => {
+      // The page is from before the mark, or the removal has not reached it.
       const change = place('note', null, LENT)
       const file = showing(LENT, NOTE)
       expect(settle([change], file, now)).toEqual(result({ pending: [change] }))
@@ -377,6 +463,42 @@ describe('settle', () => {
     it('expires a place change with the others when the page could not be loaded', () => {
       const change = place('photo', PICK)
       expect(settle([change], null, ttl)).toEqual(result({ expired: [change] }))
+    })
+  })
+
+  describe("a page that marks a place as the route's", () => {
+    const ttl = ACCEPTED + OVERLAY_TTL_MS
+    const ELSEWHERE: [number, number] = [-122.41, 37.78]
+    /** The page with the note at a place from the route. */
+    const lentAt = (coords: [number, number]) =>
+      withEvents([START, PHOTO, { ...LENT_NOTE, coords }, SUMMARY, END])
+
+    it('shows a removed place, also when the route lends the spot the event had', () => {
+      const removal = place('note', null, LENT)
+      expect(settle([removal], lentAt(LENT), now)).toEqual(result({ settled: [removal] }))
+      expect(settle([removal], lentAt(ELSEWHERE), now)).toEqual(result({ settled: [removal] }))
+      // The removal replaced a pick the page never showed.
+      const undone = recordChange([place('note', PICK, LENT)], place('note', null, PICK, ACCEPTED + 5_000))[0]!
+      expect(settle([undone], lentAt(LENT), now)).toEqual(result({ settled: [undone] }))
+      expect(settle([undone], lentAt(PICK), now)).toEqual(result({ settled: [undone] }))
+    })
+
+    it('does not show a new place, wherever the route puts the event', () => {
+      const pick = place('note', PICK, LENT)
+      const corrected = recordChange([pick], place('note', ELSEWHERE, PICK, ACCEPTED))[0]!
+      for (const change of [pick, corrected]) {
+        for (const coords of [LENT, ELSEWHERE, PICK]) {
+          expect(settle([change], lentAt(coords), now)).toEqual(result({ pending: [change] }))
+          // Not a privacy zone's work: a zone leaves no mark on the event's own place.
+          expect(settle([change], lentAt(coords), ttl)).toEqual(result({ expired: [change] }))
+        }
+      }
+    })
+
+    it('shows the new place once the mark is gone', () => {
+      const pick = place('note', PICK, LENT)
+      const own = withEvents([START, PHOTO, { ...NOTE, coords: PICK }, SUMMARY, END])
+      expect(settle([pick], own, now)).toEqual(result({ settled: [pick] }))
     })
   })
 

@@ -224,6 +224,7 @@ describe('videos on a trip page (PRD §9.2)', () => {
       t: at(10),
       text: 'Ferry leaving',
       coords: [-122.3937, 37.7955],
+      coordsFrom: 'route',
       asset: posterOf(FERRY),
       replyTo: null,
       media: videoMedia(FERRY),

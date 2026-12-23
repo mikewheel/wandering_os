@@ -76,19 +76,20 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 `Viewer` keeps two things: `data`, the last `data.json` it fetched, and `changes`, the owner's edits, moves, deletes and inserted notes that the API has accepted. It renders `applyChanges(data, changes)` from [lib/ownerChanges.ts](lib/ownerChanges.ts), so a change shows as soon as the API answers.
 
 1. A button on the card calls `onOwnerAction`, and `Viewer` opens the matching dialog. Dialogs find their event by id. A fetch that moves the event while a dialog is open leaves the dialog on the same event, and one that removes it makes the dialog say the event is no longer on the page.
-2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
+2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event, or selects the next one still in the list when it is gone; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
 3. [hooks/useRefetchSchedule.ts](hooks/useRefetchSchedule.ts) fetches `data.json` at each of `REFETCH_DELAYS_MS` after the newest change. Every fetch, from the schedule or the live poll, replaces `data` and runs `settle`, which drops the changes the file shows and expires those it has not shown within `OVERLAY_TTL_MS`. A fetch that started earlier than the last one applied is ignored when it answers.
 
-A time change settles when the file has the same instant. A place change carries `from`, where the file showed the event when the change was saved, and `superseded`, the picks of the place changes it replaced before the file showed them, which `recordChange` fills in. `settle` reads the file's coordinates for the event:
+A delete hides the event and the bot's reply to it, and settles when the file has neither. A time change settles when the file has the same instant. A place change carries `from`, where the file showed the event when the change was saved, and `superseded`, the picks of the place changes it replaced before the file showed them, which `recordChange` fills in. On the page, an event with a place change has no `coordsFrom`: a new place is its own. `settle` reads the file's place of the event:
 
 | The file shows | Before `OVERLAY_TTL_MS` | Once `OVERLAY_TTL_MS` is up |
 |---|---|---|
+| A place marked `coordsFrom: "route"`, wherever it is | Settled for a removal, pending for a pick | Settled for a removal, expired for a pick: the event has no place of its own yet |
 | The pick, within 0.00001° | Settled | Settled |
-| `from` | Pending | In `unmoved`: the change has not reached the file, or a privacy zone kept the place, or the route lends the event the same point after a removal |
+| `from` | Pending | In `unmoved`: the change has not reached the file, or a privacy zone kept the place, or the file is from before `coordsFrom` and the route lends the event the same point after a removal |
 | A superseded pick | Pending | In `unmoved` for a pick. Expired for a removal, since the superseded pick is the event's own place. |
 | Another place | Settled, and in `elsewhere` for a pick, since the privacy-zone scrub publishes a pick inside a mask zone as its decoy and one inside a drop zone as no place. Pending when the change superseded another, whose pick the place can stand for. | Settled, and in `elsewhere` for a pick |
 
-`catchUpStatus` says why for `unmoved` and `elsewhere`. Its line for `expired` and `unmoved` points to Re-publish, since `data.json` does not tell a change that has not reached it from one that left the place as it was.
+`catchUpStatus` says why for `unmoved` and `elsewhere`. Its line for `unmoved` points to Re-publish as the one for `expired` does, since `data.json` does not tell a change that has not reached it from one that left the place as it was.
 
 ### Time and place in the edit dialog
 
@@ -96,10 +97,12 @@ A time change settles when the file has the same instant. A place change carries
 
 | Part | Code |
 |---|---|
-| The time field's value, and the instant it names | `toLocalInputValue` and `fromLocalInputValue` in [lib/tripTime.ts](lib/tripTime.ts), at `trip.tzOffsetMin`, or in the browser's zone when the page has none (`null`) |
+| The time field's value, and the time it gives the event | `toLocalInputValue` and `pickedTime` in [lib/tripTime.ts](lib/tripTime.ts), at `trip.tzOffsetMin`, or in the browser's zone when the page has none (`null`) |
+| A value without seconds | `pickerSetsSeconds` in `lib/tripTime.ts` tells WebKit on iOS, whose picker sets whole minutes, from the other browsers by a CSS property. There the event keeps its own seconds; elsewhere the value names :00. |
 | The note under the field | `zoneLabel` and `readerTime` in `lib/tripTime.ts` |
 | Times the API refuses | `timeProblem` in `lib/tripTime.ts`: before the trip's start, after its end, or in the future |
-| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only moves that carry an `originalEvent`, the owner's own, change the place; the picker's own `jumpTo` and `easeTo` do not. |
+| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only the owner's own moves, which carry an `originalEvent`, change the place. A zoom keeps it, and so does the picker's own `jumpTo`. |
+| Remove place, or the line that the event follows the route | `canRemove` and `lent` of `PlacePicker`, from `canClearPlace(type)` and the event's `coordsFrom` when the dialog opened |
 | Where the picker opens, typed and pasted coordinates, rounding, comparing places | [lib/place.ts](lib/place.ts) |
 | The request | `buildEditEnvelope` in `lib/owner.ts` leaves out the keys of fields that stay, and sends `text: null` when the text stays |
 
@@ -206,7 +209,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `colors.ts` | Event colors and labels |
 | `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
 | `format.ts` | Dates, times and lengths |
-| `liveFeed.ts` | Finds the selected event again after a fetch replaces the list |
+| `liveFeed.ts` | Finds the selected event again, or the next one still there, after a fetch or an owner change replaces the list |
 | `maplibre.ts` | MapLibre for the components, with its stylesheet loaded and the URL of its worker file set. MapLibre 6 needs that URL before it builds a map, so components import MapLibre from here rather than from `maplibre-gl`. |
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
@@ -220,6 +223,6 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
 | `tripIndex.ts` | Loads the footer's trip list |
-| `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, the zone note, and the times the API refuses |
+| `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, whether the browser's picker sets seconds, the zone note, and the times the API refuses |
 
 `types.ts` has the shapes of `data.json` and `live.json`. To show a new event type, add it to `EvType` there; the compiler then points to the missing entries in `lib/colors.ts` and `lib/ownerRules.ts`.

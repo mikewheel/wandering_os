@@ -8,6 +8,7 @@ import {
   parseLatLonPair,
   pixelsApart,
   round6,
+  samePlace,
   wrapLon,
   type LonLat,
 } from '../lib/place'
@@ -16,8 +17,10 @@ import type { LineString } from '../types'
 const MAP_LABEL = 'Map. Pan so the pin marks the place.'
 const NO_MAP = 'Map unavailable in this browser — enter coordinates.'
 const TAP_HINT = 'Tap or click the map to set the place.'
-const NO_PLACE = 'No place. Tap or click the map, or enter coordinates, to set one.'
-const NO_PLACE_NO_MAP = 'No place. Enter coordinates to set one.'
+const NO_PLACE = 'No place.'
+const LENT_PLACE = 'The event has no place of its own, so it follows the route.'
+const SET_ONE = 'Tap or click the map, or enter coordinates, to set one.'
+const SET_ONE_NO_MAP = 'Enter coordinates to set one.'
 const REMOVE_HINT =
   'Without a place of its own, the event sits on the route at the point nearest its time, ' +
   'when there is one within 15 minutes.'
@@ -49,6 +52,11 @@ export interface PlacePickerProps {
   color: string
   /** Offers "Remove place", and reads two empty fields as no place. */
   canRemove: boolean
+  /**
+   * The route lends the event `initial`. A hint says so while the picker
+   * holds that place or two empty fields, which leave the event as it is.
+   */
+  lent?: boolean
   disabled?: boolean
   /** Each change: a new place, no place, or `'invalid'` while a field names none. */
   onChange: (place: PickedPlace) => void
@@ -141,6 +149,7 @@ export function PlacePicker({
   styleUrl,
   color,
   canRemove,
+  lent = false,
   disabled = false,
   onChange,
 }: PlacePickerProps) {
@@ -150,11 +159,19 @@ export function PlacePicker({
   const [failed, setFailed] = useState(false)
   const [lat, setLat] = useState(initial ? formatCoordinate(initial[1]) : '')
   const [lon, setLon] = useState(initial ? formatCoordinate(initial[0]) : '')
-  const ids = { lat: useId(), lon: useId(), latProblem: useId(), lonProblem: useId(), hint: useId() }
+  const ids = { lat: useId(), lon: useId(), latProblem: useId(), lonProblem: useId(), note: useId(), hint: useId() }
 
-  // Two empty fields remove the place, or keep an event without one as it is.
-  const emptyIsNone = canRemove || initial === null
+  // Two empty fields remove the place, or keep an event without one of its own as it is.
+  const emptyIsNone = canRemove || lent || initial === null
   const { place, latProblem, lonProblem } = readFields(lat, lon, emptyIsNone)
+  const followsRoute = lent && (place === null || (place !== 'invalid' && samePlace(place, initial)))
+  // Says that the event has no place of its own, and how to give it one. It
+  // describes both fields, which have no problem while it shows.
+  const note =
+    followsRoute || place === null
+      ? `${followsRoute ? LENT_PLACE : NO_PLACE} ${failed ? SET_ONE_NO_MAP : SET_ONE}`
+      : null
+  const noteId = note === null ? undefined : ids.note
 
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
@@ -292,8 +309,10 @@ export function PlacePicker({
         )}
         {failed && <p className="place-fallback">{NO_MAP}</p>}
       </div>
-      {place === null ? (
-        <p className="dialog-hint">{failed ? NO_PLACE_NO_MAP : NO_PLACE}</p>
+      {note !== null ? (
+        <p id={ids.note} className="dialog-hint">
+          {note}
+        </p>
       ) : (
         !failed && <p className="dialog-hint">{TAP_HINT}</p>
       )}
@@ -311,7 +330,7 @@ export function PlacePicker({
             spellCheck={false}
             disabled={disabled}
             aria-invalid={latProblem ? true : undefined}
-            aria-describedby={latProblem ? ids.latProblem : undefined}
+            aria-describedby={latProblem ? ids.latProblem : noteId}
             onChange={(e) => typed(e.target.value, lon)}
             onPaste={onPaste}
           />
@@ -328,7 +347,7 @@ export function PlacePicker({
             spellCheck={false}
             disabled={disabled}
             aria-invalid={lonProblem ? true : undefined}
-            aria-describedby={lonProblem ? ids.lonProblem : undefined}
+            aria-describedby={lonProblem ? ids.lonProblem : noteId}
             onChange={(e) => typed(lat, e.target.value)}
             onPaste={onPaste}
           />

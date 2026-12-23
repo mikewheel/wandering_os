@@ -83,19 +83,31 @@ export const publishedMediaSchema = z.discriminatedUnion('kind', [
 ])
 export type PublishedMedia = z.infer<typeof publishedMediaSchema>
 
-export const publishedEventSchema = z.strictObject({
-  id: z.string().min(1),
-  type: z.enum(PUBLISHED_EVENT_TYPES),
-  t: isoDateTime,
-  text: z.string().nullable(),
-  coords: lonLatSchema.nullable(),
-  asset: publishedAssetSchema.nullable(),
-  replyTo: z.string().nullable(),
-  /** written only when the event has a playable file */
-  media: publishedMediaSchema.optional(),
-  /** the transcript of a voice note or video, written only when there is one */
-  transcript: z.string().min(1).optional(),
-})
+export const publishedEventSchema = z
+  .strictObject({
+    id: z.string().min(1),
+    type: z.enum(PUBLISHED_EVENT_TYPES),
+    t: isoDateTime,
+    text: z.string().nullable(),
+    coords: lonLatSchema.nullable(),
+    /**
+     * Written when `coords` is the route's fix nearest the event's time, as
+     * the event has no place of its own. Left out for a place of its own.
+     */
+    coordsFrom: z.literal('route').optional(),
+    asset: publishedAssetSchema.nullable(),
+    replyTo: z.string().nullable(),
+    /** written only when the event has a playable file */
+    media: publishedMediaSchema.optional(),
+    /** the transcript of a voice note or video, written only when there is one */
+    transcript: z.string().min(1).optional(),
+  })
+  // On an event without coordinates the mark would tell a reader that a
+  // privacy zone dropped a point of the route near the event's time.
+  .refine((event) => event.coords !== null || event.coordsFrom === undefined, {
+    path: ['coordsFrom'],
+    message: 'coordsFrom needs coords',
+  })
 export type PublishedEvent = z.infer<typeof publishedEventSchema>
 
 export const publishedStaySchema = z.strictObject({

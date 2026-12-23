@@ -7,16 +7,18 @@ import type { Ev } from '../types'
  * owner-mode splices and reorders included.
  */
 
-/** Where the currently-active event landed in the new list (null if gone). */
+/**
+ * Where the currently-active event landed in the new list. When it is gone,
+ * where the next event that is still there landed, or null if none is.
+ */
 export function mappedActiveIndex(
   oldEvents: readonly Ev[],
   newEvents: readonly Ev[],
   activeIndex: number,
 ): number | null {
-  const id = oldEvents[activeIndex]?.id
-  if (id === undefined) return null
-  const idx = newEvents.findIndex((e) => e.id === id)
-  return idx === -1 ? null : idx
+  const indexes = new Map(newEvents.map((e, i) => [e.id, i]))
+  const next = oldEvents.slice(activeIndex).find((e) => indexes.has(e.id))
+  return next === undefined ? null : indexes.get(next.id)!
 }
 
 /** How many events in the new list are unseen — the "n new" count. */

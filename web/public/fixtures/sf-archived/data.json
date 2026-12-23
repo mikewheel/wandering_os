@@ -853,6 +853,7 @@
         -122.402127,
         37.783326
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -882,6 +883,7 @@
         -122.396749,
         37.787257
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -911,6 +913,7 @@
         -122.390718,
         37.792723
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null,
       "media": {
@@ -963,6 +966,7 @@
         -122.396132,
         37.798094
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": "ea7bfd84-159e-83c1-af42-62e553ca90fb"
     },
@@ -975,6 +979,7 @@
         -122.397651,
         37.799724
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -1004,6 +1009,7 @@
         -122.396599,
         37.79322
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -1033,6 +1039,7 @@
         -122.404736,
         37.786881
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -1062,6 +1069,7 @@
         -122.402307,
         37.784714
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -1074,6 +1082,7 @@
         -122.402073,
         37.783293
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     }
