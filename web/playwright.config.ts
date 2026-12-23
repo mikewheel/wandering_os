@@ -47,9 +47,6 @@ export default defineConfig({
       testIgnore: [
         // tests of Chromium's own switches and error texts
         '**/harness.spec.ts',
-        // Playwright's WebKit hands a route no multipart request body, and
-        // the mock API of these tests reads the events from it
-        '**/owner-edit.spec.ts',
       ],
     },
   ],
