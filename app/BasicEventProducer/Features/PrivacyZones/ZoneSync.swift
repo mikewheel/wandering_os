@@ -11,7 +11,9 @@ import Foundation
 struct ZoneSync: Codable, Equatable {
     /// A zone added or changed here.
     struct Edit: Codable, Equatable {
-        /// The copy the edit started from; nil for a zone created here.
+        /// The copy the edit started from; nil for a zone created here, and
+        /// when this version of the app cannot read the copy. This phone's zone
+        /// then goes to the server as it is.
         var base: PrivacyZone?
     }
 
@@ -179,6 +181,13 @@ struct ZoneSync: Codable, Equatable {
 
     private static func byID(_ zones: [PrivacyZone]) -> [String: PrivacyZone] {
         Dictionary(zones.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+extension ZoneSync.Edit {
+    /// One copy that cannot be read must not take every other change with it.
+    init(from decoder: Decoder) throws {
+        base = try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(PrivacyZone.self, forKey: .base)
     }
 }
 
