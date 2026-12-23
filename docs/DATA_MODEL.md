@@ -462,6 +462,7 @@ The index `gsi1` has two uses:
 
 - Coordinates are `[longitude, latitude]`, rounded to six decimals.
 - An event in `data.json` has `coordsFrom: "route"` when its coordinates are those of the nearest fix. An event with its own coordinates, or with none, has no such key.
+- A bot reply in `atlas/data.json` has `replyTo`, its question's `eventId`, when the file lists the question too.
 - A trip that never ended keeps the status `live`. The viewer stops showing it as live six hours after `lastEventAt`.
 - The [schemas](../services/publisher/src/schema.ts) reject unknown keys, so a new envelope field cannot reach a page by accident.
 
