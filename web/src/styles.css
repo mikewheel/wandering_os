@@ -769,6 +769,34 @@ button[aria-disabled='true'] {
   border-radius: 50%;
   background: var(--note);
 }
+/* What the closed panel has to say: a ring while a request runs, a "!" for what
+   the owner has to know. The margins keep both centered on the dot. */
+.gear-dot.is-running {
+  width: 11px;
+  height: 11px;
+  margin: -2px;
+  border: 2px solid var(--note);
+  background: none;
+  animation: live-blink 1.4s ease-in-out infinite;
+}
+.gear-dot.is-alert {
+  width: 15px;
+  height: 15px;
+  margin: -4px;
+  background: var(--end);
+}
+.gear-dot.is-alert::before {
+  content: '!';
+  display: block;
+  color: var(--bg);
+  font: 700 11px / 15px var(--sans);
+  text-align: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gear-dot.is-running {
+    animation: none;
+  }
+}
 .owner-panel {
   position: absolute;
   right: 0;

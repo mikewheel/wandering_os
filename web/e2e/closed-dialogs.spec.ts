@@ -101,6 +101,7 @@ test("a trip's page: Unpublish goes on after its question is closed, and the pag
   const api = await heldApi(page)
   await page.goto(TRIP_URL)
   const gear = page.getByRole('button', { name: 'Owner mode (on)' })
+  const mark = gear.locator('.gear-dot')
   const panel = page.locator('.owner-panel')
   const question = page.getByRole('alertdialog', { name: 'Unpublish this trip?' })
   const card = page.locator('.card-pane')
@@ -122,17 +123,24 @@ test("a trip's page: Unpublish goes on after its question is closed, and the pag
   expect(api.calls).toHaveLength(1)
 
   // With the panel closed, the page can be read, and its status line speaks for the request.
+  // The line is off the screen, so the gear has a mark.
   await gear.click()
   await expect(status).toHaveText('Hiding the trip…')
+  await expect(status).not.toBeInViewport()
+  await expect(gear).toHaveAccessibleDescription('Hiding the trip…')
+  await expect(mark).toHaveClass(/is-running/)
   await scrollsAgain(page)
   await card.getByRole('button', { name: 'Next event' }).click()
   await expect(page.getByTestId('event-counter')).toHaveText(/^Event 2 /)
   await api.answer(503)
   await expect(status).toHaveText('Unpublish failed: HTTP 503')
+  await expect(gear).toHaveAccessibleDescription('Unpublish failed: HTTP 503')
+  await expect(mark).toHaveClass(/is-alert/)
 
   // The panel says it too, until the next request.
   await gear.click()
   await expect(status).toHaveText('')
+  await expect(mark).toHaveClass('gear-dot')
   await expect(panel.getByRole('status')).toHaveText('Unpublish failed: HTTP 503')
   await panel.getByRole('button', { name: 'Unpublish' }).click()
   await question.getByRole('button', { name: 'Unpublish' }).click()

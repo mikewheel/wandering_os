@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
 import { useMounted } from '../hooks/useMounted'
 import { homeHref } from '../lib/atlas'
@@ -64,6 +64,9 @@ const CHECK = { running: 'Checking…', runningOnPage: 'Checking whether friends
  */
 export type PublishCheck = 'publish' | 'ask' | 'gone'
 
+/** What a status is about: a request that runs, something the owner has to know or do, or news that all went well. */
+export type StatusKind = 'running' | 'alert' | 'news'
+
 export interface TripAdminActionsProps {
   tripId: string
   /** The trip's name, which the confirmations name. */
@@ -109,7 +112,7 @@ export interface TripAdminActionsProps {
    * now: which request is running, and how the last one went. Empty once
    * there is nothing to say, or the actions say it themselves again.
    */
-  onStatus?: (status: string) => void
+  onStatus?: (status: string, kind: StatusKind) => void
   /** Id of the element that names the trip, for a page that lists several. */
   describedBy?: string
 }
@@ -216,7 +219,12 @@ export function TripAdminActions({
     return () => onAskingRef.current?.(false)
   }, [asking])
 
-  usePageStatus(onStatus, deleted ? DELETED_NOTE : (progress?.runningOnPage ?? note?.text ?? ''))
+  const status: [string, StatusKind] = deleted
+    ? [DELETED_NOTE, 'news']
+    : progress
+      ? [progress.runningOnPage, 'running']
+      : [note?.text ?? '', note?.stays ? 'alert' : 'news']
+  usePageStatus(onStatus, ...status)
 
   /** Sends a request, which the page hears of, and waits for the answer. The caller shows a rejection. */
   const send = async (action: TripAction, request: Promise<unknown>) => {
@@ -377,12 +385,12 @@ export function TripAdminActions({
 }
 
 /** Hands the page a status to show, for as long as it takes one and the status stands. */
-function usePageStatus(onStatus: ((status: string) => void) | undefined, status: string): void {
+function usePageStatus(onStatus: TripAdminActionsProps['onStatus'], status: string, kind: StatusKind): void {
   useEffect(() => {
     if (!onStatus || status === '') return
-    onStatus(status)
-    return () => onStatus('')
-  }, [onStatus, status])
+    onStatus(status, kind)
+    return () => onStatus('', 'news')
+  }, [onStatus, status, kind])
 }
 
 /**
@@ -424,7 +432,7 @@ interface GearTripActionsProps {
   /** The trip is deleted: the API accepted the delete, or says that it was deleted before. */
   onDeleted?: () => void
   /** Gets what the actions have to say while the panel is closed (`onStatus` of `TripAdminActions`). */
-  onStatus?: (status: string) => void
+  onStatus?: TripAdminActionsProps['onStatus']
 }
 
 /**
@@ -454,7 +462,7 @@ function GearTripActions({ tripId, tripName, ended, apiBase, token, open, onDele
   const mountedRef = useMounted()
   const pageStatus = open ? undefined : onStatus
   const showsGone = gone !== null && !asking
-  usePageStatus(pageStatus, showsGone ? DELETED_BEFORE_NOTE : '')
+  usePageStatus(pageStatus, showsGone ? DELETED_BEFORE_NOTE : '', 'alert')
 
   const onDeletedHere = () => {
     deletedRef.current = true
@@ -553,7 +561,10 @@ export function OwnerGear({
   ended?: boolean
   /** The current trip is deleted: from the gear, or before, as the API says. */
   onTripDeleted?: () => void
-  /** Gets what the trip's actions have to say while the panel is closed (`onStatus` of `TripAdminActions`). */
+  /**
+   * Gets what the trip's actions have to say while the panel is closed. The
+   * gear has a mark meanwhile, as the page can show the status off the screen.
+   */
   onTripStatus?: (status: string) => void
   apiBase?: string
   /** What the token unlocks on the page, under the token field. */
@@ -563,6 +574,15 @@ export function OwnerGear({
   // The trip's actions stay mounted once the panel has opened, as they remember what they sent.
   const [opened, setOpened] = useState(false)
   const [draft, setDraft] = useState('')
+  // What the trip's actions have to say while the panel is closed.
+  const [status, setStatus] = useState<{ text: string; kind: StatusKind }>({ text: '', kind: 'news' })
+  const onStatus = useCallback(
+    (text: string, kind: StatusKind) => {
+      setStatus({ text, kind })
+      onTripStatus?.(text)
+    },
+    [onTripStatus],
+  )
   const gearRef = useRef<HTMLButtonElement>(null)
   // The control that had focus leaves with the panel; focus goes back to the gear.
   const close = () => {
@@ -577,7 +597,7 @@ export function OwnerGear({
       ended={ended}
       open={open}
       onDeleted={onTripDeleted}
-      onStatus={onTripStatus}
+      onStatus={onStatus}
       apiBase={apiBase}
       token={token}
     />
@@ -591,7 +611,7 @@ export function OwnerGear({
         className="gear-btn"
         aria-label={token ? 'Owner mode (on)' : 'Owner mode'}
         aria-expanded={open}
-        title="Owner mode"
+        title={status.text || 'Owner mode'}
         onClick={(e) => {
           // Safari does not focus a clicked button, and a closed panel would keep the focus of its controls.
           e.currentTarget.focus()
@@ -599,7 +619,7 @@ export function OwnerGear({
           setOpened(true)
         }}
       >
-        ⚙{token && <span className="gear-dot" aria-hidden="true" />}
+        ⚙{token && <span className={status.kind === 'news' ? 'gear-dot' : `gear-dot is-${status.kind}`} aria-hidden="true" />}
       </button>
       {(open || tripActions) && (
         <div

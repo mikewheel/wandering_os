@@ -108,7 +108,7 @@ With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([componen
 - It asks `requestTrip` when the panel opens. The answer gives `TripAdminActions` its `ended` and `publishBody`.
 - Its `confirmPublish` is a check that each press on Re-publish waits for. The check asks `requestTrip` again and resolves to `publish` when `withheld` is null, `ask` for a trip that friends do not see or no answer within `CHECK_WAIT_MS`, and `gone` after a 410. `requestTrip` takes an answer whose `withheld` is missing or unknown to the site for no answer.
 - After a 410 from any of the trip's requests (`saysTripDeleted`), `DeletedTripNote` replaces `TripAdminActions` once no question is open.
-- What the actions have to say while the panel is closed goes to `Viewer` (`onTripStatus`): which request runs, and how the last one went. The card's status line shows it above the lines on the events.
+- What the actions have to say while the panel is closed goes to `OwnerGear` (`onStatus`): which request runs, and how the last one went. The gear marks its button and describes it with the text. `Viewer` gets the text too (`onTripStatus`), and the card's status line, which can be off the screen, shows it above the lines on the events.
 
 When `OwnerGear` reports that the trip is deleted (`onTripDeleted`), after a delete from the panel or a 410, `Viewer` keeps rendering `applyChanges(data, changes)`, closes the dialogs, renders the card without owner mode, stops the refetches and the live poll, and ignores a fetch and an owner request that are still out.
 

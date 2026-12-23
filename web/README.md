@@ -114,7 +114,7 @@ On a weak connection an answer can take the full 35 seconds. While a request run
 |---|---|
 | Edit, Delete or **+ insert here** on a card | The status line under the card, which names the event by its first words and time |
 | Edit or Delete under a stray | The line under the "Stray captures" heading, which names the stray, and next to the stray's buttons in the list and the popup |
-| Re-publish, Unpublish or Delete trip… in the gear panel | The panel, or the status line under the card while the panel is closed |
+| Re-publish, Unpublish or Delete trip… in the gear panel | The panel. While it is closed, the status line under the card, and the gear, which has a blinking ring while the request runs and a red "!" after a failure |
 | Re-publish or Delete… in the homepage's list | The trip's row, or the line under the list's heading once the row has left |
 | Re-publish or Delete trip… on a hidden trip's page | The status line under the buttons, or the one under the card when the trip comes back |
 

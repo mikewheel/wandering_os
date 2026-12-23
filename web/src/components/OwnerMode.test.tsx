@@ -1198,6 +1198,58 @@ describe('OwnerGear: what the page says while the panel is closed', () => {
     waitToConfirm()
     await press(within(dialog()).getByRole('button', { name: 'Unpublish' }))
   }
+  /** Checks the mark on the gear, and the description beside the name that the button keeps. */
+  const expectGear = (mark: string, description: string) => {
+    const button = screen.getByRole('button', { name: 'Owner mode (on)', description })
+    expect(button.querySelector('.gear-dot')!.className).toBe(mark)
+  }
+
+  it('marks the gear while a request runs and after it has failed', async () => {
+    await renderGear()
+    const answer = answerLater()
+    await confirmUnpublish()
+    await press(screen.getByRole('button', { name: 'Close' }))
+    expectGear('gear-dot', 'Owner mode') // the open panel says it
+    await press(gear())
+    expectGear('gear-dot is-running', 'Hiding the trip…')
+
+    await answer(new Response('<html>bad gateway</html>', { status: 502 }))
+    expectGear('gear-dot is-alert', 'Unpublish failed: HTTP 502')
+    act(() => void vi.advanceTimersByTime(60_000))
+    expectGear('gear-dot is-alert', 'Unpublish failed: HTTP 502')
+    await press(gear())
+    expectGear('gear-dot', 'Owner mode')
+  })
+
+  it('takes the mark off the gear when the API accepts the request', async () => {
+    await renderGear()
+    const answer = answerLater()
+    await press(screen.getByRole('button', { name: 'Re-publish' }))
+    await press(gear())
+    expectGear('gear-dot is-running', 'Publishing the trip…')
+    await answer(new Response('{"status":"publishing"}', { status: 202 }))
+    expectGear('gear-dot', 'Publishing… the page refreshes shortly.')
+    act(() => void vi.advanceTimersByTime(8_000))
+    expectGear('gear-dot', 'Owner mode')
+  })
+
+  it.each<[string, () => Response, string]>([
+    [
+      'nothing was published, as friends may not see the trip',
+      () => lookedUp({ withheld: 'hidden' }),
+      'Not published yet. Friends may not see this trip now, so Re-publish in the gear menu asks first. Press it again.',
+    ],
+    ['the trip was deleted before', () => new Response('{"error":"this trip was deleted"}', { status: 410 }), 'This trip was deleted.'],
+  ])('marks the gear when a check finds that %s', async (_case, found, line) => {
+    await renderGear()
+    let answer!: (res: Response) => void
+    tripLookup.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)))
+    await press(screen.getByRole('button', { name: 'Re-publish' }))
+    await press(gear())
+    expectGear('gear-dot is-running', 'Checking whether friends see the trip…')
+    await act(async () => answer(found()))
+    expectGear('gear-dot is-alert', line)
+  })
 
   it('hands the page the line about a running request, and how it went', async () => {
     const { page } = await renderGear()
