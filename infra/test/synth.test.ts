@@ -7,6 +7,22 @@ import { SECURITY_HEADERS } from '../../web/src/securityHeaders.js'
 let wos: WosApp
 let templates: Record<string, Template>
 
+/**
+ * One line of each way a run can fail outside the function's own logging, as
+ * Lambda and the Node.js 22 and 26 runtimes write them.
+ */
+const FAILED_RUNS = [
+  '2026-07-05T18:22:11.482Z 4d05e6fa-8f1c-4c0a-9d5e-0e6f1f9a2b3c Task timed out after 300.00 seconds',
+  // the handler threw
+  '2026-07-05T18:22:11.482Z\t4d05e6fa-8f1c-4c0a-9d5e-0e6f1f9a2b3c\tERROR\tInvoke Error \t{"errorType":"TypeError","errorMessage":"…"}',
+  // the module does not load, on Node.js 22 and on Node.js 26
+  '2026-07-05T18:22:11.482Z\tundefined\tERROR\tUncaught Exception \t{"errorType":"Error","errorMessage":"Could not load the \\"sharp\\" module"}',
+  '2026-07-05T18:22:11.482Z\t-\tERROR\tInit Error \t{"errorType":"Error","errorMessage":"Could not load the \\"sharp\\" module"}',
+  // out of memory, an unhandled rejection, a promise that never settles
+  'RequestId: 4d05e6fa-8f1c-4c0a-9d5e-0e6f1f9a2b3c Error: Runtime exited with error: signal: killed\nRuntime.ExitError',
+  'RequestId: 4d05e6fa-8f1c-4c0a-9d5e-0e6f1f9a2b3c Error: Runtime exited without providing a reason\nRuntime.ExitError',
+]
+
 beforeAll(() => {
   wos = makeApp()
   templates = {
@@ -184,7 +200,7 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
     const alarms = Object.entries(templates).flatMap(([stack, template]) =>
       Object.keys(template.findResources('AWS::CloudWatch::Alarm')).map((id) => [stack, id]),
     )
-    expect(alarms).toHaveLength(9)
+    expect(alarms).toHaveLength(10)
     expect(shown).toHaveLength(alarms.length)
     const missing = alarms
       .filter(([, id]) => !shown.some((arn) => arn.includes(`ExportsOutputFnGetAtt${id}Arn`)))
@@ -207,6 +223,20 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
     expect(widgets).toHaveLength(1)
     expect(widgets[0]!.properties.metrics!.filter((metric) => metric.includes('OffsetLag'))).toHaveLength(4)
     expect(widgets[0]!.properties.annotations?.horizontal?.map((line) => line.value)).toContain(1000)
+  })
+
+  it('charts the write time of one event, since fixes stored together each log the time of their transaction', () => {
+    const widgets = dashboardBody().widgets.filter((widget) => widget.properties.title === 'Graph writes, p95 (ms)')
+    expect(widgets).toHaveLength(1)
+    expect(widgets[0]!.properties.query).toContain('pct(tookMs / coalesce(runSize, 1), 95) as writeMs')
+  })
+
+  it('lists the runs that failed outside the function, whose lines carry no level', () => {
+    const widgets = dashboardBody().widgets.filter((widget) => widget.properties.title?.startsWith('Errors and warnings'))
+    expect(widgets).toHaveLength(1)
+    const terms = [...widgets[0]!.properties.query!.matchAll(/or @message like "([^"]+)"/g)].map(([, term]) => term!)
+    const unlisted = FAILED_RUNS.filter((line) => !terms.some((term) => line.includes(term)))
+    expect(unlisted, 'failures the widget does not list').toEqual([])
   })
 
   it('names CloudFront and WAF metrics by the dimensions AWS publishes them under', () => {
@@ -955,18 +985,20 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     )!
     const logGroup = livePublisher.Properties.LoggingConfig.LogGroup
 
-    // a page whose rebuild threw, a run that used its five minutes, or a run
-    // that threw, such as a tick whose read of the pending pages failed
     web.resourceCountIs('AWS::Logs::MetricFilter', 1)
     web.hasResourceProperties('AWS::Logs::MetricFilter', {
       LogGroupName: logGroup,
-      FilterPattern: '?"flush failed" ?"Task timed out" ?"Invoke Error"',
       MetricTransformations: [
         { MetricNamespace: 'Wos/LivePublisher', MetricName: 'RebuildFailures', MetricValue: '1' },
       ],
     })
-    // no default value: a period without a failure has no data point
     const [filter] = Object.values(web.findResources('AWS::Logs::MetricFilter'))
+    // any of the quoted terms: a page whose rebuild threw, and each way a run can fail outside the function's own log
+    const terms = [...(filter!.Properties.FilterPattern as string).matchAll(/\?"([^"]+)"/g)].map(([, term]) => term!)
+    expect(terms.map((term) => `?"${term}"`).join(' ')).toBe(filter!.Properties.FilterPattern)
+    const uncounted = ['"msg":"flush failed"', ...FAILED_RUNS].filter((line) => !terms.some((term) => line.includes(term)))
+    expect(uncounted, 'failures the filter does not count').toEqual([])
+    // no default value: a period without a failure has no data point
     expect(filter!.Properties.MetricTransformations[0]).not.toHaveProperty('DefaultValue')
 
     // A failure the next attempt repairs fills one period. A page that keeps
@@ -983,6 +1015,28 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
       ComparisonOperator: 'GreaterThanOrEqualToThreshold',
       EvaluationPeriods: 12,
       DatapointsToAlarm: 3,
+      TreatMissingData: 'notBreaching',
+    })
+    expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
+  })
+
+  it('web stack: a publish that Lambda gives up on raises an alarm', () => {
+    // The API starts the publisher asynchronously and answers 202, so the caller never hears of a failure.
+    const web = templates.web!
+    const [publisherId] = Object.entries(web.findResources('AWS::Lambda::Function')).find(
+      ([id]) => id.startsWith('PublisherFn'),
+    )!
+    const alarms = Object.values(web.findResources('AWS::CloudWatch::Alarm')).filter(
+      (alarm) => alarm.Properties.MetricName === 'AsyncEventsDropped',
+    )
+    expect(alarms).toHaveLength(1)
+    expect(alarms[0]!.Properties).toMatchObject({
+      Namespace: 'AWS/Lambda',
+      Dimensions: [{ Name: 'FunctionName', Value: { Ref: publisherId } }],
+      Statistic: 'Sum',
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      EvaluationPeriods: 1,
       TreatMissingData: 'notBreaching',
     })
     expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')

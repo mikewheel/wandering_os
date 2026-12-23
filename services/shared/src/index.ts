@@ -51,6 +51,7 @@ export {
   revisionFor,
   revisionOf,
   withQuestionDelete,
+  type DeletedEvent,
   type EventRevision,
   type Place,
   type Revision,
@@ -62,7 +63,12 @@ export {
   deletedTripIds,
   type TripTombstoneStore,
 } from './tripTombstones.js'
-export { readTripStates, TRIP_STATE_FIELDS, type TripStateRow } from './tripStates.js'
+export {
+  readTripsAndDeletes,
+  readTripStates,
+  TRIP_STATE_FIELDS,
+  type TripStateRow,
+} from './tripStates.js'
 export {
   deletedFixTimes,
   deletedFixTimesIn,
@@ -71,6 +77,13 @@ export {
   stayWindowOf,
   type StayWindow,
 } from './stays.js'
+export {
+  isPublishedType,
+  PUBLISHED_EVENT_TYPES,
+  STRAY_TEXT_MAX,
+  strayExcerpt,
+  type PublishedEventType,
+} from './strays.js'
 export { botReplyIdFor, uuidFromSha256, newSeq, isSeq } from './ids.js'
 export {
   TOPICS,
@@ -105,11 +118,13 @@ export {
 export {
   graphConfigFromEnv,
   createGraphClient,
+  oneAtATime,
+  runTransactionWork,
   type GraphClient,
   type GraphConfig,
   type GraphMode,
   type RunFn,
 } from './graph.js'
 export { resolveSecretString, resolveSecretEnv, resetSecretCache } from './secrets.js'
-export { haversineMeters } from './geo.js'
+export { haversineMeters, round6 } from './geo.js'
 export { childLogger, createLogger, type Logger } from './logger.js'

@@ -14,7 +14,7 @@ import * as events from 'aws-cdk-lib/aws-events'
 import * as eventTargets from 'aws-cdk-lib/aws-events-targets'
 import * as logs from 'aws-cdk-lib/aws-logs'
 import { applyStandardTags } from './tags.js'
-import { lambdaLogGroup } from './logging.js'
+import { FAILED_RUN_LINES, lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
@@ -53,6 +53,8 @@ export class WebStack extends Stack {
   readonly livePublisherLagAlarm: cloudwatch.Alarm
   /** Rebuilds of the live-publisher keep failing or timing out. */
   readonly rebuildFailureAlarm: cloudwatch.Alarm
+  /** Lambda gave up on a publish. */
+  readonly publishFailureAlarm: cloudwatch.Alarm
   /** The web ACL's name, the `WebACL` dimension of its AWS/WAFV2 metrics. */
   readonly webAclName: string
 
@@ -311,6 +313,21 @@ export class WebStack extends Stack {
     props.core.zonesTable.grantReadData(this.publisherFn)
     props.core.ledgerTable.grantReadData(this.publisherFn) // TRIP#<id>/STATE.visibility
     props.graph.graphSecret?.grantRead(this.publisherFn)
+    // The API starts this function asynchronously and answers 202. Lambda runs a
+    // failed publish twice more and then drops it, which only this alarm reports.
+    this.publishFailureAlarm = new cloudwatch.Alarm(this, 'PublishFailureAlarm', {
+      alarmDescription:
+        'Lambda gave up on a publish that the website or the app asked for, after three failed runs. See "A publish has no effect" in docs/OBSERVABILITY.md',
+      metric: this.publisherFn.metric('AsyncEventsDropped', {
+        statistic: 'Sum',
+        period: Duration.minutes(5),
+      }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    })
+    this.publishFailureAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // ---- live-publisher (PRD §9.3): one Kafka trigger and one schedule ----
     const livePublisherLogs = lambdaLogGroup(this, 'LivePublisherLogs')
@@ -397,26 +414,24 @@ export class WebStack extends Stack {
 
     // Failed rebuilds. A tick logs `flush failed` for a page whose rebuild
     // threw, and attempts the page again after about 5, 11, 23 and 47
-    // minutes, then up to six hours apart. A run that uses its five minutes,
-    // a tick or a Kafka batch, ends in Lambda's `Task timed out` line, and a
-    // run that throws, such as a tick whose read of the pending pages fails,
-    // in its `Invoke Error` line. Ticks are asynchronous invocations that are
-    // not retried, so these lines are their only record. The
-    // alarm counts five-minute periods that hold a failure: one failure that
-    // the next attempt repairs, or many pages failing in one tick, fills one
-    // period, and a page that keeps failing fills three within about 15
-    // minutes. With no default value, a period without failures has no data,
-    // which counts as healthy.
+    // minutes, then up to six hours apart. A run that fails as a whole, a tick
+    // or a Kafka batch, leaves one of FAILED_RUN_LINES. Ticks are asynchronous
+    // invocations that are not retried, so these lines are their only record.
+    // The alarm counts five-minute periods that hold a failure: one failure
+    // that the next attempt repairs, or many pages failing in one tick, fills
+    // one period. A page that keeps failing, or a function that does not
+    // start, fills three within about 15 minutes. With no default value, a
+    // period without failures has no data, which counts as healthy.
     const rebuildFailures = new logs.MetricFilter(this, 'RebuildFailureFilter', {
       logGroup: livePublisherLogs,
-      filterPattern: logs.FilterPattern.anyTerm('flush failed', 'Task timed out', 'Invoke Error'),
+      filterPattern: logs.FilterPattern.anyTerm('flush failed', ...FAILED_RUN_LINES),
       metricNamespace: 'Wos/LivePublisher',
       metricName: 'RebuildFailures',
       metricValue: '1',
     })
     this.rebuildFailureAlarm = new cloudwatch.Alarm(this, 'RebuildFailureAlarm', {
       alarmDescription:
-        'the live-publisher failed or timed out in 3 of the last 12 five-minute periods: a page keeps failing to rebuild. See "Scheduled rebuilds keep failing" in docs/OBSERVABILITY.md',
+        'the live-publisher failed in 3 of the last 12 five-minute periods: a page keeps failing to rebuild, or the function does not start or finish. See "Scheduled rebuilds keep failing" in docs/OBSERVABILITY.md',
       metric: rebuildFailures.metric({ statistic: 'Sum', period: Duration.minutes(5) }),
       threshold: 1,
       evaluationPeriods: 12,

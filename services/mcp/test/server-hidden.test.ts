@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { createWosMcpServer, type WosMcpDeps } from '../src/server.js'
+import { noDeletes } from './ledger.js'
 
 /**
  * UNPUBLISH plan step 4: MCP answers about a hidden trip exactly as it would
@@ -43,6 +44,7 @@ async function withClient(
 ): Promise<void> {
   const server = createWosMcpServer({
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     presign: async (key) => `https://stub/${key}`,
     ...deps,
   })
@@ -302,6 +304,61 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
         textOf(await call('query_graph', { cypher: 'MATCH (g:Geo) RETURN g.lat AS x, g.lon AS y' })),
       ) as { rows: Record<string, unknown>[] }
       expect(payload.rows).toEqual([{ x: 51.5, y: -0.1 }])
+    })
+  })
+
+  describe('while the graph changes during the call', () => {
+    const query = { cypher: 'MATCH (e:Event) RETURN e.text AS text' }
+    const kept = { text: 'a note of a visible trip' }
+
+    /** A graph that answers the owner's query with `rows`, and the harvest with what `subgraph` holds then. */
+    const changing = (rows: Record<string, unknown>[], subgraph: { before: unknown[]; after: unknown[] }) => {
+      let queried = false
+      return fakeGraph((cypher) => {
+        if (isHarvest(cypher)) return (queried ? subgraph.after : subgraph.before) as Record<string, unknown>[]
+        queried = true
+        return rows
+      })
+    }
+
+    it('drops the rows of a deleted trip that leaves the graph as soon as the query has read it', async () => {
+      const graph = changing(
+        [{ name: 'Secret honeymoon · Jul 2026' }, { text: 'hidden trip note' }, kept],
+        { before: HIDDEN_SUBGRAPH, after: [] },
+      )
+      await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
+        const payload = JSON.parse(textOf(await call('query_graph', query))) as unknown
+        expect(payload).toEqual({ rowCount: 1, rows: [kept] })
+      })
+    })
+
+    it('drops the rows of an event that reached a hidden trip just before the query', async () => {
+      const [{ trip, nodes, days }] = HIDDEN_SUBGRAPH as [(typeof HIDDEN_SUBGRAPH)[0]]
+      const arrived = { ...nodes[0]!, eventId: 'e-h2', text: 'a moment ago', t: 1783080060000 }
+      const graph = changing(
+        [{ text: 'hidden trip note' }, { text: 'a moment ago' }, { id: 'e-h2' }, kept],
+        { before: HIDDEN_SUBGRAPH, after: [{ trip, nodes: [...nodes, arrived], days }] },
+      )
+      await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
+        const payload = JSON.parse(textOf(await call('query_graph', query))) as unknown
+        expect(payload).toEqual({ rowCount: 1, rows: [kept] })
+      })
+    })
+
+    it.each([1, 2])('fails when read %i of the withheld values fails', async (failing) => {
+      let harvests = 0
+      const graph = fakeGraph((cypher) => {
+        if (!isHarvest(cypher)) return [{ text: 'hidden trip note' }]
+        harvests += 1
+        if (harvests === failing) throw new Error('graph unavailable')
+        return HIDDEN_SUBGRAPH
+      })
+      await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
+        const result = await call('query_graph', query)
+        expect(result.isError).toBe(true)
+        expect(textOf(result)).toBe('graph unavailable')
+        expect(harvests).toBe(failing)
+      })
     })
   })
 

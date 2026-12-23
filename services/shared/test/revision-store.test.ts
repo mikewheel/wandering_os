@@ -13,6 +13,7 @@ import {
   envelopeSchema,
   type Envelope,
 } from '../src/index.js'
+import { DELETED_EVENT_FIELDS, deletedEventOf } from '../src/revisions.js'
 
 const TARGET = '0197d2a6-aaaa-4bbb-8ccc-ddddeeee0001'
 const SEQ = '01J0000000000000000000000A'
@@ -188,6 +189,68 @@ describe('revision store (DynamoDB)', () => {
       ['a', { deleted: true, fixT: FIX_T }],
       ['b', { deleted: true }],
     ])
+  })
+})
+
+describe('deletedEventOf: a deleted event read from a scanned ledger row', () => {
+  const DELETED_AT = '2026-07-03T09:00:00.000Z'
+  const row = (over: Record<string, unknown> = {}) => ({
+    pk: 'REV#trip-1',
+    sk: TARGET,
+    deletedAt: DELETED_AT,
+    ...over,
+  })
+
+  it('gives the event, its trip and the capture time the graph-writer recorded', () => {
+    expect(deletedEventOf(row({ fixT: FIX_T }))).toEqual({
+      eventId: TARGET,
+      tripId: 'trip-1',
+      fixT: FIX_T,
+    })
+  })
+
+  it('leaves the capture time out until it is recorded', () => {
+    expect(deletedEventOf(row())).toEqual({ eventId: TARGET, tripId: 'trip-1' })
+  })
+
+  it('reads an event outside a trip, and a trip id with a # in it', () => {
+    expect(deletedEventOf(row({ pk: 'REV#UNTRIPPED' }))?.tripId).toBeNull()
+    expect(deletedEventOf(row({ pk: 'REV#road#66' }))?.tripId).toBe('road#66')
+  })
+
+  it.each([
+    ['a new time', { newCreatedAt: '2026-07-02T18:30:00.000Z' }, { createdAt: '2026-07-02T18:30:00.000Z' }],
+    ['a new place', { place: { lat: 1, lon: 2 } }, { place: { lat: 1, lon: 2 } }],
+    ['a cleared place', { place: null }, { place: null }],
+    ['a new text', { text: 'fixed' }, {}],
+  ])('gives the time and place an edit set, and no text: %s', (_, edit, edited) => {
+    expect(deletedEventOf(row(edit))).toEqual({ eventId: TARGET, tripId: 'trip-1', ...edited })
+  })
+
+  it.each([
+    ['an edited event without a delete', { pk: 'REV#trip-1', sk: TARGET, text: 'fixed' }],
+    ['a deleted trip', { pk: 'TRIP#trip-1', sk: 'STATE', tripId: 'trip-1', deletedAt: DELETED_AT }],
+    ['an event', { pk: `EV#${TARGET}`, sk: 'META', tripId: 'trip-1' }],
+    ['a row without keys', { deletedAt: DELETED_AT }],
+  ])('is undefined for %s', (_, item) => {
+    expect(deletedEventOf(item)).toBeUndefined()
+  })
+
+  it('reads nothing outside DELETED_EVENT_FIELDS, so a scan can project them alone', () => {
+    const full = row({
+      fixT: FIX_T,
+      text: 'fixed',
+      editedAt: DELETED_AT,
+      newCreatedAt: '2026-07-02T18:30:00.000Z',
+      timeEditedAt: DELETED_AT,
+      place: { lat: 1, lon: 2 },
+      placeEditedAt: DELETED_AT,
+    })
+    const projected = Object.fromEntries(
+      Object.entries(full).filter(([key]) => DELETED_EVENT_FIELDS.includes(key)),
+    )
+    expect(deletedEventOf(projected)).toEqual(deletedEventOf(full))
+    expect(projected).not.toHaveProperty('text')
   })
 })
 

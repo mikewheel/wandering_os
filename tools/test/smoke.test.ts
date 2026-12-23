@@ -10,6 +10,7 @@ import {
   checkMissingUpload,
   checkPromotion,
   cleanup,
+  mcpReturned,
   pollLedger,
   postEvent,
   uploadThroughLink,
@@ -147,6 +148,24 @@ describe('cleanup deletes ledger row + archive object (PRD §15)', () => {
       { info: () => {}, warn: (m) => warnings.push(m) },
     )
     expect(warnings.join('\n')).not.toMatch(/graph node NOT deleted/i)
+  })
+})
+
+describe('the MCP check', () => {
+  const answer = (result: object): string => JSON.stringify({ jsonrpc: '2.0', id: 1, result })
+  const text = (value: string) => [{ type: 'text', text: value }]
+
+  it('passes when get_event returns the event', () => {
+    expect(mcpReturned(answer({ content: text(JSON.stringify({ event: { eventId } })) }), eventId)).toBe(true)
+  })
+
+  it.each([
+    ['says that there is no such event, which names the id', answer({ content: text(`no event ${eventId} is available`), isError: true })],
+    ['returns another event', answer({ content: text(JSON.stringify({ event: { eventId: 'other', text: eventId } })) })],
+    ['refuses the call', JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32602, message: `bad ${eventId}` } })],
+    ['is no JSON', `<html>${eventId}</html>`],
+  ])('fails when the answer %s', (_what, body) => {
+    expect(mcpReturned(body, eventId)).toBe(false)
   })
 })
 

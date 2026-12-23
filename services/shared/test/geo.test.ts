@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { haversineMeters } from '../src/index.js'
+import { haversineMeters, round6 } from '../src/index.js'
 
 describe('haversineMeters (TRACK edge weights, PRD §6.1)', () => {
   it('is zero for identical points', () => {
@@ -23,5 +23,13 @@ describe('haversineMeters (TRACK edge weights, PRD §6.1)', () => {
     const a = haversineMeters(51.5074, -0.1278, 48.8566, 2.3522)
     const b = haversineMeters(48.8566, 2.3522, 51.5074, -0.1278)
     expect(a).toBeCloseTo(b, 6)
+  })
+})
+
+describe('round6 (what the public sees of a coordinate)', () => {
+  it('keeps six decimals, on both sides of zero', () => {
+    expect(round6(48.51234567891)).toBe(48.512346)
+    expect(round6(-123.01234567891)).toBe(-123.012346)
+    expect(round6(48.5)).toBe(48.5)
   })
 })

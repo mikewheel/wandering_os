@@ -268,18 +268,18 @@ export async function moveTarget(
     const geo = place === undefined ? coordinatesOf(target) : place
     const node: ChainNode = { eventId, t, seq: target.seq ?? '', geo }
     const neighbors = await findNeighbors(run, tripId, node)
-    await spliceNode(run, node, neighbors)
-    if (!neighbors.pred) await takeFirst(run, tripId, eventId)
-    await wireDay(run, tripId, eventId, day, offset ?? state?.tz ?? null)
+    spliceNode(run, node, neighbors)
+    if (!neighbors.pred) takeFirst(run, tripId, eventId)
+    wireDay(run, tripId, eventId, day, offset ?? state?.tz ?? null)
     // The events anchored to the node take the nearest other fix before their
     // edge to it goes, so that where each statement commits alone (Neptune),
     // a redelivery after a cut still finds them; the node, if it is still a
     // fix, then takes back those it is nearest to.
     for (const row of anchored) {
-      await anchorToNearestFix(run, tripId, row.eventId as string, row.t as number, eventId)
+      anchorToNearestFix(run, tripId, row.eventId as string, row.t as number, eventId)
     }
     await run(`MATCH (:Event)-[r:AT]->(:Event {eventId:$eventId}) DELETE r`, { eventId })
-    await anchorNode(run, tripId, node)
+    anchorNode(run, tripId, node)
     return recomputeTrip(run, tripId)
   })
   if (tripId !== null && recomputed) await ports.ledger.replaceRecomputed(tripId, recomputed)
@@ -485,7 +485,7 @@ async function reanchor(run: RunFn, tripId: string, eventId: string): Promise<vo
     { eventId },
   )
   for (const row of anchored) {
-    await anchorToNearestFix(run, tripId, row.eventId as string, row.t as number, eventId)
+    anchorToNearestFix(run, tripId, row.eventId as string, row.t as number, eventId)
   }
 }
 

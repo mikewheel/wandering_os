@@ -94,29 +94,108 @@ final class OutboxDeleteConfirmationTests: XCTestCase {
         XCTAssertEqual(confirm.removeLabel, "Discard change")
     }
 
-    // MARK: A trip deleted on another device
+    // MARK: The deletion of a trip
+
+    private func tripDeletion(_ status: EventStatus, attempted: Bool = true, refused: Bool = false) -> OutboxDeleteConfirmation {
+        let deletion = event(status, type: .tripDelete, attempted: attempted)
+        deletion.isRejected = refused
+        return OutboxDeleteConfirmation(events: [deletion])
+    }
+
+    func testATripsDeletionTheServerCannotHaveIsDiscarded() {
+        for confirm in [tripDeletion(.pending, attempted: false), tripDeletion(.failed, refused: true)] {
+            XCTAssertEqual(confirm.subject, .tripDeletion)
+            XCTAssertTrue(confirm.offersRemoval)
+            XCTAssertFalse(confirm.offersDeleteEverywhere)
+            XCTAssertEqual(confirm.title, "Discard this deletion?")
+            XCTAssertEqual(confirm.removeLabel, "Discard deletion")
+            XCTAssertEqual(confirm.message,
+                           "The server does not have it. The trip stays as it was, and its unsent events go out as before.")
+        }
+    }
+
+    func testATripsDeletionTheServerMayHaveStays() {
+        for confirm in [tripDeletion(.pending), tripDeletion(.sending), tripDeletion(.failed)] {
+            XCTAssertEqual(confirm.subject, .unansweredTripDeletion)
+            XCTAssertFalse(confirm.offersRemoval)
+            XCTAssertFalse(confirm.offersDeleteEverywhere)
+            XCTAssertEqual(confirm.title, "This deletion can't be discarded")
+            XCTAssertEqual(confirm.message,
+                           "The server may have it already, and a deleted trip cannot come back. It stays in the Outbox until the server answers.")
+        }
+    }
+
+    // MARK: A trip whose deletion waits
+
+    /// The trip's page is still up. If the trip comes back, a copy removed
+    /// from this phone only would leave the event public with nothing here to
+    /// delete it with.
+    func testASentEventOfATripBeingDeletedOffersBothChoices() {
+        let confirm = OutboxDeleteConfirmation(events: [event(.sent, type: .photo)], tripMark: .waiting)
+        XCTAssertTrue(confirm.offersDeleteEverywhere)
+        XCTAssertEqual(confirm.title, "Delete this event?")
+        XCTAssertEqual(confirm.removeLabel, "Remove from this phone")
+        XCTAssertEqual(confirm.message, """
+        “Delete everywhere” takes it off this phone, the published page and the AI tools. The private archive keeps a copy.
+
+        This trip is being deleted. If it comes back, “Remove from this phone” leaves the event on the published page.
+        """)
+    }
+
+    func testAnUnconfirmedSessionOfATripBeingDeletedOffersBothChoices() {
+        let confirm = OutboxDeleteConfirmation(events: [event(.failed), event(.failed)], tripMark: .waiting)
+        XCTAssertTrue(confirm.offersDeleteEverywhere)
+        XCTAssertEqual(confirm.message, """
+        “Delete everywhere” takes them off this phone, the published page and the AI tools. The private archive keeps a copy.
+
+        This trip is being deleted. If it comes back, “Remove from this phone” leaves the events on the published page if the server received them.
+
+        The server has not confirmed 2 of them, so this phone may hold the only copy.
+        """)
+    }
+
+    func testWhatTheServerCannotHaveIsRemovedAsBefore() {
+        let unsent = OutboxDeleteConfirmation(events: [event(.pending, type: .note, attempted: false)], tripMark: .waiting)
+        XCTAssertFalse(unsent.offersDeleteEverywhere)
+        XCTAssertEqual(unsent.message, "This event hasn't been sent — deleting it destroys it permanently.")
+
+        let change = OutboxDeleteConfirmation(events: [event(.pending, type: .eventEdit, attempted: false)], tripMark: .waiting)
+        XCTAssertEqual(change.title, "Discard this change?")
+        XCTAssertEqual(change.removeLabel, "Discard change")
+
+        let marker = OutboxDeleteConfirmation(events: [event(.sent, type: .tripStart)], tripMark: .waiting)
+        XCTAssertFalse(marker.offersDeleteEverywhere)
+        XCTAssertEqual(marker.message, """
+        This trip is being deleted. If it comes back, “Remove from this phone” leaves the event on the published page.
+
+        A trip's start and end can't be deleted from the page.
+        """)
+    }
+
+    // MARK: A deleted trip
 
     func testADeletedTripsEventsCanOnlyBeRemovedFromThePhone() {
         let confirm = OutboxDeleteConfirmation(events: [event(.sent, type: .photo), event(.failed, type: .note)],
-                                               tripDeleted: true)
+                                               tripMark: .confirmed)
         XCTAssertEqual(confirm.subject, .deletedTrip)
         XCTAssertFalse(confirm.offersDeleteEverywhere)
+        XCTAssertTrue(confirm.offersRemoval)
         XCTAssertEqual(confirm.title, "Delete 2 events?")
         XCTAssertEqual(confirm.removeLabel, "Remove from this phone")
         XCTAssertEqual(confirm.message, """
-        This trip was deleted on another device, and its page is gone.
+        This trip was deleted, so only the copies on this phone are left to remove.
 
         The server has not confirmed 1 of them, so this phone may hold the only copy.
         """)
     }
 
     func testADeletedTripsMarkersAndChangesAreRemovedLikeItsOtherEvents() {
-        let marker = OutboxDeleteConfirmation(events: [event(.sent, type: .tripStart)], tripDeleted: true)
+        let marker = OutboxDeleteConfirmation(events: [event(.sent, type: .tripStart)], tripMark: .confirmed)
         XCTAssertEqual(marker.subject, .deletedTrip)
-        XCTAssertEqual(marker.message, "This trip was deleted on another device, and its page is gone.")
+        XCTAssertEqual(marker.message, "This trip was deleted, so only the copy on this phone is left to remove.")
 
         let change = OutboxDeleteConfirmation(events: [event(.pending, type: .eventEdit, attempted: false)],
-                                              tripDeleted: true)
+                                              tripMark: .confirmed)
         XCTAssertEqual(change.subject, .deletedTrip)
         XCTAssertEqual(change.title, "Delete unsent event?")
         XCTAssertEqual(change.removeLabel, "Delete permanently")

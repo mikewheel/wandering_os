@@ -22,6 +22,7 @@ import {
   type Logger,
 } from '@wos/shared'
 import { ensureGraphRules } from './schema.js'
+import { canJoinRun, writeFixes } from './runs.js'
 import { writeEnvelope, type WriterPorts } from './writer.js'
 import { createDdbWriterLedger } from './ledger.js'
 
@@ -46,6 +47,9 @@ export interface HandlerDeps {
  * wos-graph-writer). Derived-topic `live_stats.v1` records are for the
  * live-publisher — not written here. Anything else unparseable throws → ESM
  * retry → DLT.
+ *
+ * Records are written in order, one at a time, except that consecutive fixes
+ * of a trip can share a transaction (runs.ts).
  *
  * Every record handled, duplicates and `live_stats.v1` included, is then
  * forwarded unchanged to wos.graphed.v1, the live-publisher's only input, so
@@ -74,9 +78,15 @@ export function createGraphWriterHandler(deps: HandlerDeps) {
     const handled: KafkaRecord[] = []
     try {
       await deps.prepare?.()
-      for (const record of records) {
-        await writeRecord(record, deps.ports, logger)
-        handled.push(record)
+      while (handled.length < records.length) {
+        const fixes = fixesFrom(records, handled.length)
+        if (fixes.length > 1) {
+          await writeFixRecords(fixes, handled, deps.ports, logger)
+        } else {
+          const record = records[handled.length]!
+          await writeRecord(record, deps.ports, logger)
+          handled.push(record)
+        }
       }
     } catch (err) {
       logger.error('record failed', { ...recordFields(records[handled.length]!), err })
@@ -125,6 +135,12 @@ async function forwardTripDeletes(
 
 /** The envelope of a trip_delete record; undefined for any other record, readable or not. */
 function tripDeleteOf(record: KafkaRecord): Envelope | undefined {
+  const envelope = envelopeOf(record)
+  return envelope?.type === 'trip_delete' ? envelope : undefined
+}
+
+/** The record's envelope; undefined when it holds none, readable or not. */
+function envelopeOf(record: KafkaRecord): Envelope | undefined {
   let value: unknown
   try {
     value = JSON.parse(record.value)
@@ -132,7 +148,55 @@ function tripDeleteOf(record: KafkaRecord): Envelope | undefined {
     return undefined
   }
   const parsed = envelopeSchema.safeParse(value)
-  return parsed.success && parsed.data.type === 'trip_delete' ? parsed.data : undefined
+  return parsed.success ? parsed.data : undefined
+}
+
+interface FixRecord {
+  record: KafkaRecord
+  envelope: Envelope
+}
+
+/**
+ * The fixes that writeFixes can take together from `records[from]` on: of one
+ * trip, each there once, with no other record between them.
+ */
+function fixesFrom(records: KafkaRecord[], from: number): FixRecord[] {
+  const fixes: FixRecord[] = []
+  const ids = new Set<string>()
+  for (const record of records.slice(from)) {
+    const envelope = envelopeOf(record)
+    if (!envelope || !canJoinRun(envelope) || ids.has(envelope.eventId)) break
+    if (fixes.length > 0 && envelope.tripId !== fixes[0]!.envelope.tripId) break
+    fixes.push({ record, envelope })
+    ids.add(envelope.eventId)
+  }
+  return fixes
+}
+
+/**
+ * Write the fixes, and add each record to `handled` once its fix is stored.
+ * The `processed` lines of a run carry the time the whole run took and its size.
+ */
+async function writeFixRecords(
+  fixes: FixRecord[],
+  handled: KafkaRecord[],
+  ports: GraphWriterPorts,
+  logger: Logger,
+): Promise<void> {
+  let startedAt = Date.now()
+  let next = 0
+  for await (const { count, outcome } of writeFixes(fixes.map(({ envelope }) => envelope), ports)) {
+    for (const { record, envelope } of fixes.slice(next, next + count)) {
+      logger.info('processed', {
+        ...recordFields(record, envelope, { startedAt }),
+        outcome,
+        ...(count > 1 ? { runSize: count } : {}),
+      })
+      handled.push(record)
+    }
+    next += count
+    startedAt = Date.now()
+  }
 }
 
 /** Ports for one record: its bot job, if any, carries the record's request id. */

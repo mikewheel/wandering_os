@@ -5,6 +5,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { Logger } from '@wos/shared'
 import type { HiddenTripSource } from '../src/hiddenTrips.js'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
+import { noDeletes } from './ledger.js'
 
 /**
  * Friends and anonymous callers see only the trips on the list that
@@ -122,6 +123,7 @@ async function connect(
   const server = createWosMcpServer({
     graph,
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     hiddenTrips,
     presign: async (key) => `https://stub/${key}`,
     log,

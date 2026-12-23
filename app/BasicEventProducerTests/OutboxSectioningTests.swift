@@ -110,7 +110,24 @@ final class OutboxSectioningTests: XCTestCase {
         XCTAssertEqual(OutboxSectioning.eventCount(of: []), 0)
     }
 
-    // MARK: A trip deleted on another device
+    // MARK: What a row says about a failure
+
+    @MainActor
+    func testARowSaysWhyAnEditWasRefusedAndWhyATripsDeletionHasNotGoneOut() {
+        func problem(_ type: EventType, isRejected: Bool) -> String? {
+            let event = event(.failed, type: type)
+            event.isRejected = isRejected
+            event.lastError = "The server's reason"
+            return EventRow(event: event).problem
+        }
+        XCTAssertEqual(problem(.tripDelete, isRejected: false), "The server's reason", "the whole trip waits for it")
+        XCTAssertEqual(problem(.tripDelete, isRejected: true), "The server's reason")
+        XCTAssertEqual(problem(.eventEdit, isRejected: true), "The server's reason")
+        XCTAssertNil(problem(.eventEdit, isRejected: false), "it is sent again by itself")
+        XCTAssertNil(problem(.note, isRejected: true))
+    }
+
+    // MARK: A deleted trip
 
     /// Its unsent edits and deletions leave "Edits and deletions" for its own
     /// section, and none of its events counts as pending or goes out with
@@ -136,5 +153,22 @@ final class OutboxSectioningTests: XCTestCase {
         XCTAssertEqual(OutboxContents.changes(in: events, deletedTrips: []).map(\.id),
                        [unsentEdit, liveEdit].map(\.id))
         XCTAssertEqual(OutboxContents.pendingCount(in: events, deletedTrips: []), 4)
+    }
+
+    /// The deletion of a trip stands among the edits and deletions, not in the
+    /// trip's own section, and "Send all" sends it unless the server refused it.
+    func testATripsDeletionIsListedAsAChangeUntilTheServerHasIt() {
+        let deleted = UUID()
+        let note = event(.pending, type: .note, trip: deleted)
+        let waiting = event(.failed, type: .tripDelete, trip: deleted)
+        let refused = event(.failed, type: .tripDelete, trip: UUID())
+        refused.isRejected = true
+        let accepted = event(.sent, type: .tripDelete, trip: UUID())
+        let events = [note, waiting, refused, accepted]
+
+        XCTAssertEqual(OutboxContents.captures(in: events, deletedTrips: [deleted]).map(\.id), [note.id])
+        XCTAssertEqual(OutboxContents.changes(in: events, deletedTrips: [deleted]).map(\.id), [waiting, refused].map(\.id))
+        XCTAssertEqual(OutboxContents.pendingCount(in: events, deletedTrips: [deleted]), 1)
+        XCTAssertEqual(OutboxContents.pendingCount(in: [refused, accepted], deletedTrips: []), 0)
     }
 }

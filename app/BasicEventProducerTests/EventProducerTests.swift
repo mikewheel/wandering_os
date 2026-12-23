@@ -279,6 +279,33 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(queued.map(\.status), [.sent])
     }
 
+    /// iOS keeps a request that carries a file until the network returns, so
+    /// the photo would be published after the owner had removed it.
+    func testRemovingAnEventCancelsAnUploadThatWaitsForTheNetwork() async {
+        let held = HeldUploads()
+        let producer = EventProducer(settings: fixture.settings, store: store,
+                                     network: { [unowned self] in network },
+                                     transport: { [unowned self] _, body, fileOf in
+                                         if let fileOf { try await held.wait(fileOf) }
+                                         return try respond(to: body)
+                                     },
+                                     cancelRequest: { held.cancel($0) },
+                                     now: { [unowned self] in clock })
+        store.onRemove = { producer.stopUpload(of: $0) }
+        let photo = store.create(type: .photo, text: "Photo", blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+        let note = store.create(type: .note, text: "Note")
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the photo waits for the network") { held.eventIDs == [photo.id] }
+
+        store.delete(photo)
+
+        XCTAssertEqual(held.eventIDs, [])
+        held.networkReturns()
+        await pass.value
+        XCTAssertEqual(sentTexts(), ["Note"], "the pass goes on")
+        XCTAssertEqual(note.status, .sent)
+    }
+
     /// The app checks a new time against the trip first; when the server still
     /// refuses, the queued edit keeps its reason for the detail screen.
     func testARefusedMoveKeepsTheServersReason() async throws {

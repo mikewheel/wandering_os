@@ -476,7 +476,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 |---|---|---|---|
 | Trip pages, `live.json` | read | read | read, insert notes, re-publish, unpublish, delete an ended trip |
 | Homepage | read | read | read, plus the hidden and held trips, with re-publish and delete, and edits and deletes of strays |
-| MCP (`/mcp`) | read | read | read, plus links to video and audio files |
+| MCP (`/mcp`) | read | read | read, plus `query_graph`, links to video and audio files, the held trips, and every event outside the trips |
 | `GET /v1/health` | yes | yes | yes |
 | `POST /v1/produce` | 401 | 403 | yes |
 | `POST /v1/uploads` | 401 | 403 | yes |
@@ -499,7 +499,7 @@ To cut costs or load quickly, work down this list:
 | `just live-down` | Stops Flink, the largest AWS cost |
 | Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
 | Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
-| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. The graph-writer gives up on events sent meanwhile after a few retries, and after the resume the replay in §18.5 adds them. A trip deleted meanwhile loses its page at once, and that replay removes it from the graph. |
+| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. The graph-writer gives up on events sent meanwhile after a few retries, and after the resume the replay in §18.5 adds them. A trip deleted meanwhile loses its page at once, and an event deleted meanwhile leaves its page when the page is next rebuilt. After the resume MCP shows neither, and that replay removes both from the graph. |
 | Point CloudFront at a static page | Takes the site offline |
 
 Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.

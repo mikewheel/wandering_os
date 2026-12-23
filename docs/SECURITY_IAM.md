@@ -126,6 +126,8 @@ just revoke-token --label ada                              # or --hash <prefix>
 | MCP `query_graph`, a read-only Cypher query | no | no | yes |
 | MCP links to images | yes | yes | yes |
 | MCP links to video and audio | no | no | yes |
+| MCP reads of held trips | no | no | yes |
+| MCP reads of events outside every trip | those on the homepage | those on the homepage | yes |
 
 - Friend tokens add an expiry, individual revocation and a label in the logs.
 - MCP answers an invalid token with 401, even though anonymous access is allowed.
@@ -155,9 +157,11 @@ A token in a URL can end up in request logs and shell history, so use the header
 
 Friends and anonymous visitors never receive:
 
-- coordinates inside a privacy zone
+- coordinates inside a privacy zone, or the altitude and accuracy measured there
 - device metadata
 - the original video and audio files, which can carry GPS data. Trip pages play a copy of each voice note and video without its metadata, and show a video's cover art re-encoded without EXIF
+- deleted events and the bot replies to them
+- the events outside every trip that the homepage does not show, such as location points and on-device AI chats, and the text of the others past its first 200 characters
 - hidden and deleted trips, and trips held until they end, which look the same as trips that do not exist. MCP withholds a trip the ledger has no row for in the same way
 
 [DATA_MODEL.md](DATA_MODEL.md#privacy) shows where each rule is enforced.

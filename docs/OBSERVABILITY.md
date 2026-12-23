@@ -12,11 +12,11 @@ The CloudWatch dashboard [`wos-overview`](https://us-east-1.console.aws.amazon.c
 |---|---|
 | Alarms | The state of every alarm |
 | API | Requests, 4xx and 5xx; latency, and the time in the function; the produce function's errors, throttles and duration |
-| Kafka consumers | Lag of the archiver, graph-writer, responder and live-publisher against the alarm threshold; their errors; the dead-letter queue; the graph-writer's p95 write time and delay |
+| Kafka consumers | Lag of the archiver, graph-writer, responder and live-publisher against the alarm threshold; their errors; the dead-letter queue; the graph-writer's p95 write time per event, and its delay |
 | Other functions | Errors of the other functions; p95 duration of the Kafka consumers and the publisher; concurrent executions and throttles across the account |
 | Edge | The MCP function URL; requests the WAF allowed and blocked; CloudFront requests and 5xx rate |
 | Flink, ledger and spend | Flink KPUs and restarts; the ledger's capacity units; estimated AWS charges against the budget and the billing alarm |
-| Errors and warnings | The 50 newest error and warning lines of all functions, with Lambda's `Task timed out` and `Invoke Error` lines |
+| Errors and warnings | The 50 newest error and warning lines of all functions, with [the lines of a run that failed as a whole](#lines-of-a-failed-run) |
 
 WosObservabilityStack defines it, together with the saved query [`WosTrace`](#following-one-event) ([stack page](../infra/docs/wos-observability-stack.md)). The two log widgets run Logs Insights queries each time the dashboard loads, at $0.005 per GB scanned.
 
@@ -40,9 +40,9 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
-| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted, answers a deleted question or belongs to a deleted trip; `replies removed`, with the `replyIds`, when the delete of a question to `@bot` removes its replies; `trip_delete forwarded`, when it sends a `trip_delete` to the live-publisher before it writes the batch, and `trip removed`, with the number of graph nodes removed (`nodes`), once it has removed the trip |
+| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted, answers a deleted question or belongs to a deleted trip, and `runSize` for [location fixes stored together](../services/graph-writer/README.md#runs-of-location-fixes); `replies removed`, with the `replyIds`, when the delete of a question to `@bot` removes its replies; `trip_delete forwarded`, when it sends a `trip_delete` to the live-publisher before it writes the batch, and `trip removed`, with the number of graph nodes removed (`nodes`), once it has removed the trip |
 | `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `deleted`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
-| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `media refusal not recorded`, `video poster failed`, `stale media removed`; `media refused earlier` (info) for a voice note or video that an earlier publish refused; `hidden`, `held` or `deleted` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
+| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `media refusal not recorded`, `video poster failed`, `stale media removed`; `media refused earlier` (info) for a voice note or video that an earlier publish refused; `conditional write lost a race`, with the `key`, when another writer changed `trips/index.json` or `atlas/data.json` first and the write is tried again; `hidden`, `held` or `deleted` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected`; `no visible-trip list; every trip withheld`, a warning that a server for a friend or an anonymous caller has no list of the trips it may show |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
@@ -65,6 +65,17 @@ aws logs filter-log-events --log-group-name "$GROUP" \
 
 To follow one event through the system, run `just trace <eventId>`.
 
+### Lines of a failed run
+
+A run that fails as a whole leaves no JSON line of the function. Lambda or the Node.js runtime writes one instead, without a `level`:
+
+| Line | The run |
+|---|---|
+| `Task timed out` | used its whole time limit |
+| `Invoke Error` | threw. The line holds the error |
+| `Init Error` (Node.js 26), `Uncaught Exception` (Node.js 22) | did not start, because a module failed to load. The line holds the error |
+| `Runtime exited` | ended with its process, by an unhandled promise rejection or for want of memory (`signal: killed`) |
+
 ## Following one event
 
 [`just trace <eventId>`](../tools/README.md#trace) prints the event's ledger row, then every line in the `Wos` log groups that names the event, in order, with the delay after the API received it and the duration of each Lambda invocation. It also takes the API Gateway request id of a `/v1/produce` call, which every stage logs as `requestId`, or a trip id. The request that a line names in `requestId`, such as the `/v1/produce` call that sent the event, adds its line from the access log, shown as `api-access` with its route and status, such as `POST /v1/produce 202`. A `batch` line's `requestIds` list every request in the Kafka batch and add none.
@@ -76,9 +87,9 @@ In the console, the saved Logs Insights query `WosTrace` runs the same search ov
 | `produce` | `request` before it writes anything; one `accepted` per event; `rejected` for a `400`, `409`, `413` or `415`; `produce failed` for a `500` | `requestId` on every line. `eventIds` on `request`, `rejected` and `produce failed`. `accepted` has `eventId`, `type`, `tripId`, `seq`, `duplicate`, `produced` (sent to Kafka by this request), and `targetEventId` for an edit or delete or `replyTo` for a bot reply. `rejected` has `status` and `reason`, the message the app shows |
 | `archiver`, `graph-writer`, `responder`, `live-publisher` | `batch`, before the first record | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per partition), and `requestIds` and `replay: true` when a record carries those headers |
 | `archiver` | `archived` per record | Record fields, `key` |
-| `graph-writer` | `trip_delete forwarded` per `trip_delete`, before the batch is written; `processed` per record | Record fields; `outcome` on `processed` |
+| `graph-writer` | `trip_delete forwarded` per `trip_delete`, before the batch is written; `processed` per record | Record fields; `outcome` on `processed`, and `runSize`, the number of fixes stored in the same transaction, when there are several |
 | `responder` | `job processed` per job | Record fields, `outcome`, `replyEventId` |
-| `archiver`, `graph-writer`, `responder` | `record failed`, before the handler rethrows | Record fields, `err` |
+| `archiver`, `graph-writer`, `responder` | `record failed`, before the handler rethrows | Record fields, `err`. [Location fixes stored together](../services/graph-writer/README.md#runs-of-location-fixes) also fail together: the line names the first of them, any of them can be the cause, and the graph can already hold them |
 
 The record fields come from `recordFields` in [services/shared](../services/shared/README.md#logging):
 
@@ -87,13 +98,24 @@ The record fields come from `recordFields` in [services/shared](../services/shar
 | `eventId`, `seq`, `type`, `tripId` | The event. For a record that fails validation they are read from the record value when it has them |
 | `topic`, `partition`, `offset` | The record's place in Kafka |
 | `lagMs` | Time since the record was written to Kafka |
-| `tookMs` | Time the handler spent on the record |
+| `tookMs` | Time the handler spent on the record. On a graph-writer line with `runSize`, the time of the whole run |
 | `requestId` | API Gateway request id of the `/v1/produce` call that accepted the event, from the record's `wos-request-id` header. The graph-writer copies the header to `wos.graphed.v1` and to bot jobs. Replayed records and the Flink job's stays have none |
 | `replay` | `true` for a record that `just replay` sent |
 
 In `anthropic sign-in failed`, `requestId` is the id of the STS or Anthropic request that failed.
 
 The lines hold ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of them; a test in [services/api](../services/api/test/produce.test.ts) fails when a produce line holds one.
+
+## How fast the graph-writer stores events
+
+Run this in Logs Insights on the graph-writer's log group. Location fixes [stored together](../services/graph-writer/README.md#runs-of-location-fixes) share one `tookMs`, which the query divides by `runSize`:
+
+```
+filter msg = "processed" and outcome = "graphed"
+| stats count(*) as events, sum(tookMs / coalesce(runSize, 1)) / count(*) as msPerEvent, max(runSize) as largestRun by bin(5m)
+```
+
+`by type` in place of `by bin(5m)` gives each event type a row of its own. For a short trip, `just trace <tripId> --since 1h` prints each `processed` line with its `tookMs` and, for fixes stored together, their `runSize`. It stops at 1,000 log lines, about three per event ([trace](../tools/README.md#trace)).
 
 ## The ledger
 
@@ -121,7 +143,8 @@ aws dynamodb get-item --table-name "$WOS_LEDGER_TABLE" \
 | `OffsetLagAlarm` (graph-writer) | WosGraphStack | same | Events are reaching the graph late |
 | `OffsetLagAlarm` (responder) | WosBotStack | same | Bot replies are late |
 | `OffsetLagAlarm` (live-publisher) | WosWebStack | same | Trip pages are out of date |
-| `RebuildFailureAlarm` | WosWebStack | A `flush failed`, `Task timed out` or `Invoke Error` line of the live-publisher in 3 of the last 12 five-minute periods | A trip page or the homepage map keeps failing to rebuild, or live-publisher runs keep timing out or throwing |
+| `RebuildFailureAlarm` | WosWebStack | The live-publisher logged `flush failed`, or a run of it [failed as a whole](#lines-of-a-failed-run), in 3 of the last 12 five-minute periods | A trip page or the homepage map keeps failing to rebuild, or live-publisher runs keep timing out, throwing or failing to start |
+| `PublishFailureAlarm` | WosWebStack | Lambda dropped a publish after three failed runs | [A publish has no effect](#a-publish-has-no-effect): one that the website or the app asked for did not happen |
 | `Api5xxAlarm` | WosApiStack | More than 5 server errors in each of three 5-minute periods | Uploads are failing |
 | `BillingAlarm` | WosCoreStack | Estimated AWS charges exceed $150 | Spend is far above normal |
 
@@ -133,12 +156,12 @@ The other alarms treat missing data as healthy, because the pipeline is idle bet
 aws cloudwatch describe-alarms --state-value ALARM --query 'MetricAlarms[].AlarmName'
 ```
 
-`RebuildFailureAlarm` reads a metric filter on the live-publisher's log group, which counts `flush failed`, `Task timed out` and `Invoke Error` lines. A tick drops a failed run, with no message in `wos-events-dlt`, so these lines are the only record of it.
+`RebuildFailureAlarm` reads a metric filter on the live-publisher's log group, which counts `flush failed` and [the lines of a failed run](#lines-of-a-failed-run). A tick drops a failed run, with no message in `wos-events-dlt`, so these lines are the only record of it.
 
 - One failure that the next attempt repairs, or many pages failing in one tick, fills one five-minute period and sends nothing.
 - A page that keeps failing is attempted again after about 5 and 11 minutes, so the alarm fires about 15 minutes after its first failure. Kafka batches that keep timing out raise it in the same time, before their record reaches `wos-events-dlt`.
 - It returns to OK about an hour after the failures become sparse, which happens while a failing page's attempts are hours apart. The page's ledger marker shows whether it is still pending.
-- A tick that throws before it reaches a page writes Lambda's `Invoke Error` line, which the filter does not count. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find all three lines.
+- A function that does not start, such as after a deploy with a broken bundle, fails every run, so the alarm fires within about 15 minutes. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find the lines.
 
 ## Cost alerts
 
@@ -260,7 +283,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `waiting for trip_start` | The trip has no page, and its `trip_start` has not reached the server. The `trip_start` batch builds the first page with every event before it. Look for the `trip_start` in the app's Outbox |
    | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again within about two minutes |
    | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
-   | `Invoke Error`, `Task timed out` | Lambda's lines for a run that threw or ran out of time. For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
+   | [The lines of a failed run](#lines-of-a-failed-run) | For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
 
 2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it, except a `trip_delete`, which the graph-writer sends before it writes the batch and logs as `trip_delete forwarded`.
 3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
@@ -284,9 +307,28 @@ A trip held until it ends gets its first page from the live-publisher's `trip_en
 3. For a trip with too many photos to encode in five minutes, `Task timed out` appears in the `publisher` log instead. Run `just publish --trip <tripId>`, which has no time limit and skips photos already in the blog bucket.
 4. Purge `wos-events-dlt` to clear `DltDepthAlarm`.
 
+### A publish has no effect
+
+**Re-publish** on the site, and the release of a held trip, start the final-pass publisher and answer at once. When its run fails, Lambda runs it again after one minute and once more two minutes later. Then it drops the publish, which raises `PublishFailureAlarm`.
+
+1. List the failed runs of the last hour:
+
+   ```bash
+   GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosWebStack-PublisherLogs \
+     --query 'logGroups[0].logGroupName' --output text)
+   aws logs filter-log-events --log-group-name "$GROUP" \
+     --start-time $(( ($(date +%s) - 3600) * 1000 )) \
+     --filter-pattern '?"Task timed out" ?"Invoke Error" ?"Init Error" ?"Uncaught Exception" ?"Runtime exited"' \
+     --query 'events[].message' --output text
+   ```
+
+   [Lines of a failed run](#lines-of-a-failed-run) explains each one.
+2. Fix the cause. A trip with too many photos to encode in five minutes logs `Task timed out`. Publish it with `just publish --trip <tripId>`, which has no time limit.
+3. Press **Re-publish** again. Nothing but an edit or a delete rebuilds the page of an ended trip otherwise.
+
 ### Scheduled rebuilds keep failing
 
-Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was. `RebuildFailureAlarm` fires when `flush failed`, `Task timed out` or `Invoke Error` lines appear in 3 of 12 five-minute periods.
+Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was. `RebuildFailureAlarm` fires when such lines, or [those of a failed run](#lines-of-a-failed-run), appear in 3 of 12 five-minute periods.
 
 1. List the failures of the last day:
 
@@ -295,7 +337,7 @@ Every minute the schedule invokes the live-publisher, which rebuilds the pages m
      --query 'logGroups[0].logGroupName' --output text)
    aws logs filter-log-events --log-group-name "$GROUP" \
      --start-time $(( ($(date +%s) - 86400) * 1000 )) \
-     --filter-pattern '?"flush failed" ?"Invoke Error" ?"Task timed out"' \
+     --filter-pattern '?"flush failed" ?"Task timed out" ?"Invoke Error" ?"Init Error" ?"Uncaught Exception" ?"Runtime exited"' \
      --query 'events[].message' --output text
    ```
 
@@ -304,6 +346,8 @@ Every minute the schedule invokes the live-publisher, which rebuilds the pages m
    | `flush failed` | The function | The rebuild of one page threw. `err` holds the error, and the tick went on to the next page |
    | `Invoke Error` | Lambda | The run threw outside a page's rebuild, and the function logged nothing about it: the query for pending pages, a marker read or a claim failed, or the function could not read its secrets. The line holds the error. The pages the run did not reach wait for a run that succeeds. A Kafka batch that threw writes the same line, and a batch that keeps failing also leaves a record in `wos-events-dlt` |
    | `Task timed out` | Lambda | The run used its five minutes, usually on a rebuild from the S3 archive while the graph does not answer, or on the `trip_end` batch of a held trip with hundreds of photos. Photos already in the blog bucket are skipped, so the retried batch resumes where the run stopped |
+   | `Init Error`, `Uncaught Exception` | Lambda | The function does not start, so no page rebuilds. After a deploy, [roll it back](DELIVERY.md#5-rollback) |
+   | `Runtime exited` | Lambda | The process ended during the run. `signal: killed` means that it needed more than its 1536 MB |
 
 2. For a `flush failed` line, read the marker of its page: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
 3. Fix the cause. `/v1/health` shows whether the graph is reachable.

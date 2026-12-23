@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { PUBLISHED_EVENT_TYPES } from '@wos/shared'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
+import { noDeletes } from './ledger.js'
 
 /**
  * graph://stats counts nodes by label and edges by type. For friends and
  * anonymous callers the counts leave out the trips withheld from them, as if
- * those trips did not exist; the owner's counts are the whole graph.
+ * those trips did not exist, and of the events outside every trip those the
+ * homepage does not show; the owner's counts are the whole graph.
  * tools.int.test.ts runs the queries against Neo4j.
  */
 
@@ -57,6 +60,7 @@ async function readStats(
   const server = createWosMcpServer({
     graph,
     zones: { load: async () => [] },
+    deletedEvents: noDeletes,
     hiddenTrips,
     presign: async (key) => `https://stub/${key}`,
     role,
@@ -98,13 +102,17 @@ describe('graph://stats by tier', () => {
     },
   )
 
-  it('passes the withheld trips and the visible ones to the graph', async () => {
+  it('passes the withheld trips, the visible ones and the types of a stray to the graph', async () => {
     const { graph, reads } = statsGraph()
     await readStats('friend', friendView, graph)
     const withheld = reads.filter((read) => read.cypher.includes('$hidden'))
     expect(withheld).toHaveLength(2)
     for (const read of withheld) {
-      expect(read.params).toEqual({ hidden: ['test-held-1'], visible: ['test-open-1'] })
+      expect(read.params).toEqual({
+        hidden: ['test-held-1'],
+        visible: ['test-open-1'],
+        strayTypes: [...PUBLISHED_EVENT_TYPES],
+      })
     }
   })
 

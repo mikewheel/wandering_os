@@ -14,12 +14,7 @@ import type {
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
-import {
-  TRIPS_INDEX_CACHE,
-  TRIPS_INDEX_KEY,
-  removeFromTripsIndex,
-  upsertTripsIndex,
-} from './tripsIndex.js'
+import { removeFromTripsIndex, updateTripsIndex, upsertTripsIndex } from './tripsIndex.js'
 import { atlasTripEntryFrom, parseAtlas, updateAtlas, upsertAtlasTrip } from './atlas.js'
 import {
   publishEventMedia,
@@ -263,7 +258,7 @@ export interface PublishResult {
   mediaPublished: number
 }
 
-/** The takedown outcome: nothing was written; residual objects were removed. */
+/** The takedown outcome: the trip has no page and is on neither list. */
 export interface HiddenTripResult {
   tripId: string
   status: 'hidden'
@@ -297,11 +292,13 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * minutes, and an unpublish landing inside that window must not be overwritten
  * by the publish that started before it (the re-check runs after the asset
  * writes, so the takedown branch also sweeps photos published during the
- * build). Duplicate delivery stays a no-op: the residual delete finds nothing
- * and the index/atlas `changed` gates skip the write. A FAILING visibility
- * read throws and fails the whole publish (fail CLOSED — the ESM/CLI retries);
- * it must never silently proceed as visible, or a transient throttle could
- * re-expose an owner-hidden trip.
+ * build). A third read follows the last write, for an unpublish that ran while
+ * the files were written: its sweep missed the ones written after it, and the
+ * takedown branch removes them. Duplicate delivery stays a no-op: the residual
+ * delete finds nothing and the index/atlas `changed` gates skip the write. A
+ * FAILING visibility read throws and fails the whole publish (fail CLOSED — the
+ * ESM/CLI retries); it must never silently proceed as visible, or a transient
+ * throttle could re-expose an owner-hidden trip.
  *
  * Edits and deletes are read from the ledger the same way, before and after
  * the build, and a change between the two starts the build over from a fresh
@@ -316,11 +313,11 @@ export async function publishTrip(
 ): Promise<PublishOutcome> {
   const takedown = async (reason: WithheldReason): Promise<HiddenTripResult> => {
     const deletedObjects = await ports.writer.deletePrefix(tripPathFor(tripId))
-    const { index, changed } = removeFromTripsIndex(
-      await ports.writer.getJson(TRIPS_INDEX_KEY),
-      tripId,
+    const { changed: indexUpdated } = await updateTripsIndex(
+      ports.writer,
+      (existing) => removeFromTripsIndex(existing, tripId),
+      ports.log,
     )
-    if (changed) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
     // A hidden trip must ALSO leave the homepage atlas (§9.7) — the atlas
     // lives outside the swept trips/<id>/ prefix, so the takedown edits it
     // explicitly, through the same conditional-write path publishTrip's upsert
@@ -341,10 +338,10 @@ export async function publishTrip(
       tripId,
       reason,
       deletedObjects,
-      indexUpdated: changed,
+      indexUpdated,
       atlasUpdated,
     })
-    return { tripId, status: 'hidden', reason, deletedObjects, indexUpdated: changed }
+    return { tripId, status: 'hidden', reason, deletedObjects, indexUpdated }
   }
   const withheld = async (): Promise<WithheldReason | null> =>
     ports.withheldReason ? ports.withheldReason(tripId) : null
@@ -410,29 +407,27 @@ export async function publishTrip(
   if (purge.length > 0) await ports.writer.deleteKeys(purge)
 
   // Keep the friend-facing trip listing current on EVERY publish (both
-  // cadences run through here). Read-modify-write on S3 is not atomic, but a
-  // concurrently-dropped entry self-heals on that trip's next publish; the
-  // `changed` gate keeps duplicate Kafka delivery a true no-op.
-  const { index, changed: indexUpdated } = upsertTripsIndex(
-    await ports.writer.getJson(TRIPS_INDEX_KEY),
-    {
-      id: tripId,
-      name: data.trip.name,
-      startedAt: data.trip.startedAt,
-      endedAt: data.trip.endedAt,
-      status: data.trip.status,
-      lastEventAt: live.lastEventAt,
-    },
+  // cadences run through here). The `changed` gate keeps duplicate Kafka
+  // delivery a true no-op.
+  const { changed: indexUpdated } = await updateTripsIndex(
+    ports.writer,
+    (existing) =>
+      upsertTripsIndex(existing, {
+        id: tripId,
+        name: data.trip.name,
+        startedAt: data.trip.startedAt,
+        endedAt: data.trip.endedAt,
+        status: data.trip.status,
+        lastEventAt: live.lastEventAt,
+      }),
+    ports.log,
   )
-  if (indexUpdated) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
 
   // The homepage atlas (§9.7) is maintained beside the index, derived from
   // the ALREADY-scrubbed `data` this publish just produced — never from
-  // pre-scrub snapshots — but through updateAtlas' CONDITIONAL write: the
-  // strays half has an independent writer (the live-publisher), and a plain
-  // overwrite could silently revert its freshest regeneration. A hidden trip
-  // never reaches here — the guards above route it through `takedown()`, which
-  // removes it from the atlas — so this arm always upserts the visible entry.
+  // pre-scrub snapshots. The strays half has a writer of its own (the
+  // live-publisher), which updateAtlas' conditional write keeps. A trip found
+  // hidden above never reaches here: `takedown()` removes it from the atlas.
   const { changed: atlasUpdated } = await updateAtlas(
     ports.writer,
     (existing) =>
@@ -444,6 +439,12 @@ export async function publishTrip(
       ),
     ports.log,
   )
+
+  // The API's DELETE hides the trip in the ledger, then empties the page and
+  // takes the trip off both lists. When it did so between two of the writes
+  // above, the later ones are still public.
+  const withheldSince = await withheld()
+  if (withheldSince) return takedown(withheldSince)
 
   ports.log?.info('published', {
     tripId,
