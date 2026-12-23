@@ -862,6 +862,8 @@ button:disabled {
   font-family: var(--serif);
   font-weight: 500;
   font-size: 1.17rem;
+  /* It can hold a trip's name, which can be one long word. */
+  overflow-wrap: anywhere;
 }
 .dialog-form {
   display: grid;
@@ -1242,6 +1244,7 @@ button:disabled {
 .atlas-owner-name {
   font-size: 0.95rem;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .atlas-owner .owner-trip-admin {
   border-top: none;
