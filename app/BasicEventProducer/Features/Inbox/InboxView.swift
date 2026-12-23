@@ -11,6 +11,7 @@ import SwiftUI
 struct InboxView: View {
     @Environment(InboxService.self) private var inbox
     @Environment(EventStore.self) private var store
+    @Environment(TripStateService.self) private var tripState
     /// "Earlier" starts collapsed on every visit — deliberately not persisted.
     @State private var earlierExpanded = false
 
@@ -51,7 +52,11 @@ struct InboxView: View {
         // pushes within the stack, so drilling into a reply keeps the
         // expansion and only a fresh visit starts collapsed (PRD §4.5).
         .onAppear { earlierExpanded = false }
+        // Once per launch for each trip, so the replies about a trip deleted on another device leave.
+        .task(id: replyTrips) { await tripState.checkPastTrips(replyTrips) }
     }
+
+    private var replyTrips: Set<UUID> { Set(inbox.items.compactMap(\.tripId)) }
 
     private var newItems: [InboxItem] { InboxReadState.newItems(inbox.items) }
     private var earlierItems: [InboxItem] { InboxReadState.earlierItems(inbox.items) }

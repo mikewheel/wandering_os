@@ -5,7 +5,7 @@ import Observation
 /// website, and applies it on the phone. It asks about the active trip when
 /// the app becomes active, when a launch starts tracking again, when the
 /// network returns during tracking, when the Blog tab opens and on the tab's
-/// pull to refresh, and about past trips when the Outbox opens.
+/// pull to refresh, and about past trips when the Outbox or the Inbox opens.
 ///
 /// - **Released** (PRD §9.3): an answer with `holdReleasedAt` releases an
 ///   active trip held until its end, so the Blog tab opens the trip's page and
@@ -69,14 +69,14 @@ final class TripStateService {
     /// Asks once per launch about each of these trips, except the active
     /// trip and trips already known to be deleted, and marks the ones the
     /// server reports deleted. The Outbox calls it with the trips its events
-    /// name.
+    /// name, and the Inbox with those of its replies.
     func checkPastTrips(_ tripIds: Set<UUID>) async {
         let unasked = tripIds.subtracting(askedPastTrips)
             .filter { $0 != trips.activeTrip?.id && !trips.isDeleted($0) }
             .sorted { $0.uuidString < $1.uuidString }
         guard !unasked.isEmpty else { return }
         askedPastTrips.formUnion(unasked)
-        // A task of its own, so that leaving the Outbox does not cancel the requests.
+        // A task of its own, so that leaving the screen does not cancel the requests.
         await Task {
             for tripId in unasked {
                 if case .deleted? = try? await client.state(of: tripId) { tripDeleted(tripId) }

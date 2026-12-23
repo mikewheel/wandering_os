@@ -15,6 +15,8 @@ final class InboxDeletionTests: XCTestCase {
     private var status: Int? = 202
     /// Runs between a request and its answer.
     private var beforeAnswer: () -> Void = {}
+    /// Says what became of a trip on the website.
+    private let server = FakeTripServer()
 
     private var store: EventStore { fixture.store }
     private var trips: TripManager { fixture.trips }
@@ -36,6 +38,11 @@ final class InboxDeletionTests: XCTestCase {
                                  now: { [unowned self] in clock })
         inbox = InboxService(settings: fixture.settings, trips: trips, store: store, producer: producer,
                              defaults: fixture.defaults, file: file)
+    }
+
+    private func tripState() -> TripStateService {
+        TripStateService(trips: trips, client: server, tracking: NoTracking(), producer: producer,
+                         defaults: fixture.defaults)
     }
 
     /// Ends the running app and starts it again on the same phone.
@@ -117,16 +124,41 @@ final class InboxDeletionTests: XCTestCase {
         let question = ask("Kyoto")
         trips.endTrip()
         try receive([question, ask("No trip")].map(reply))
-        let server = FakeTripServer()
         server.answers[kyoto.id] = .success(.deleted)
-        let service = TripStateService(trips: trips, client: server, tracking: NoTracking(), producer: producer,
-                                       defaults: fixture.defaults)
 
-        await service.checkPastTrips([kyoto.id])
+        await tripState().checkPastTrips([kyoto.id])
 
         XCTAssertEqual(texts, ["Re: @bot No trip?"])
         XCTAssertEqual(try storedTexts(), ["Re: @bot No trip?"])
         XCTAssertTrue(question.isStored, "the trip's events stay on the phone")
+    }
+
+    /// After "Clear sent", and on a phone that was set up anew, no event names
+    /// the trip, so the Outbox does not ask about it.
+    func testTheInboxAsksAboutTheTripsOfItsReplies() async throws {
+        let kyoto = trips.startTrip(named: "Kyoto")
+        let question = ask("Kyoto")
+        trips.endTrip()
+        var unknown = reply(to: ask("Another phone's trip"))
+        let osaka = UUID()
+        unknown["tripId"] = osaka.uuidString.lowercased()
+        try receive([question, ask("No trip")].map(reply))
+        store.delete(question)
+        server.answers = [kyoto.id: .success(.deleted), osaka: .success(.deleted)]
+        let host = try ScreenHost()
+        defer { host.close() }
+
+        try await host.show(InboxView().environment(inbox).environment(store).environment(tripState()))
+        await host.settle(10) { texts.count == 1 }
+        XCTAssertEqual(server.asked, [kyoto.id])
+        XCTAssertEqual(texts, ["Re: @bot No trip?"])
+
+        // While the Inbox is open.
+        try receive([unknown])
+        await host.settle(10) { texts.count == 1 }
+        XCTAssertEqual(server.asked, [kyoto.id, osaka])
+        XCTAssertEqual(texts, ["Re: @bot No trip?"])
+        XCTAssertEqual(try storedTexts(), ["Re: @bot No trip?"])
     }
 
     // MARK: The question is deleted
