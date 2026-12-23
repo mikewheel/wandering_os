@@ -140,18 +140,49 @@ describe.skipIf(!dockerUp && !external)(
       await expectSameInBatches(tripId, received, blueprint)
     })
 
-    /** Kafka hands the events over in batches, in which fixes can be stored together (src/runs.ts). */
+    it.each([
+      ['after', 7, 6000],
+      ['before', 2, 7000],
+    ])('a late event that a replay sends again once a new one has taken the place %s it', async (where, minute, idBase) => {
+      const tripId = `test-splice-since-${where}`
+      const fixAt = (n: number, m: number): Blueprint => ({
+        id: eid(idBase + n),
+        type: 'location',
+        atSec: min(m),
+        lat: 37.78 + n * 0.001,
+        lon: -122.41 - n * 0.001,
+      })
+      const blueprint = [fixAt(1, 1), fixAt(2, 10), fixAt(3, 4), fixAt(4, minute)]
+      const [from, to, late, since] = blueprint.map((b, i) => toEnvelope(b, tripId, i))
+      const ports = h.makePorts()
+      for (const env of [from!, to!, late!]) await writeEnvelope(env, ports)
+      await resetForReplay(ports, tripId)
+      // The new event and the end of the gap take the fast path from the reset pointers.
+      for (const env of [from!, since!, to!, late!]) await writeEnvelope(env, ports)
+      await expectChains(tripId, blueprint)
+    })
+
+    /**
+     * Kafka hands the events over in batches, in which fixes can be stored
+     * together (src/runs.ts), also when a replay sends them to a graph that
+     * still holds the trip.
+     */
     const expectSameInBatches = async (tripId: string, received: Envelope[], blueprint: Blueprint[]) => {
       const deliver = async (size: number) => {
         await removeTrip(h.graph, tripId)
         const ports = h.makePorts()
-        await deliverInBatches(ports, received, size)
-        await expectChains(tripId, blueprint)
-        return {
+        const read = async () => ({
           graph: await readGraph(h.graph, tripId),
           state: await ports.ledger.getTripState(tripId),
           counts: [...ports.ledger.counts].sort(),
-        }
+        })
+        await deliverInBatches(ports, received, size)
+        await expectChains(tripId, blueprint)
+        const delivered = await read()
+        await resetForReplay(ports, tripId)
+        await deliverInBatches(ports, received, size)
+        expect([size, await read()]).toEqual([size, delivered])
+        return delivered
       }
       const oneByOne = await deliver(1)
       for (const size of [4, 9, 25]) expect([size, await deliver(size)]).toEqual([size, oneByOne])
