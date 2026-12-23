@@ -59,7 +59,7 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
    event in a task of its own and asks iOS for background time to finish it ([BackgroundTime.swift](BasicEventProducer/Core/BackgroundTime.swift)).
    The size of the attachment file on disk decides how it travels:
    - Up to 4 MiB, inside the produce request, through a background `URLSession` (`BackgroundUploader`). An attachment sent offline shows as
-     "Sending…" in the Outbox until the network returns.
+     "Sending…" in the Outbox until the network returns or you tap "Cancel upload".
    - Over 4 MiB, in two steps. The app asks `POST …/v1/uploads` for a link, and
      [AttachmentUploader](BasicEventProducer/Core/AttachmentUploader.swift) PUTs the file straight from disk to S3 in a second background
      session. When that upload succeeds, the event goes out naming the file's `uploadKey`, without the file. The Outbox and the event's detail
@@ -94,8 +94,10 @@ lowercase form the server and its logs use.
   At launch the app marks every event that was sending as failed, and an event whose upload is still running shows as sending again at the
   upload's next progress report. Force-quitting the app cancels the upload, and the next launch starts it again from the first byte. A failed
   produce request after a successful upload is retried without uploading the file again.
-- "Cancel upload" on the detail screen stops a file upload and marks the event failed. It waits for Send or "Send all", which upload the file
-  from the start. Deleting an event also cancels the upload of its file, whatever the size.
+- "Cancel upload" on the detail screen stops the upload of a file of any size, also one that waits for the network, and marks the event
+  failed. The event waits for Send or "Send all", which upload the file from the start under the same event id. An event that reads
+  "Interrupted — will retry" after a relaunch has the button too, because iOS may still hold its request. Deleting an event also cancels the
+  upload of its file.
 - Within a pass, the deletion of a trip goes first, and events whose file goes through an upload link come last, so a long upload does not
   hold back notes and photos.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
@@ -442,7 +444,7 @@ runtimes or none.
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
-| Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests`, `BackgroundUploaderTests` (cancelling an upload) |
+| Sending and resending, cancelling a file of up to 4 MiB | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests`, `BackgroundUploaderTests` (cancelling an upload) |
 | Files over 4 MiB: upload links, progress, cancelling | `LargeAttachmentTests` |
 | Edits, deletions | `EventRevisionTests`, `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |

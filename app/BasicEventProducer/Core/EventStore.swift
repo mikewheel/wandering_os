@@ -20,6 +20,9 @@ final class EventStore {
         case fixed(UUID?)
     }
 
+    /// "Last error" of an event that was being sent when the app ended.
+    static let interruptedMessage = "Interrupted — will retry"
+
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored let trips: TripManager
@@ -120,7 +123,7 @@ final class EventStore {
         guard !stuck.isEmpty else { return }
         for event in stuck {
             event.status = .failed
-            event.lastError = "Interrupted — will retry"
+            event.lastError = Self.interruptedMessage
         }
         save()
     }

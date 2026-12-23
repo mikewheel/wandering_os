@@ -371,10 +371,13 @@ final class EventProducer {
         event.attachmentUploadKey != nil || fileToUpload(for: event) != nil
     }
 
-    /// Whether the event is still uploading its file, which "Cancel upload" stops.
+    /// Whether "Cancel upload" can stop the event's file, which is on its way or
+    /// waits for the network. After a relaunch iOS may still hold the request of
+    /// an event that launch marked interrupted.
     func canCancelUpload(_ event: Event) -> Bool {
-        event.isStored && event.status == .sending && event.attachmentUploadKey == nil
-            && Self.fileToUpload(for: event) != nil
+        guard event.isStored, event.hasBlob, event.attachmentUploadKey == nil, store.maySend(event) else { return false }
+        return event.status == .sending
+            || (event.status == .failed && event.lastError == EventStore.interruptedMessage)
     }
 
     /// "Cancel upload": stops the upload, and leaves the event in the Outbox
@@ -392,7 +395,7 @@ final class EventProducer {
     /// Stops any upload of the event's file, inside the produce request or
     /// through a link. The app calls it as an event is removed from the phone.
     func stopUpload(of id: UUID) {
-        fileRequests[id]?.cancel()
+        fileRequests.removeValue(forKey: id)?.cancel()
         cancelRequest(id)
         uploader.cancel(eventID: id)
         uploadProgress[id] = nil
@@ -609,11 +612,16 @@ final class EventProducer {
         var remoteID: String?
         var uploadMissing = false
         var mayHaveArrived = true
+        var wasStopped = false
         do {
             let (request, body) = try buildRequest()
             let answer = Task { [transport] in try await transport(request, body, fileOf) }
             if let fileOf { fileRequests[fileOf] = answer }
-            defer { if let fileOf { fileRequests[fileOf] = nil } }
+            defer {
+                wasStopped = answer.isCancelled
+                // After a stop, the entry belongs to a request that a tap on Send has made since.
+                if let fileOf, !wasStopped { fileRequests[fileOf] = nil }
+            }
             let (data, response) = try await answer.value
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
             message = Self.errorMessage(from: data, statusCode: http.statusCode)
@@ -635,7 +643,7 @@ final class EventProducer {
         let remaining = events.filter(\.isStored)
         // Removed or stopped meanwhile (`stopUpload`), so the way the request
         // ended says nothing about the network or the server.
-        if outcome != .delivered, !remaining.contains(where: { $0.status == .sending }) { return .held }
+        if outcome != .delivered, wasStopped || !remaining.contains(where: { $0.status == .sending }) { return .held }
         if uploadMissing {
             // The next attempt uploads the file again.
             for event in remaining { event.attachmentUploadKey = nil }
@@ -669,6 +677,7 @@ final class EventProducer {
             event.status = .sent
             event.sentAt = now()
             event.lastError = nil
+            event.isRejected = false   // the answer can arrive just after "Cancel upload"
             event.attemptCount = 0
             if let remoteID { event.remoteID = remoteID }
             nextAttemptAt.removeValue(forKey: event.id)

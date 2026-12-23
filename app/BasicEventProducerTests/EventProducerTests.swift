@@ -28,6 +28,19 @@ final class EventProducerTests: XCTestCase {
                       now: { [unowned self] in clock })
     }
 
+    /// A producer whose requests with a file wait in `held`, as iOS keeps them
+    /// until the network returns.
+    private func makeProducer(holding held: HeldUploads) -> EventProducer {
+        EventProducer(settings: fixture.settings, store: store,
+                      network: { [unowned self] in network },
+                      transport: { [unowned self] _, body, fileOf in
+                          if let fileOf { try await held.wait(fileOf) }
+                          return try respond(to: body)
+                      },
+                      cancelRequest: { held.cancel($0) },
+                      now: { [unowned self] in clock })
+    }
+
     private func respond(to body: Data) throws -> (Data, URLResponse) {
         let envelopes = try Self.envelopes(in: body)
         requests.append(envelopes)
@@ -193,6 +206,126 @@ final class EventProducerTests: XCTestCase {
         await upload.value
     }
 
+    // MARK: Cancelling a photo that waits for the network
+
+    private func makePhoto() -> Event {
+        store.create(type: .photo, text: "Photo", blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+    }
+
+    func testAPhotoThatWaitsForTheNetworkCanBeCancelled() async {
+        let held = HeldUploads()
+        let producer = makeProducer(holding: held)
+        let photo = makePhoto()
+        store.create(type: .note, text: "Note")
+        XCTAssertFalse(producer.canCancelUpload(photo), "nothing is being sent yet")
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the photo waits for the network") { held.eventIDs == [photo.id] }
+        XCTAssertTrue(producer.canCancelUpload(photo))
+
+        producer.cancelUpload(photo)
+
+        XCTAssertEqual(held.eventIDs, [])
+        await pass.value
+        XCTAssertEqual(sentTexts(), ["Note"], "the pass goes on")
+        XCTAssertEqual(photo.status, .failed)
+        XCTAssertEqual(photo.lastError, EventProducer.uploadCancelledMessage)
+        XCTAssertFalse(producer.canCancelUpload(photo))
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(sentTexts(), ["Note"], "it waits for a tap on Send")
+
+        let send = Task { await producer.send(photo) }
+        await waitUntil("the photo waits for the network again") { held.eventIDs == [photo.id] }
+        held.networkReturns()
+        await send.value
+        XCTAssertEqual(sentTexts(), ["Note", "Photo"])
+        XCTAssertEqual(photo.status, .sent)
+    }
+
+    /// Launch marks the event failed, while iOS goes on holding the request.
+    func testAPhotoFromBeforeARelaunchCanBeCancelled() async {
+        let held = HeldUploads()
+        let photo = makePhoto()
+        let upload = makeProducer(holding: held).submit(photo)
+        await waitUntil("the photo waits for the network") { held.eventIDs == [photo.id] }
+        store.resetInterruptedSends()   // as at launch
+
+        let relaunched = makeProducer(holding: held)
+        XCTAssertTrue(relaunched.canCancelUpload(photo))
+        relaunched.cancelUpload(photo)
+
+        XCTAssertEqual(held.eventIDs, [])
+        await upload.value
+        XCTAssertFalse(relaunched.canCancelUpload(photo))
+        clock += RetryPolicy.maxDelay
+        await relaunched.resendDue()
+        XCTAssertEqual(requests.count, 0, "it waits for a tap on Send")
+    }
+
+    /// The server has the photo, and the cancel cuts off its answer. The server
+    /// knows a repeat by its id.
+    func testAPhotoCancelledAfterItReachedTheServerKeepsItsID() async {
+        let held = HeldUploads()
+        let producer = EventProducer(settings: fixture.settings, store: store,
+                                     network: { [unowned self] in network },
+                                     transport: { [unowned self] _, body, fileOf in
+                                         let answer = try respond(to: body)
+                                         try await held.wait(XCTUnwrap(fileOf))
+                                         return answer
+                                     },
+                                     cancelRequest: { held.cancel($0) },
+                                     now: { [unowned self] in clock })
+        let photo = makePhoto()
+        let first = producer.submit(photo)
+        await waitUntil("the server has the photo") { held.eventIDs == [photo.id] }
+        producer.cancelUpload(photo)
+        await first.value
+        XCTAssertEqual(photo.status, .failed)
+
+        let second = Task { await producer.send(photo) }
+        await waitUntil("the server has the photo again") { held.eventIDs == [photo.id] }
+        held.networkReturns()
+        await second.value
+        XCTAssertEqual(requests.flatMap { $0 }.map { $0["eventId"] as? String }, [photo.wireID, photo.wireID])
+        XCTAssertEqual(photo.status, .sent)
+    }
+
+    /// The system reports the end of a cancelled request a moment later. Until
+    /// then the server's answer can still arrive, and the owner can tap Send.
+    func testTheEndOfACancelledRequest() async {
+        var answers: [CheckedContinuation<Int, Error>] = []
+        let producer = EventProducer(settings: fixture.settings, store: store,
+                                     network: { [unowned self] in network },
+                                     transport: { _, _, _ in
+                                         let status = try await withCheckedThrowingContinuation { answers.append($0) }
+                                         return (Data("{}".utf8), HTTPURLResponse.stub(status))
+                                     },
+                                     cancelRequest: { _ in },
+                                     now: { [unowned self] in clock })
+        let answered = makePhoto()
+        let only = producer.submit(answered)
+        await waitUntil("the first photo is on its way") { answers.count == 1 }
+        producer.cancelUpload(answered)
+        answers[0].resume(returning: 202)
+        await only.value
+        XCTAssertEqual(answered.status, .sent)
+        XCTAssertFalse(answered.isRejected, "its screen would say that the server refused it")
+
+        let resent = makePhoto()
+        let first = producer.submit(resent)
+        await waitUntil("the second photo is on its way") { answers.count == 2 }
+        producer.cancelUpload(resent)
+        let second = Task { await producer.send(resent) }
+        await waitUntil("the second photo is on its way again") { answers.count == 3 }
+        answers[1].resume(throwing: URLError(.cancelled))
+        await first.value
+        XCTAssertEqual(resent.status, .sending, "the new request goes on")
+        XCTAssertTrue(producer.canCancelUpload(resent))
+        answers[2].resume(returning: 202)
+        await second.value
+        XCTAssertEqual(resent.status, .sent)
+    }
+
     // MARK: Batches
 
     func testOneBadFixDoesNotHoldBackItsBatch() async {
@@ -283,16 +416,9 @@ final class EventProducerTests: XCTestCase {
     /// the photo would be published after the owner had removed it.
     func testRemovingAnEventCancelsAnUploadThatWaitsForTheNetwork() async {
         let held = HeldUploads()
-        let producer = EventProducer(settings: fixture.settings, store: store,
-                                     network: { [unowned self] in network },
-                                     transport: { [unowned self] _, body, fileOf in
-                                         if let fileOf { try await held.wait(fileOf) }
-                                         return try respond(to: body)
-                                     },
-                                     cancelRequest: { held.cancel($0) },
-                                     now: { [unowned self] in clock })
+        let producer = makeProducer(holding: held)
         store.onRemove = { producer.stopUpload(of: $0) }
-        let photo = store.create(type: .photo, text: "Photo", blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+        let photo = makePhoto()
         let note = store.create(type: .note, text: "Note")
         let pass = Task { await producer.resendDue() }
         await waitUntil("the photo waits for the network") { held.eventIDs == [photo.id] }
