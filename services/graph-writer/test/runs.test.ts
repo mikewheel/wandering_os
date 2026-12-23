@@ -222,6 +222,17 @@ describe('what forms a run', () => {
     expect(counted('MERGE (p)-[:NEXT]->(d)')).toBe(1)
   })
 
+  it('the last fix, sent again without its graphed mark, is linked again before the new ones are appended to it', async () => {
+    const { handler, memory, transactions, runSizes } = start()
+    const last = fix(3)
+    await handler(kafkaBatch([fix(1), fix(2), last]))
+    memory.graphed.delete(last.eventId)
+    await handler(kafkaBatch([last, fix(4), fix(5)]))
+    expect(runSizes()).toEqual([3, 3, 3, 1, 2, 2])
+    const links = (statements: string[]) => statements.filter((cypher) => cypher.includes('MERGE (p)-[r:NEXT]->(n)')).length
+    expect(transactions.map(links)).toEqual([2, 1, 2])
+  })
+
   it('no fix of a deleted trip is written', async () => {
     const { handler, memory, transactions, lines } = start()
     await memory.recordTripDeleted(TRIP, at(0))

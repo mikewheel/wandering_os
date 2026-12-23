@@ -5,8 +5,9 @@ import { haversineMeters, type RunFn } from '@wos/shared'
  * event, `TRACK` over the events with coordinates, `FIRST`, and the day. An
  * event at the end of its trip is appended to the last ones, which the ledger
  * remembers. One that arrives late is spliced in between its neighbours in
- * the graph, alone or with others that have the same neighbours, and a moved
- * event is linked again the same way (revise.ts).
+ * the graph, alone or with others that have the same neighbours. A moved event
+ * (revise.ts), and the last event when it is sent again, are linked again the
+ * same way.
  *
  * The functions that return nothing issue their statements without waiting
  * for the answers (`GraphClient.transaction`).
@@ -39,14 +40,21 @@ export interface TripPointers {
  * The pointers an event moves. It becomes the last event, and the last located
  * one, when it is at or after the present one by `(t, seq)`, and the first
  * event when it is before the present one.
+ *
+ * The last event itself, sent again, does not move `lastEventId`, and is
+ * spliced in like a late one, because its links can be missing. On a replay
+ * into a kept graph, an edit or a delete takes the pointers from the graph
+ * (revise.ts), and they can name an event that the replay has yet to send and
+ * that is not linked to what has arrived meanwhile.
  */
 export function movedPointers(pointers: TripPointers, node: ChainNode): TripPointers {
   const { eventId, t, seq, geo } = node
   const moved: TripPointers = {}
   if (
-    pointers.lastEventT === undefined ||
-    t > pointers.lastEventT ||
-    (t === pointers.lastEventT && seq >= (pointers.lastEventSeq ?? ''))
+    eventId !== pointers.lastEventId &&
+    (pointers.lastEventT === undefined ||
+      t > pointers.lastEventT ||
+      (t === pointers.lastEventT && seq >= (pointers.lastEventSeq ?? '')))
   ) {
     moved.lastEventId = eventId
     moved.lastEventT = t
@@ -79,17 +87,15 @@ export function movedPointers(pointers: TripPointers, node: ChainNode): TripPoin
 /**
  * Append an event at the end of its trip: `NEXT` from the last event, and
  * `TRACK` from the last located one when it has coordinates. A trip's only
- * event is its `FIRST`. After a crash between the pointer write and
- * `graphedAt` the event is already the last one itself; its links are in the
- * graph, and one more would make it its own successor.
+ * event is its `FIRST`.
  */
 export function appendNode(run: RunFn, tripId: string, node: ChainNode, last: TripPointers): void {
   if (last.lastEventId === undefined) {
     mergeFirst(run, tripId, node.eventId)
-  } else if (last.lastEventId !== node.eventId) {
+  } else {
     link(run, 'NEXT', { eventId: last.lastEventId, t: last.lastEventT! }, node)
   }
-  if (node.geo && last.lastGeoEventId !== undefined && last.lastGeoEventId !== node.eventId) {
+  if (node.geo && last.lastGeoEventId !== undefined) {
     const lastFix = { lat: last.lastGeoLat!, lon: last.lastGeoLon! }
     link(run, 'TRACK', { eventId: last.lastGeoEventId, t: last.lastGeoEventT!, geo: lastFix }, node)
   }

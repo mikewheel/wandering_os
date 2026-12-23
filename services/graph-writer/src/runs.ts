@@ -107,7 +107,7 @@ async function lookUp(env: Envelope, ports: WriterPorts): Promise<KnownFix> {
   return { env, graphed, revised: revision !== undefined }
 }
 
-/** Whether the fix lies before the trip's last event. */
+/** Whether the fix lies before the trip's last event, or is that event, sent again. */
 const isLate = ({ moved }: RunStep): boolean => moved.lastEventId === undefined
 
 /** The pointers that the fixes move, taken together. */

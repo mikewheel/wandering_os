@@ -212,6 +212,8 @@ describe.skipIf(!dockerUp && !external)('runs of location fixes', () => {
     const start = event(0, 'trip_start', 0, { text: 'Drive' })
     const note = (n: number, minute: number) => event(n, 'note', minute, { text: `note ${n}` })
     const fixesAt = (first: number, minutes: number[]) => minutes.map((minute, i) => fix(first + i, minute))
+    const change = (n: number, target: number, type: 'event_edit' | 'event_delete', meta: object = {}) =>
+      event(n, type, 600, { meta: { targetEventId: eid(730_000 + target), ...meta } })
     /** The fixes before midnight carry two offsets, and their day keeps that of the first to arrive. */
     const overMidnight = Array.from({ length: 12 }, (_, i) =>
       fix(1 + i, MIDNIGHT - 7 + i, { tzOffsetMin: i < 4 ? PST : PDT }),
@@ -309,9 +311,37 @@ describe.skipIf(!dockerUp && !external)('runs of location fixes', () => {
       expect(await readAll(ports)).toEqual(want)
     })
 
+    it.each<[string, Envelope, Envelope]>([
+      ['a note was deleted, and a fix is the last event', change(60, 51, 'event_delete'), fix(20, 60)],
+      ['a note was deleted, and another is the last event', change(60, 51, 'event_delete'), note(52, 60)],
+      ['a note was moved, and a fix is the last event', change(60, 51, 'event_edit', { newCreatedAt: at(11) }), fix(20, 60)],
+    ])('a backlog that arrives during a replay into the kept graph: %s', async (_, revision, last) => {
+      const events = received([start, fix(1, 10), note(51, 12), revision, last, ...fixesAt(2, [20, 21, 22, 23]), fix(21, 61)])
+      const [kept, backlog, next] = [events.slice(0, 5), events.slice(5, 9), events[9]!]
+      const want = await oneByOne(events)
+      const ports = await emptyTrip()
+      await deliverInBatches(ports, kept, 1)
+      await resetForReplay(ports, TRIP)
+      await deliverInBatches(ports, [kept[0]!, ...backlog], 5)
+      // The delete or the edit, sent again, takes the pointers from the graph. They name the last event before it is sent again.
+      await deliverInBatches(ports, [...kept.slice(1), next], 5)
+      expect(await readGraph(h.graph, TRIP)).toEqual(want.graph)
+      expect(await ports.ledger.getTripState(TRIP)).toEqual(want.state)
+    })
+
+    it('the last fix, sent again without its graphed mark, ahead of late ones that belong right before it', async () => {
+      const events = received([start, fix(1, 1), fix(2, 20), fix(3, 12), fix(4, 11)])
+      const want = await oneByOne(events)
+      const ports = await emptyTrip()
+      await deliverInBatches(ports, events.slice(0, 3), 3)
+      ports.ledger.graphed.delete(events[2]!.eventId)
+      const { processed } = await deliverInBatches(ports, events.slice(2), 3)
+      expect(runsOf(processed)).toEqual([3])
+      // each delivery counts, which only a graphed mark prevents
+      expect({ ...(await readAll(ports)), counts: want.counts }).toEqual(want)
+    })
+
     it('an edited fix, a deleted one and one sent before, in the middle of a backlog', async () => {
-      const change = (n: number, target: number, type: 'event_edit' | 'event_delete', meta: object = {}) =>
-        event(n, type, 600, { meta: { targetEventId: eid(730_000 + target), ...meta } })
       const events = received([
         start,
         fix(1, 1),

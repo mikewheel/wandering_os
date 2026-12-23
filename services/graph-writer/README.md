@@ -63,6 +63,8 @@ Events are ordered by `t`, the device's `createdAt` in epoch milliseconds, or th
 
 It does this for `NEXT`, then for `TRACK` among located events. Late location fixes that belong between the same two events can go in [as one stretch](#runs-of-location-fixes). `FIRST` moves when the new event is the earliest. [src/anchors.ts](src/anchors.ts) then anchors an event without coordinates to its nearest fix, or lets a new fix take over the anchors of nearby events it is nearer to. A moved event is linked again with the same steps.
 
+The trip's last event, sent again, is spliced as well, because its links can be missing. On a replay into a kept graph, an edit or a delete takes the ledger's pointers from the graph, and they can name a last event that the replay has yet to send. Events that arrived since the replay began are not linked to it yet.
+
 **Days.** Every write files its event under its local day and puts that day between the trip's last day before it and first day after it. Nothing changes when the day is already there, so the writer does not have to know whether it is new.
 
 ## Round trips to the graph
@@ -72,7 +74,7 @@ The database can be on another continent, about 90 ms away, and a write takes as
 | Written | Round trips, with BEGIN and COMMIT |
 |---|---|
 | An event at the end of its trip, a stay, or an event without a trip | 3 |
-| A late event | 4 |
+| A late event, or the last one sent again | 4 |
 | A run of location fixes at the end of the trip, up to a whole batch | 3 |
 | A run of late location fixes, up to a whole batch | 4 |
 
@@ -214,8 +216,8 @@ The handler logs a `batch` line with every event id before it writes, `trip_dele
 
 | Crash point | Handling |
 |---|---|
-| After the graph commit, before `graphedAt` | On redelivery the event is already the head of the chain, so the fast path skips the edge writes and avoids a self-loop |
-| After a run commits, before every fix has its `graphedAt` | The pointers are written before any mark, so no fix counts as graphed that the chain does not know. The redelivery writes the fixes without a mark again, alone or in other runs. Those that the pointers have passed are spliced into the places they already have |
+| After the graph commit, before `graphedAt` | The redelivery writes the event again, with the same result. Once the pointers name it as the last event, it is spliced into the place it already has, so it is never linked to itself |
+| After a run commits, before every fix has its `graphedAt` | The pointers are written before any mark, so no fix counts as graphed that the chain does not know. The redelivery writes the fixes without a mark again, alone or in other runs. Those that the pointers have reached are spliced into the places they already have |
 | After the count, before `graphedAt` | The redelivery counts the event, or each fix of the run, again |
 | Between two statements on Neptune, which commits each on its own | Every statement can be repeated, and the redelivery issues them all again, those that place a new day included |
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
@@ -280,7 +282,7 @@ npm test --workspace services/graph-writer
 - The `*.int.test.ts` files need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs of the writer.
 - [test/splice.property.int.test.ts](test/splice.property.int.test.ts) inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is also delivered through the handler in batches of several sizes, and every delivery is replayed into the kept graph and checked again. A further case sends a late event again after a new one has taken the place next to it. Run it after any change to the splice.
-- [test/runs.int.test.ts](test/runs.int.test.ts) delivers a trip in batches of several sizes and compares its whole graph and its ledger with those of one event per batch: in eight orders of arrival over four days, with late backlogs in one gap and in several, with duplicates, with edits, deletes and stays around the fixes, with a `trip_delete` in the batch, and with crashes at every ledger write, of a run at the end of the trip and of a late one, followed by a redelivery with other batch boundaries. It also stores a run whose transaction the server asks to repeat, and new fixes that arrive during a replay into a kept graph, and checks that fixes without an offset, as the v0.1.0 app sends them, are filed under the trip's local day, in a run and one at a time.
+- [test/runs.int.test.ts](test/runs.int.test.ts) delivers a trip in batches of several sizes and compares its whole graph and its ledger with those of one event per batch: in eight orders of arrival over four days, with late backlogs in one gap and in several, with duplicates, with edits, deletes and stays around the fixes, with a `trip_delete` in the batch, and with crashes at every ledger write, of a run at the end of the trip and of a late one, followed by a redelivery with other batch boundaries. It also stores a run whose transaction the server asks to repeat, and new fixes that arrive during a replay into a kept graph, also when an edit or a delete has set the pointers from that graph, and checks that fixes without an offset, as the v0.1.0 app sends them, are filed under the trip's local day, in a run and one at a time.
 - [test/runs.test.ts](test/runs.test.ts) checks which fixes form a run, what a run writes to the ledger, its log lines, and what is forwarded when a record fails.
 - [test/round-trips.test.ts](test/round-trips.test.ts) counts the round trips of each kind of new event and of batches of location fixes, in order and late, with a stand-in graph that answers everything issued so far at once. It also checks that no statement that stores an event matches two unconnected nodes in one clause, which would lengthen its answer. Edits, moves and deletes are not counted.
 - [test/cut-short.int.test.ts](test/cut-short.int.test.ts) commits every statement on its own, as Neptune does, stops a write after each of them, delivers the batch again and compares the whole graph.
