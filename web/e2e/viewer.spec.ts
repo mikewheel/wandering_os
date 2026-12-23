@@ -137,7 +137,7 @@ test('owner mode: token unlocks insert-here; the dev-mode POST failure is visibl
   await dialog.getByRole('button', { name: 'Insert' }).click()
 
   // Fixtures/dev mode: no API behind it — the failure is shown, not swallowed.
-  await expect(dialog.getByRole('alert')).toContainText(/Couldn't reach the API/)
+  await expect(dialog.getByRole('alert')).toContainText(/^Insert: couldn't reach the API/)
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)
 })

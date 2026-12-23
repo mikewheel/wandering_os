@@ -264,17 +264,27 @@ function requestUrl(apiBase: string, path: string): string | null {
   }
 }
 
+/** What the page says after "failed:" about an answer that is not 2xx. `reason` is the API's own, else the status. */
+type Advice = (status: number, reason: string) => string
+
+/** Says where to fix a token the API refuses. */
+const tokenAdvice: Advice = (status, reason) =>
+  status === 401 || status === 403 ? `${reason}. Check the owner token in the gear menu.` : reason
+
 /**
  * Sends one request with the owner token, to the origin `apiBase` names, and
  * returns the JSON body of the answer. A failure throws an Error with a
- * message for the page; `failure` words the one for an answer that is not
- * 2xx, which is an `OwnerRequestError`. No message carries the token.
+ * message for the page. Once the request has gone out the message starts with
+ * `action`, as the page can show it apart from the button that was pressed.
+ * An answer that is not 2xx throws an `OwnerRequestError`, worded by
+ * `advice`. No message carries the token.
  */
 async function ownerRequest(
   opts: OwnerRequestOptions,
   path: string,
   init: { method: 'GET' | 'POST' | 'DELETE'; body?: FormData; cache?: RequestCache },
-  failure: (status: number, reason: string) => string,
+  action: string,
+  advice: Advice = (_status, reason) => reason,
 ): Promise<Record<string, unknown>> {
   const fetchImpl = opts.fetchImpl ?? fetch
   if (!opts.apiBase) {
@@ -299,9 +309,9 @@ async function ownerRequest(
       // out, so the API may have stored it.
       throw new Error(
         deadline.signal.aborted
-          ? `No answer from the API at ${opts.apiBase} in ${OWNER_REQUEST_TIMEOUT_MS / 1000} s — ` +
+          ? `${action}: no answer from the API at ${opts.apiBase} in ${OWNER_REQUEST_TIMEOUT_MS / 1000} s — ` +
               'the request may still have gone through, and trying again is safe.'
-          : `Couldn't reach the API at ${opts.apiBase} — if the request got through, trying again is safe.`,
+          : `${action}: couldn't reach the API at ${opts.apiBase} — if the request got through, trying again is safe.`,
       )
     }
     if (!res.ok) {
@@ -312,7 +322,7 @@ async function ownerRequest(
       } catch {
         // non-JSON error body — keep the status line
       }
-      throw new OwnerRequestError(failure(res.status, reason), res.status)
+      throw new OwnerRequestError(`${action} failed: ${advice(res.status, reason)}`, res.status)
     }
     try {
       const body: unknown = await res.json()
@@ -360,15 +370,17 @@ const VERBS: Record<OwnerEnvelope['type'], string> = {
  * dialogs render that error visibly instead of pretending.
  */
 export async function postEvent(opts: PostEventOptions): Promise<ProduceResult> {
-  const verb = VERBS[opts.envelope.type]
   const form = new FormData()
   form.append('event', JSON.stringify(opts.envelope))
-  return ownerRequest(opts, '/v1/produce', { method: 'POST', body: form }, (status, reason) => {
-    if (status === 401 || status === 403) return `${verb} failed: ${reason}. Check the owner token in the gear menu.`
+  return ownerRequest(
+    opts,
+    '/v1/produce',
+    { method: 'POST', body: form },
+    VERBS[opts.envelope.type],
     // The produce function's own 500 text mentions an outbox, which the page does not have.
-    if (status >= 500) return `${verb} failed: HTTP ${status} from the server. Trying again is safe.`
-    return `${verb} failed: ${reason}`
-  })
+    (status, reason) =>
+      status >= 500 ? `HTTP ${status} from the server. Trying again is safe.` : tokenAdvice(status, reason),
+  )
 }
 
 export interface PostInsertOptions extends PostEventOptions {
@@ -400,7 +412,7 @@ async function tripAdmin(
   path: string,
   verb: string,
 ): Promise<TripAdminResult> {
-  return ownerRequest(opts, path, { method }, (_status, reason) => `${verb} failed: ${reason}`)
+  return ownerRequest(opts, path, { method }, verb)
 }
 
 /**
@@ -469,11 +481,7 @@ function ownerTripOf(row: unknown): OwnerTrip | null {
  * whose status is 401 or 403.
  */
 export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip[]> {
-  const body = await ownerRequest(opts, '/v1/trips', { method: 'GET', cache: 'no-store' }, (status, reason) =>
-    status === 401 || status === 403
-      ? `Trip list failed: ${reason}. Check the owner token in the gear menu.`
-      : `Trip list failed: ${reason}`,
-  )
+  const body = await ownerRequest(opts, '/v1/trips', { method: 'GET', cache: 'no-store' }, 'Trip list', tokenAdvice)
   if (!Array.isArray(body.trips)) throw new Error('Trip list failed: the API sent no list of trips')
   return body.trips.flatMap((row: unknown) => ownerTripOf(row) ?? [])
 }
@@ -504,7 +512,7 @@ export async function requestTrip(opts: TripAdminOptions): Promise<OwnerTrip> {
     opts,
     `/v1/trips/${encodeURIComponent(opts.tripId)}`,
     { method: 'GET', cache: 'no-store' },
-    (_status, reason) => `Reading the trip failed: ${reason}`,
+    'Reading the trip',
   )
   const trip = ownerTripOf(body)
   if (!trip) throw new Error('Reading the trip failed: the API sent no trip')
@@ -554,14 +562,9 @@ export async function requestEvent(opts: RequestEventOptions): Promise<OwnerEven
     opts,
     `/v1/events/${encodeURIComponent(opts.eventId)}`,
     { method: 'GET', cache: 'no-store' },
-    (status, reason) => {
-      if (status === 401 || status === 403) {
-        return `Loading the text failed: ${reason}. Check the owner token in the gear menu.`
-      }
-      // the archiver stores an event seconds after the API accepts it
-      if (status === 409) return `Loading the text failed: ${reason}. Try again in a minute.`
-      return `Loading the text failed: ${reason}`
-    },
+    'Loading the text',
+    // the archiver stores an event seconds after the API accepts it
+    (status, reason) => (status === 409 ? `${reason}. Try again in a minute.` : tokenAdvice(status, reason)),
   )
   const event = ownerEventOf(body)
   if (!event) throw new Error('Loading the text failed: the API sent no event')

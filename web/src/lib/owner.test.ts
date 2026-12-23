@@ -141,7 +141,7 @@ describe('postInsert', () => {
     })
     await expect(
       postInsert({ apiBase: 'https://api.example.com', token: 't', envelope, fetchImpl }),
-    ).rejects.toThrow(/Couldn't reach the API/)
+    ).rejects.toThrow(/^Insert: couldn't reach the API/)
   })
 })
 
@@ -470,13 +470,13 @@ describe('postEvent', () => {
     },
   )
 
-  it('says a retry is safe when the API cannot be reached, since the request may have got through', async () => {
+  it('names the action and says a retry is safe when the API cannot be reached, since the request may have got through', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => {
       throw new TypeError('fetch failed')
     })
     const failure = await messageOf(postEvent({ apiBase, token: TOKEN, envelope: removal, fetchImpl }))
     expect(failure).toBe(
-      "Couldn't reach the API at https://api.example.com — if the request got through, trying again is safe.",
+      "Delete: couldn't reach the API at https://api.example.com — if the request got through, trying again is safe.",
     )
     expect(failure).not.toContain(TOKEN)
   })
@@ -501,7 +501,7 @@ describe('postEvent', () => {
       expect(outcome).toBe('pending')
       await vi.advanceTimersByTimeAsync(1)
       expect((outcome as Error).message).toBe(
-        'No answer from the API at https://api.example.com in 35 s — the request may still have gone through, and trying again is safe.',
+        'Edit: no answer from the API at https://api.example.com in 35 s — the request may still have gone through, and trying again is safe.',
       )
       await run
       expect(vi.getTimerCount()).toBe(0)
@@ -582,7 +582,8 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
     const fetchImpl = vi.fn(async () => {
       throw new TypeError('fetch failed')
     })
-    await expect(requestUnpublish({ ...opts, fetchImpl })).rejects.toThrow(/Couldn't reach the API/)
+    await expect(requestPublish({ ...opts, fetchImpl })).rejects.toThrow(/^Publish: couldn't reach the API/)
+    await expect(requestUnpublish({ ...opts, fetchImpl })).rejects.toThrow(/^Unpublish: couldn't reach the API/)
   })
 
   it('gives up after 35 s without an answer, and says the request may have gone through', async () => {
@@ -607,7 +608,7 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
       await vi.advanceTimersByTimeAsync(1)
       expect(outcome).toBeInstanceOf(Error)
       expect((outcome as Error).message).toBe(
-        'No answer from the API at https://api.example.com/ in 35 s — the request may still have gone through, and trying again is safe.',
+        'Unpublish: no answer from the API at https://api.example.com/ in 35 s — the request may still have gone through, and trying again is safe.',
       )
       await run
     } finally {
@@ -749,7 +750,7 @@ describe('requestTrips (the owner trip list)', () => {
     await expect(requestTrips({ ...opts, apiBase: '', fetchImpl })).rejects.toThrow(/No API endpoint/)
     expect(fetchImpl).not.toHaveBeenCalled()
     const offline = await requestTrips({ ...opts, fetchImpl }).catch((err: unknown) => err)
-    expect((offline as Error).message).toMatch(/Couldn't reach the API/)
+    expect((offline as Error).message).toMatch(/^Trip list: couldn't reach the API/)
     expect(offline).not.toBeInstanceOf(OwnerRequestError)
   })
 })
@@ -816,6 +817,13 @@ describe('requestEvent (one event\'s current text)', () => {
     expect(await messageOf(requestEvent({ ...opts, fetchImpl: answer({ error: `no event ${STRAY_ID}` }, 404) }))).toBe(
       `Loading the text failed: no event ${STRAY_ID}`,
     )
+  })
+
+  it('names what it was loading when the API cannot be reached', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    })
+    expect(await messageOf(requestEvent({ ...opts, fetchImpl }))).toMatch(/^Loading the text: couldn't reach the API/)
   })
 })
 

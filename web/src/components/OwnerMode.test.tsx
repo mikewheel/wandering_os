@@ -449,7 +449,7 @@ describe('TripAdminActions: Delete trip', () => {
 
     await act(async () => fireEvent.click(confirm()))
     expect(within(deleteDialog()).getByRole('alert').textContent).toBe(
-      `Couldn't reach the API at ${API} — if the request got through, trying again is safe.`,
+      `Delete: couldn't reach the API at ${API} — if the request got through, trying again is safe.`,
     )
 
     // Closing and opening the dialog again keeps the envelope too.
@@ -781,7 +781,7 @@ describe('InsertComposer', () => {
     await act(async () => fireEvent.click(insertButton()))
 
     expect(screen.getByRole('alert').textContent).toBe(
-      `Couldn't reach the API at ${API} — if the request got through, trying again is safe.`,
+      `Insert: couldn't reach the API at ${API} — if the request got through, trying again is safe.`,
     )
     expect(noteField().value).toBe('The missing quarter hour')
     expect(onAccepted).not.toHaveBeenCalled()
