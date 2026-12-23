@@ -219,6 +219,22 @@ describe('idempotency (PRD §5.4 step 4) + produce-repair', () => {
     expect(produced).toBe(true)
   })
 
+  it('finds the row that an overlapping request has only just written', async () => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) throw conditionalFailure()
+      return {}
+    })
+    // a replica that lags behind answers a read without ConsistentRead
+    ddbMock.on(GetCommand).callsFake((input) =>
+      input.ConsistentRead ? { Item: { status: 'produced', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' } } : {},
+    )
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
+    const result = await createProduceHandler(deps)(post(body))
+    expect(parseBody(result)).toMatchObject({ duplicate: true, seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' })
+    expect(sent).toHaveLength(0)
+  })
+
   describe('a v0.1.0 event repeated after another trip became the active one', () => {
     const EVENT_ID = 'e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c'
     const repeatOf = async (row: Record<string, unknown>) => {

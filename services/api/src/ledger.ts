@@ -129,7 +129,12 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
       } catch (err) {
         if (err instanceof Error && err.name === 'ConditionalCheckFailedException') {
           const existing = await ddb.send(
-            new GetCommand({ TableName: table, Key: { pk: `EV#${env.eventId}`, sk: 'META' } }),
+            new GetCommand({
+              TableName: table,
+              Key: { pk: `EV#${env.eventId}`, sk: 'META' },
+              // an overlapping request may have written the row a moment ago
+              ConsistentRead: true,
+            }),
           )
           const { seq, receivedAt, tripId } = (existing.Item ?? {}) as Receipt
           const receipt: Receipt = { seq, receivedAt, tripId }
