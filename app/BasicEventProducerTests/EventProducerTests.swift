@@ -691,4 +691,38 @@ final class EventProducerTests: XCTestCase {
         await producer.resendDue()
         XCTAssertEqual(video.status, .sent)
     }
+
+    func testACancelledPhotoSentOnCellularGoesOutOnWiFi() async {
+        await cancelThenSendOnCellular { await $0.send($1) }
+    }
+
+    func testSendAllOnCellularSendsACancelledPhotoOnWiFi() async {
+        await cancelThenSendOnCellular { producer, _ in await producer.flushPending() }
+    }
+
+    /// After a cancel only a tap sends the photo. A tap without Wi-Fi asks for
+    /// it to go out on Wi-Fi.
+    private func cancelThenSendOnCellular(with tap: (EventProducer, Event) async -> Void) async {
+        fixture.settings.wifiOnlyLargeAttachments = true
+        let held = HeldUploads()
+        let producer = makeProducer(holding: held)
+        let photo = makePhoto()
+        photo.blobByteCount = ResendPolicy.wifiOnlyThresholdBytes + 1
+        let upload = producer.submit(photo)
+        await waitUntil("the photo is on its way") { held.eventIDs == [photo.id] }
+        network.isExpensive = true
+        producer.cancelUpload(photo)
+        await upload.value
+
+        await tap(producer, photo)
+        XCTAssertEqual(photo.status, .pending)
+        XCTAssertFalse(photo.isRejected, "its screen would say that the server refused it")
+
+        network.isExpensive = false
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the photo goes out on Wi-Fi") { held.eventIDs == [photo.id] }
+        held.networkReturns()
+        await pass.value
+        XCTAssertEqual(photo.status, .sent)
+    }
 }

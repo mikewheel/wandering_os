@@ -605,10 +605,14 @@ final class EventProducer {
         return .rejected
     }
 
+    /// Leaves events waiting for an endpoint, the network or Wi-Fi. A refused
+    /// or cancelled event comes here only through a tap, which asks for it to
+    /// be sent once it can.
     private func hold(_ events: [Event], reason: String) -> Outcome {
         for event in events {
             event.status = .pending
             event.lastError = reason
+            event.isRejected = false
         }
         store.save()
         return .held
