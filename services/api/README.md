@@ -293,7 +293,7 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/trips -H "Authorization: Bearer
 
 The response carries no other field of the ledger row.
 
-**`GET /v1/trips/{tripId}`** returns the same object for one trip. It reads the row with a consistent read, so a release made a moment earlier shows. A trip without `startedAt` answers `404`, and a deleted trip `410 this trip was deleted`. The app asks it about the active trip and about the trips its Outbox holds, to learn that the owner released or deleted one on the website ([app/README.md](../../app/README.md#a-trip-released-or-deleted-on-the-website)). The website asks it about the trip on the page: the owner's gear when its panel opens and before Re-publish publishes, and a hidden trip's page when it opens.
+**`GET /v1/trips/{tripId}`** returns the same object for one trip. It reads the row with a consistent read, so a release made a moment earlier shows. A trip without `startedAt` answers `404`, and a deleted trip `410 this trip was deleted`. The app asks it about the active trip and about the trips that the events in its Outbox and the replies in its Inbox name, to learn that the owner released or deleted one on the website ([app/README.md](../../app/README.md#a-trip-released-or-deleted-on-the-website)). The website asks it about the trip on the page: the owner's gear when its panel opens and before Re-publish publishes, and a hidden trip's page when it opens.
 
 **Cost.** The list reads the ledger with a paginated `Scan` ([`readTripStates`](../shared/README.md#reading-every-trip)). DynamoDB reads and bills the whole table before the filter keeps the `STATE` rows, and the table gains a row per event, so each request costs more as events arrive.
 

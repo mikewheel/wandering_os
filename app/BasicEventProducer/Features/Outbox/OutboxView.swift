@@ -48,10 +48,7 @@ struct OutboxView: View {
                                 Section {
                                     ForEach(group.active) { row in
                                         rowLink(row)
-                                    }
-                                    .onDelete { offsets in
-                                        pendingDeletion = PendingDeletion(
-                                            OutboxSectioning.events(at: offsets, in: group.active))
+                                            .swipeActions { askButton("Delete", OutboxSectioning.events(of: row)) }
                                     }
                                 } header: {
                                     HStack {
@@ -81,8 +78,12 @@ struct OutboxView: View {
                         Text("\(pendingCount) pending")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            // The bar offers it no more room than a round button has.
+                            .fixedSize()
                     }
                 }
+                // The glass would make the text look like a button.
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(action: { Task { await producer.flushPending() } }) {
                         if producer.isFlushing {
@@ -117,8 +118,8 @@ struct OutboxView: View {
         // pushes within the stack, so opening a session detail keeps the
         // expansion and only a fresh visit starts collapsed (PRD §4.1).
         .onAppear { expandedSent = openSections }
-        // Once per launch for each trip, so a trip deleted on another device is marked.
-        .task { await tripState.checkPastTrips(Set(events.compactMap(\.tripId))) }
+        // So that a trip deleted on another device is marked.
+        .task { await tripState.checkPastTrips(Set(events.compactMap(\.tripId)), for: .outbox) }
     }
 
     private var captures: [Event] { OutboxContents.captures(in: events, deletedTrips: trips.deletedTripIDs) }
@@ -129,14 +130,17 @@ struct OutboxView: View {
         Section("Edits and deletions") {
             ForEach(changes) { change in
                 NavigationLink { EventDetailView(event: change) } label: { EventRow(event: change) }
-                    // `onDelete` takes the row off the list before the question is
-                    // answered, and the only row of a section then stays away.
-                    .swipeActions {
-                        Button("Discard", systemImage: "trash") { pendingDeletion = PendingDeletion([change]) }
-                            .tint(.red)
-                    }
+                    .swipeActions { askButton("Discard", [change]) }
             }
         }
+    }
+
+    /// The button behind a swipe that asks before it removes the row's events.
+    /// `onDelete` would take the row off the list before the answer, and the
+    /// only row of a section would then stay away after Cancel.
+    private func askButton(_ title: String, _ events: [Event]) -> some View {
+        Button(title, systemImage: "trash") { pendingDeletion = PendingDeletion(events) }
+            .tint(.red)
     }
 
     private var pendingCount: Int { OutboxContents.pendingCount(in: events, deletedTrips: trips.deletedTripIDs) }
