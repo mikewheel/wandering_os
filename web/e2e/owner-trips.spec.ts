@@ -1,11 +1,12 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import { CONFIRM_DELAY_MS } from '../src/components/ConfirmDialog'
 import { expect, test } from './harness'
 
 /**
  * The homepage in owner mode (PRD §9.7). With the owner token stored, the
  * atlas lists the trips friends do not see, from `GET /v1/trips` on the API
- * mocked at `/mock-api`, and each offers Re-publish. A visitor's homepage
- * sends the API nothing.
+ * mocked at `/mock-api`, and each offers Re-publish, which asks first for a
+ * held trip. A visitor's homepage sends the API nothing.
  */
 
 const HELD = {
@@ -65,6 +66,17 @@ async function mockApi(page: Page): Promise<ApiCall[]> {
   return calls
 }
 
+/** The held trip's row in the list. */
+const heldRow = (page: Page): Locator =>
+  page.getByRole('region', { name: 'Hidden and held trips' }).getByRole('listitem').filter({ hasText: HELD.name })
+const heldQuestion = (page: Page): Locator => page.getByRole('alertdialog', { name: `Publish ${HELD.name} now?` })
+const HELD_PUBLISH: ApiCall = {
+  method: 'POST',
+  path: `/mock-api/v1/trips/${HELD.tripId}/publish`,
+  authorization: 'Bearer owner-secret',
+}
+const sent = (calls: ApiCall[]): ApiCall[] => calls.filter((call) => call.method !== 'GET')
+
 test.beforeEach(async ({ page }) => {
   // The sample live trip has fixed dates; a trip silent for 6 h is not live.
   await page.clock.setFixedTime(new Date('2026-07-02T16:45:41.886Z'))
@@ -105,8 +117,62 @@ test('the owner sees the hidden and held trips under the map, and re-publishes o
   ])
 })
 
+test('Re-publish of a held trip asks first, and Cancel sends nothing', async ({ page }) => {
+  const calls = await mockApi(page)
+  await page.goto('/?api=/mock-api&token=owner-secret')
+  const republish = heldRow(page).getByRole('button', { name: 'Re-publish' })
+  const dialog = heldQuestion(page)
+
+  await republish.click()
+  await expect(dialog).toContainText('It will show on the site while it is live.')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(republish).toBeFocused()
+  expect(sent(calls)).toEqual([])
+
+  await republish.click()
+  await dialog.getByRole('button', { name: 'Publish now' }).click()
+  await expect(heldRow(page).getByRole('status')).toHaveText('Re-publish accepted. The trip is being published.')
+  await expect(dialog).toHaveCount(0)
+  expect(sent(calls)).toEqual([HELD_PUBLISH])
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 } })
+
+  test('a double-tap on Re-publish of a held trip leaves the question open and sends nothing', async ({ page }) => {
+    const calls = await mockApi(page)
+    await page.goto('/?api=/mock-api&token=owner-secret')
+    const republish = heldRow(page).getByRole('button', { name: 'Re-publish' })
+    const dialog = heldQuestion(page)
+    const publishNow = dialog.getByRole('button', { name: 'Publish now' })
+
+    // Scroll until the question opens with its confirm button over the button that asks.
+    await republish.click()
+    const over = (await publishNow.boundingBox())!
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toHaveCount(0)
+    const under = (await republish.boundingBox())!
+    await page.evaluate((by) => window.scrollBy(0, by), under.y - over.y)
+    const shared = over.x + over.width - under.x
+    expect(shared).toBeGreaterThan(2)
+    const x = under.x + shared / 2
+    const y = over.y + over.height / 2
+
+    // The page's clock stands still, so the second tap comes in time on a slow machine too.
+    await page.clock.pauseAt(new Date('2026-07-02T16:50:00.000Z'))
+    await page.mouse.click(x, y)
+    await expect(dialog).toBeVisible()
+    await page.mouse.click(x, y)
+    await page.clock.runFor(CONFIRM_DELAY_MS)
+    await expect(publishNow).toBeEnabled()
+    expect(sent(calls)).toEqual([])
+
+    // A tap at the same place, once the button takes presses, publishes the trip.
+    await page.mouse.click(x, y)
+    await expect(dialog).toHaveCount(0)
+    expect(sent(calls)).toEqual([HELD_PUBLISH])
+  })
 
   test('the list sits between the map and the published trips, and its links and Re-publish are 44 px high', async ({
     page,

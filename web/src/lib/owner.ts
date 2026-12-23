@@ -424,3 +424,11 @@ export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip
   if (!Array.isArray(body.trips)) throw new Error('Trip list failed: the API sent no list of trips')
   return body.trips.flatMap((row: unknown) => ownerTripOf(row) ?? [])
 }
+
+/**
+ * Whether Re-publish asks first, because it may put the trip on the site
+ * while it is live: true unless the trip is hidden and has ended. The API
+ * reads a trip that is both hidden and held as hidden.
+ */
+export const publishNeedsConfirm = (trip: OwnerTrip): boolean =>
+  !(trip.withheld === 'hidden' && trip.status === 'archived')

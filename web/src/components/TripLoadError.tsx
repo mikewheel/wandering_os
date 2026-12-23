@@ -4,6 +4,8 @@ import { loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './
 
 const OWNER_TEXT =
   'If you unpublished this trip, Re-publish brings it back. It also publishes a trip that has no page yet.'
+/** The screen does not know whether the trip is held. */
+const PUBLISH_BODY = 'If it is held until it ends, it will show on the site while it is live.'
 const WAITING = 'Re-publish accepted. The trip shows here as soon as its page is ready.'
 const GAVE_UP =
   `The trip has not come back after ${Math.round(REPUBLISH_WAIT_MS / 60_000)} minutes. ` +
@@ -30,8 +32,9 @@ export interface TripLoadErrorProps {
  * - A visitor sees the failure and the owner gear, where an owner can paste
  *   a token.
  * - With a token stored and an API base, the owner also gets Re-publish for
- *   the trip. Once the API accepts it, the screen calls `reload`, which shows
- *   the trip, at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
+ *   the trip, which asks first, because the trip may be held until it ends.
+ *   Once the API accepts it, the screen calls `reload`, which shows the trip,
+ *   at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
  *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers
  *   Try again, which starts the looks over without another publish: a trip
  *   with many photos can still be publishing, and Lambda retries a failed
@@ -145,6 +148,8 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
         apiBase={apiBase}
         token={token}
         offerUnpublish={false}
+        confirmPublish
+        publishBody={PUBLISH_BODY}
         onPublish={onPublish}
       />
       <p className="load-error-status" role="status" data-testid="republish-status">

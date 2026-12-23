@@ -8,6 +8,7 @@ import {
   OwnerRequestError,
   postEvent,
   postInsert,
+  publishNeedsConfirm,
   requestPublish,
   requestTrips,
   requestUnpublish,
@@ -680,6 +681,30 @@ describe('requestTrips (the owner trip list)', () => {
     const offline = await requestTrips({ ...opts, fetchImpl }).catch((err: unknown) => err)
     expect((offline as Error).message).toMatch(/Couldn't reach the API/)
     expect(offline).not.toBeInstanceOf(OwnerRequestError)
+  })
+})
+
+describe('publishNeedsConfirm', () => {
+  const trip = (over: Partial<OwnerTrip>): OwnerTrip => ({
+    tripId: 't1',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: null,
+    holdReleasedAt: null,
+    ...over,
+  })
+
+  it('asks before a Re-publish unless the trip is hidden and has ended', () => {
+    const ended = { status: 'archived', endedAt: '2026-12-20T09:00:00.000Z' } as const
+    expect(publishNeedsConfirm(trip({ ...ended, withheld: 'hidden' }))).toBe(false)
+    expect(publishNeedsConfirm(trip({ withheld: 'held' }))).toBe(true)
+    // the API reads a trip that is both hidden and held as hidden
+    expect(publishNeedsConfirm(trip({ withheld: 'hidden' }))).toBe(true)
+    // an imported trip is archived from its start; a hold still keeps it
+    expect(publishNeedsConfirm(trip({ ...ended, withheld: 'held' }))).toBe(true)
+    expect(publishNeedsConfirm(trip({ withheld: null }))).toBe(true)
   })
 })
 

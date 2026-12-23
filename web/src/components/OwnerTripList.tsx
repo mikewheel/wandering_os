@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatDateRange } from '../lib/format'
-import { OwnerRequestError, requestTrips, type OwnerTrip } from '../lib/owner'
+import { OwnerRequestError, publishNeedsConfirm, requestTrips, type OwnerTrip } from '../lib/owner'
 import { TripAdminActions } from './OwnerMode'
 
 /** How often the list is asked for again while it polls, as the atlas does. */
@@ -56,6 +56,10 @@ function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTri
  *   trip. The note stays until an answer to a request sent after the
  *   acceptance. A refused Re-publish shows the API's error in the row until
  *   the next press.
+ * - Re-publish of a trip that may be held until it ends asks first, because
+ *   the trip then shows on the site while it is live. Only a hidden trip that
+ *   has ended publishes with one press: the API reads a trip that is both
+ *   hidden and held as hidden.
  * - The section's status line names the trips that the last answer no longer
  *   withholds. Once the section has shown, it stays when its last trip
  *   leaves, and says no trip is hidden or held.
@@ -188,9 +192,11 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
                   </span>
                   <TripAdminActions
                     tripId={trip.tripId}
+                    tripName={trip.name}
                     apiBase={apiBase}
                     token={token}
                     offerUnpublish={false}
+                    confirmPublish={publishNeedsConfirm(trip)}
                     onPublish={onPublish(trip.tripId)}
                     describedBy={nameId}
                   />

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatDateRange } from '../lib/format'
 import type { OwnerTrip } from '../lib/owner'
+import { waitToConfirm } from '../test-confirm'
 import { OWNER_LIST_POLL_MS, OwnerTripList } from './OwnerTripList'
 
 const API = 'https://api.example.com'
@@ -274,12 +275,12 @@ describe('OwnerTripList', () => {
   it('clears the note of a row when its Re-publish is pressed again', async () => {
     publishAnswer = { status: 500, body: { error: 'internal error' } }
     await renderList()
-    await republish('Lisbon')
-    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('Publish failed: internal error')
+    await republish('SF · Jul 2026')
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe('Publish failed: internal error')
 
     publishAnswer = { status: 202, body: { status: 'publishing' } }
-    await republish('Lisbon')
-    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
+    await republish('SF · Jul 2026')
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe(ACCEPTED)
   })
 
   it('asks for the list every 30 s while `poll` is set, and keeps the list it has when a request fails', async () => {
@@ -357,5 +358,48 @@ describe('OwnerTripList', () => {
 
     await advance(5 * OWNER_LIST_POLL_MS)
     expect(listCalls()).toHaveLength(1)
+  })
+})
+
+describe('OwnerTripList: a held trip', () => {
+  const publishDialog = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
+
+  it('asks before Re-publish, and Cancel sends nothing', async () => {
+    await renderList()
+    fireEvent.click(republishButton('Lisbon'))
+
+    expect(publishDialog('Lisbon').textContent).toContain('It will show on the site while it is live.')
+    fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(publishCalls()).toEqual([])
+    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('')
+    expect(document.activeElement).toBe(republishButton('Lisbon'))
+  })
+
+  it('publishes once the owner confirms, and says the trip is being published', async () => {
+    await renderList()
+    fireEvent.click(republishButton('Lisbon'))
+    waitToConfirm()
+    await act(async () => fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Publish now' })))
+
+    expect(publishCalls().map(([url]) => url)).toEqual([`${API}/v1/trips/lisbon-dec-2026/publish`])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
+  })
+
+  it('asks before Re-publish of a hidden trip that is still live, which can be held as well', async () => {
+    listAnswer = { trips: [{ ...HIDDEN, status: 'live', endedAt: null }] }
+    await renderList()
+    fireEvent.click(republishButton('SF · Jul 2026'))
+
+    expect(publishDialog('SF · Jul 2026')).toBeTruthy()
+    expect(publishCalls()).toEqual([])
+  })
+
+  it('re-publishes a hidden trip that has ended with one press', async () => {
+    await renderList()
+    await republish('SF · Jul 2026')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(publishCalls()).toHaveLength(1)
   })
 })
