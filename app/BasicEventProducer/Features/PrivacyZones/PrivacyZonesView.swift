@@ -81,7 +81,7 @@ struct PrivacyZonesView: View {
                 Button("The list is complete") { zoneStore.confirmList() }
             }
         } footer: {
-            Text("Until then location tracking stays off, and captures are saved without a place.")
+            Text("Until then location tracking stays off, and captures are saved without a place. Turn tracking on again afterwards.")
         }
     }
 
@@ -187,12 +187,12 @@ extension PrivacyZoneStore.Gap {
         let cause = "This phone could not read all of its privacy zones."
         switch self {
         case .unread:
-            return cause + " They are back once a sync has brought every zone."
+            return cause + " They are back once a sync has brought every zone. If this message stays after a sync, update the app."
         case .lost(let changes) where changes.isEmpty:
             return cause + " Some may be missing from the list below. Add them again, then tap “The list is complete”."
         case .lost(let changes):
             let names = changes.map { $0.name ?? "a new zone" }.joined(separator: ", ")
-            return cause + " Changes that had not synced are lost: \(names). Make them again, then tap “The list is complete”."
+            return cause + " Changes that had not synced are lost: \(names). Make them again, add any other zone that is missing from the list below, then tap “The list is complete”."
         }
     }
 }

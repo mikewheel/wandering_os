@@ -163,6 +163,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The Location screen shows only why its own request for a position failed, and clears that at the next tap. When the phone could not read a privacy zone, the Privacy zones screen says to turn tracking on again afterwards
 - 2026-12-23 · While the phone cannot read one of its privacy zones, no position is saved: tracking, single locations, trip markers and the places of captures wait, and the Privacy zones screen names what to check
 - 2026-12-23 · The phone shows the text, time and place that an event has after an edit on the website, and an edit on the phone starts from them. An edit that the server refuses is taken back on the phone
 - 2026-12-23 · The website's Content-Security-Policy lets the map start its workers only from the site's own files. `blob:` workers, which MapLibre 5 needed, are blocked

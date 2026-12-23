@@ -217,6 +217,8 @@ final class EventStateScreenTests: XCTestCase {
         try await host.show(NavigationStack {
             StreamSessionDetailView(session: StreamSessionGroup(id: "session", events: fixes))
         })
+        // Below the map and the session's figures.
+        try await host.scroll(to: IndexPath(item: 1, section: 2))
         let saysSo = await host.says("Deleted on the website")
         XCTAssertTrue(saysSo)
         XCTAssertEqual(labels(containing: "Deleted on the website").count, 1)

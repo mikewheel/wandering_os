@@ -254,7 +254,8 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
 | The app may no longer use the location | Off, and the Location screen says why |
 | [Privacy zones may be missing on the phone](#zones-the-phone-cannot-read) | Off, and the Location screen says why |
 
-After a launch that left it off, tracking stays off until you switch it on or resume the trip, whatever changes in the meantime.
+After a launch that left it off, tracking stays off until you switch it on, whatever changes in the meantime. Resuming a trip that was
+paused at the launch starts it too, unless privacy zones may be missing at that moment.
 
 | What stopped the app | What launches it |
 | --- | --- |
@@ -561,7 +562,8 @@ xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProd
 runtimes or none.
 
 [ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window, presses its buttons and reads its labels as VoiceOver
-does, for tests of what a screen does and says.
+does, for tests of what a screen does and says. [SilentLocationManager.swift](BasicEventProducerTests/SilentLocationManager.swift) stands in
+for iOS's location manager there, so each test answers the requests for a position itself.
 
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
@@ -571,7 +573,7 @@ does, for tests of what a screen does and says.
 | Edits, deletions | `EventRevisionTests`, `ServerValuesTests` (accepted, refused and discarded edits), `EventDraftTests` (the edit sheet while its event changes), `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Stores saved before `Event` gained an attribute | `EarlierStoreTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests`, `MissingZonesScreenTests` (screens of a phone that cannot read its zones) |
-| Location | `LocationServiceTests`, `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, and what a launch does with it) |
+| Location | `LocationServiceTests`, `LocationScreenTests` ("Capture location now" when no fix comes), `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, and what a launch does with it) |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxScreenTests` (deleting an unsent event with a swipe, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |

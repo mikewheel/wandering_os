@@ -389,6 +389,27 @@ final class ZoneSyncTests: XCTestCase {
         XCTAssertFalse(sync.recordsSettling, "it says nothing about how long the server has had each zone")
     }
 
+    /// A newer version of the app edited the camp, of a kind that this version
+    /// does not know, and made it a lodging. The copy the edit started from
+    /// still has that kind.
+    func testACopyThatCannotBeReadTakesNoOtherChangeWithIt() throws {
+        let stored = """
+        {"deletions":["gone"],"edits":{"camp":{"base":{"center":{"lat":36,"lon":139},"id":"camp","kind":"campsite",\
+        "name":"Camp","radiusM":400}},"z1":{"base":{"center":{"lat":37.77,"lon":-122.41},"id":"z1","kind":"lodging",\
+        "name":"Hotel","radiusM":400}}},"serverURL":"https:\\/\\/example.test\\/v1\\/privacy-zones","version":5}
+        """
+        var sync = try JSONDecoder().decode(ZoneSync.self, from: Data(stored.utf8))
+        XCTAssertEqual(sync.pendingCount, 3)
+        XCTAssertEqual(sync.edits["z1"]?.base?.name, "Hotel")
+        XCTAssertEqual(sync.edits["camp"], ZoneSync.Edit(base: nil))
+
+        // The server's list has the camp in a form this version can read by now.
+        let camp = zone("camp", radiusM: 1_500)
+        let merged = sync.merge(server: [zone("camp")], version: 6, from: url, into: [camp], now: t0)
+        XCTAssertEqual(merged, [camp], "this phone's copy stands")
+        XCTAssertEqual(sync.pendingCount, 1, "and is uploaded")
+    }
+
     func testTheFirstMergeAfterAnUpdateOfTheAppSettlesEveryZone() throws {
         // The build before decoy editing synced version 5 and changed nothing since.
         let stored = #"{"deletions":[],"edits":{},"serverURL":"https:\/\/example.test\/v1\/privacy-zones","version":5}"#
@@ -739,11 +760,12 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
 
     func testTheScreenSaysWhatHasToHappen() {
         let cause = "This phone could not read all of its privacy zones."
-        XCTAssertEqual(PrivacyZoneStore.Gap.unread.explanation, cause + " They are back once a sync has brought every zone.")
+        XCTAssertEqual(PrivacyZoneStore.Gap.unread.explanation,
+                       cause + " They are back once a sync has brought every zone. If this message stays after a sync, update the app.")
         XCTAssertEqual(PrivacyZoneStore.Gap.lost([]).explanation,
                        cause + " Some may be missing from the list below. Add them again, then tap “The list is complete”.")
         XCTAssertEqual(PrivacyZoneStore.Gap.lost([.init(id: "a", name: "Hotel"), .init(id: "b")]).explanation,
-                       cause + " Changes that had not synced are lost: Hotel, a new zone. Make them again, then tap “The list is complete”.")
+                       cause + " Changes that had not synced are lost: Hotel, a new zone. Make them again, add any other zone that is missing from the list below, then tap “The list is complete”.")
     }
 
     // MARK: Positions inside a decoy zone

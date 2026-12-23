@@ -11,10 +11,7 @@ import CoreLocation
 @MainActor
 final class LocationServiceTests: XCTestCase {
     func testOverlappingOneShotSupersedesThePendingCaller() async throws {
-        let service = LocationService()
-        try XCTSkipIf(service.authorizationStatus == .denied
-                        || service.authorizationStatus == .restricted,
-                      "denied auth resolves one-shots synchronously — the overlap can't occur")
+        let service = LocationService(manager: SilentLocationManager(.authorizedWhenInUse))
 
         let first = Task { try await service.currentLocation(timeout: 2) }
         // Let the first request install its continuation before the second lands.
@@ -41,15 +38,9 @@ final class LocationServiceTests: XCTestCase {
             return
         }
 
-        switch await observer.value {
-        case .failure(let error):
-            XCTAssertEqual(error as? LocationError, .superseded,
-                           "pending one-shot should fail as superseded, got \(error)")
-        case .success:
-            // A real fix raced in before the second request installed — the
-            // caller was still resumed, which is the invariant under test.
-            break
-        }
+        guard case .failure(let error) = await observer.value else { return XCTFail("no fix was sent") }
+        XCTAssertEqual(error as? LocationError, .superseded,
+                       "pending one-shot should fail as superseded, got \(error)")
         // Drain the second one-shot (its 0.1 s timeout resolves it) so no
         // continuation outlives the test.
         _ = await second.result
@@ -62,9 +53,7 @@ final class LocationServiceTests: XCTestCase {
     /// supersede it; the zone's request then asks again, and the marker's
     /// request is the one that ends without a fix.
     func testARequestThatAsksAgainTakesTheSlotBack() async throws {
-        let service = LocationService()
-        try XCTSkipIf(service.authorizationStatus != .notDetermined,
-                      "with authorization undetermined, a request ends only by its timeout or a newer request")
+        let service = LocationService(manager: SilentLocationManager(.notDetermined))
 
         let lodging = Task { try await service.currentLocationAskingAgain(timeout: 0.5) }
         for _ in 0..<1_000 where !service.hasPendingOneShot { await Task.yield() }
@@ -133,9 +122,7 @@ final class LocationServiceTests: XCTestCase {
     /// an orphan `manager.requestLocation()` radio wake that nobody awaits,
     /// exactly the unrequested wake the §4.9 battery budget forbids.
     func testResolvedOneShotDisarmsThePendingAuthorizationHook() async throws {
-        let service = LocationService()
-        try XCTSkipIf(service.authorizationStatus != .notDetermined,
-                      "the authorization hook is only armed while auth is undetermined")
+        let service = LocationService(manager: SilentLocationManager(.notDetermined))
 
         do {
             _ = try await service.currentLocation(timeout: 0.1)
