@@ -175,6 +175,92 @@ describe('StrayOwnerActions', () => {
     expect(editDialog()).toBeTruthy()
   })
 
+  describe('when the text arrives after the owner has moved on', () => {
+    const OTHER: AtlasStrayEntry = { ...NOTE, eventId: 'n2', text: 'Second note.' }
+    const buttonsOf = (stray: AtlasStrayEntry) => within(screen.getByRole('listitem', { name: stray.eventId }))
+    const press = (stray: AtlasStrayEntry, name: string) =>
+      act(async () => fireEvent.click(buttonsOf(stray).getByRole('button', { name })))
+
+    /** Two strays, and a text field elsewhere on the page. */
+    function renderTwo() {
+      render(
+        <>
+          <input aria-label="Owner token" />
+          <ul>
+            {[NOTE, OTHER].map((stray) => (
+              <li key={stray.eventId} aria-label={stray.eventId}>
+                <StrayOwnerActions stray={stray} apiBase={API} token={TOKEN} onAccepted={vi.fn()} editPending={false} />
+              </li>
+            ))}
+          </ul>
+        </>,
+      )
+    }
+
+    it('leaves the question before a delete alone', async () => {
+      const answer = answerLater(eventLookup)
+      renderTwo()
+      await press(NOTE, 'Edit note')
+      await press(NOTE, 'Delete note')
+      await answer(json(200, ANSWER))
+
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.getByRole('alertdialog').contains(document.activeElement)).toBe(true)
+      expect(buttonsOf(NOTE).getByRole('button', { name: 'Edit note' }).hasAttribute('aria-disabled')).toBe(false)
+    })
+
+    it("leaves another stray's editor alone, with the words being typed in it", async () => {
+      const answer = answerLater(eventLookup)
+      renderTwo()
+      await press(NOTE, 'Edit note')
+      eventLookup.mockImplementationOnce(async () => json(200, { ...ANSWER, eventId: 'n2', text: 'Second note.' }))
+      await press(OTHER, 'Edit note')
+      fireEvent.change(noteField(), { target: { value: 'Second note, and what I am typing' } })
+      await answer(json(200, ANSWER))
+
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      expect(noteField().value).toBe('Second note, and what I am typing')
+      expect(document.activeElement).toBe(noteField())
+    })
+
+    it('opens only the stray whose Edit was pressed last', async () => {
+      const first = answerLater(eventLookup)
+      renderTwo()
+      await press(NOTE, 'Edit note')
+      const second = answerLater(eventLookup)
+      await press(OTHER, 'Edit note')
+      await first(json(200, ANSWER))
+      expect(screen.queryByRole('dialog')).toBeNull()
+
+      await second(json(200, { ...ANSWER, eventId: 'n2', text: 'Second note.' }))
+      expect(noteField().value).toBe('Second note.')
+    })
+
+    it('leaves focus in a field the owner is typing in', async () => {
+      const answer = answerLater(eventLookup)
+      renderTwo()
+      await press(NOTE, 'Edit note')
+      const field = screen.getByRole('textbox', { name: 'Owner token' })
+      field.focus()
+      await answer(json(200, ANSWER))
+
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(document.activeElement).toBe(field)
+    })
+
+    it.each([
+      ['Delete has focus, a Tab away', () => buttonsOf(NOTE).getByRole('button', { name: 'Delete note' }).focus()],
+      ['a tap on the page has taken focus from the button', () => (document.activeElement as HTMLElement).blur()],
+    ])('still opens while %s', async (_case, move) => {
+      const answer = answerLater(eventLookup)
+      renderTwo()
+      await press(NOTE, 'Edit note')
+      act(move)
+      await answer(json(200, ANSWER))
+      expect(noteField().value).toBe(FULL_TEXT)
+    })
+  })
+
   it('saves the new text as an event_edit of the stray, and the row says so', async () => {
     const { onAccepted } = renderActions()
     await openEditor()

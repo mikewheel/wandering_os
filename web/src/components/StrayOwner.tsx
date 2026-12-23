@@ -54,7 +54,9 @@ export interface StrayOwnerActionsProps {
  *   the editor starts from: the atlas keeps an excerpt of 200 characters,
  *   and saving the excerpt would cut the text. While the request is out the
  *   button reads "Loading…". When it fails, or the API says the stray is
- *   deleted, the editor stays closed and the status line says why.
+ *   deleted, the editor stays closed and the status line says why. It also
+ *   stays closed when the answer finds focus on another control: the owner
+ *   may be typing there.
  * - Delete asks in an in-page dialog and sends an `event_delete`.
  *
  * The edit and the delete carry the stray's trip, which is none.
@@ -74,8 +76,15 @@ export function StrayOwnerActions({
   // A second press can come before the render that shows the first.
   const loadingRef = useRef(false)
   const mountedRef = useMounted()
+  const rootRef = useRef<HTMLDivElement>(null)
   const edit = editLabel(stray.type)
   const remove = deleteLabel(stray.type)
+
+  /** Focus is on a control outside the stray's buttons: in a dialog, a text field, another stray's buttons. */
+  const movedOn = () => {
+    const active = document.activeElement
+    return active !== null && active !== document.body && !rootRef.current?.contains(active)
+  }
 
   const startEdit = async (e: MouseEvent<HTMLButtonElement>) => {
     // Safari does not focus a clicked button; the editor returns focus here.
@@ -94,7 +103,7 @@ export function StrayOwnerActions({
     if (!mountedRef.current) return
     setLoading(false)
     if (answer?.deleted) setMessage(ALREADY_DELETED)
-    else if (answer) setEditing(answer)
+    else if (answer && !movedOn()) setEditing(answer)
   }
 
   const startDelete = (e: MouseEvent<HTMLButtonElement>) => {
@@ -110,7 +119,7 @@ export function StrayOwnerActions({
   }
 
   return (
-    <div className="atlas-stray-owner">
+    <div ref={rootRef} className="atlas-stray-owner">
       <div className="owner-actions" role="group" aria-label="Owner actions">
         {edit && (
           <button
