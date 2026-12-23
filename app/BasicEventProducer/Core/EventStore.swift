@@ -203,9 +203,8 @@ final class EventStore {
     }
 
     /// The stretches of the phone's track from `start` to `end` whose fixes
-    /// have left the phone: deleted everywhere, deleted before they were
-    /// sent, or removed from the phone only. Each runs from the first to the
-    /// last of fixes removed together with no gap over `removedTrackGap`.
+    /// have left the phone, whatever removed them. Each runs from the first to
+    /// the last of fixes removed together with no gap over `removedTrackGap`.
     /// Kept in `UserDefaults` for good, so that a workout route read later
     /// stays off them as it does off the fixes still stored.
     func removedPhoneTrack(from start: Date, to end: Date) -> [DateInterval] {
@@ -223,8 +222,7 @@ final class EventStore {
         event.type == .locationStream && event.metadata["source"] == nil
     }
 
-    /// Records the stretches of the phone's track that `events` hold. Runs
-    /// before they are removed, while their properties can still be read.
+    /// Records the stretches of the phone's track that `events` hold.
     private func keepPhoneTrack(of events: [Event]) {
         var stretches: [DateInterval] = []
         for time in events.filter(Self.isPhoneFix).map(\.createdAt).sorted() {
@@ -248,8 +246,7 @@ final class EventStore {
     private static let removedPhoneTrackKey = "events.removedPhoneTrack"
 
     /// Writes into the trip records the pauses that the trip markers among
-    /// `events` take part in, so that the pauses outlive the markers. Runs
-    /// before they are removed.
+    /// `events` take part in, so that the pauses outlive the markers.
     private func keepPauses(of events: [Event]) {
         let markers = events.filter { $0.type == .tripPause || $0.type == .tripResume }
         for tripId in Set(markers.compactMap(\.tripId)) {
@@ -279,19 +276,23 @@ final class EventStore {
     func delete(_ events: [Event]) {
         let removed = events.filter { $0.isStored && $0.canBeRemoved }
         let edited = Set(removed.compactMap(EventEdit.init).map(\.targetID))
-        keepPhoneTrack(of: removed)
-        keepPauses(of: removed)
-        for event in removed { remove(event) }
+        remove(removed)
         showServerValues(of: edited)
         save()
         refreshWaitingDeletions()
     }
 
-    /// Removes the event and its file without saving.
-    func remove(_ event: Event) {
-        onRemove?(event.id)
-        if let filename = event.blobFilename { BlobStore.shared.delete(filename) }
-        context.delete(event)
+    /// Removes events and their files without saving. Every event leaves the
+    /// phone here, after the phone's track and the pauses that these events
+    /// record are kept for the workout routes still to be read.
+    func remove(_ events: [Event]) {
+        keepPhoneTrack(of: events)
+        keepPauses(of: events)
+        for event in events {
+            onRemove?(event.id)
+            if let filename = event.blobFilename { BlobStore.shared.delete(filename) }
+            context.delete(event)
+        }
     }
 
     // MARK: Edits and deletions after capture
@@ -350,13 +351,8 @@ final class EventStore {
     @discardableResult
     func deleteEverywhere(_ events: [Event]) -> [Event] {
         let deleted = events.filter { $0.isStored && $0.type.canDelete }
-        keepPhoneTrack(of: deleted)
-        keepPauses(of: deleted)
-        var queued: [Event] = []
-        for event in deleted {
-            if serverMayHave(event) { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
-            remove(event)
-        }
+        let queued = deleted.filter(serverMayHave).map { queueRevision(.eventDelete, of: $0, text: nil) }
+        remove(deleted)
         save()
         return queued
     }
@@ -382,7 +378,7 @@ final class EventStore {
         let delivered = FetchDescriptor<Event>(predicate: #Predicate {
             $0.statusRaw == sent && ($0.typeRaw == edit || $0.typeRaw == delete || $0.typeRaw == tripDelete)
         })
-        for event in (try? context.fetch(delivered)) ?? [] { remove(event) }
+        remove((try? context.fetch(delivered)) ?? [])
         save()
     }
 

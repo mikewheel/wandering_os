@@ -204,6 +204,31 @@ final class EventStoreImportTests: XCTestCase {
                        [start, start + 300, start + 600].map { DateInterval(start: $0, duration: 0) },
                        "deleted before it was sent, or left on the published page")
     }
+
+    // MARK: Events deleted on the website
+
+    /// They stay on the phone until the owner removes them there.
+    func testAFixAndAPauseDeletedOnTheWebsiteCountBeforeAndAfterTheyLeaveThePhone() {
+        let start = Date(timeIntervalSince1970: 50_000)
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: start)
+        let deleted = [store.create(type: .locationStream, createdAt: start + 60, metadata: place),
+                       store.create(type: .tripPause, createdAt: start + 600),
+                       store.create(type: .tripResume, createdAt: start + 900)]
+        for event in deleted {
+            event.status = .sent
+            store.serverAnswered(OwnerEvent(eventId: event.wireID, text: nil, createdAt: event.createdAt, place: .nowhere,
+                                            deleted: true), about: event)
+        }
+        let pause = DateInterval(start: start + 600, end: start + 900)
+        XCTAssertEqual(store.phoneFixTimes(from: start, to: start + 120), [start + 60])
+        XCTAssertEqual(store.markedPauses(ofTrip: trip.id), [pause])
+
+        store.delete(deleted)
+
+        XCTAssertTrue(fixture.allEvents.isEmpty)
+        XCTAssertEqual(store.removedPhoneTrack(from: start, to: start + 120), [DateInterval(start: start + 60, duration: 0)])
+        XCTAssertEqual(fixture.trips.activeTrip?.endedPauses, [pause])
+    }
 }
 
 /// Counts the saves of one model context.

@@ -541,10 +541,9 @@ that fails to answer three times.
   minutes. While [privacy zones may be missing on the phone](#zones-the-phone-cannot-read), no route is read and none is given up, however
   long that takes, and the status line says so. The first import after the zones are back reads them.
 - The pause rule reads the trip's record and its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before
-  trip records kept them (`TripRecord.endedPauses`). Before such markers leave the phone, through "Clear sent", "Remove from phone" or "Delete
-  everywhere", `EventStore` adds the ended pauses they mark to the trip's record. A pause marker without a resume marker is the pause in
-  progress, which the record holds already. A build without the workout import kept no record of the pauses whose markers it removed, so a
-  route can fill those pauses.
+  trip records kept them (`TripRecord.endedPauses`). Before such markers leave the phone, `EventStore` adds the ended pauses they mark to the
+  trip's record. A pause marker without a resume marker is the pause in progress, which the record holds already. A build without the workout
+  import kept no record of the pauses whose markers it removed, so a route can fill those pauses.
 - The routes switch shows once the workout switch is on, so the workouts added when the workout switch goes on wait for their routes as if
   routes were on. Turning either switch off cancels the routes not yet read.
 - A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.
@@ -559,10 +558,10 @@ that fails to answer three times.
   recorded meanwhile. A refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings →
   Privacy & Security → Health → Event Producer changes the answer. On a device without Health data the workout switch is disabled, with the
   reason beneath it.
-- The overlap rule also counts the phone's fixes that have left it: deleted everywhere, deleted before they were sent, or removed from the
-  phone only. `EventStore` keeps the stretches such fixes cover, split wherever two of them are more than 2 minutes apart, so a route stays
-  off a stretch the owner deleted and still fills a gap inside it, such as an hour in which the phone lay still and took no fix. A build
-  without the workout import kept no such record, so a route can fill the stretches its removed fixes left.
+- The overlap rule also counts the phone's fixes that have left it, whatever removed them. `EventStore.remove` keeps the stretches such fixes
+  cover, split wherever two of them are more than 2 minutes apart, so a route stays off a stretch the owner deleted and still fills a gap
+  inside it, such as an hour in which the phone lay still and took no fix. A build without the workout import kept no such record, so a route
+  can fill the stretches its removed fixes left.
 
 ## Settings and local data
 

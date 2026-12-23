@@ -555,6 +555,25 @@ final class TripDeletionTests: XCTestCase {
         XCTAssertNotNil(store.event(withId: untripped.id))
     }
 
+    /// A workout route read later stays off the phone's track and out of the
+    /// trips' pauses, also where the events that hold them have left.
+    func testTheTripsTrackAndPausesAreKeptWhenItsEventsLeave() async throws {
+        let start = Date(timeIntervalSinceNow: -7_200)
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: start)
+        for offset in [60.0, 120] { store.create(type: .locationStream, createdAt: start + offset) }
+        // As a build without the workout import left them: the trip's record lacks this pause.
+        store.create(type: .tripPause, createdAt: start + 600)
+        store.create(type: .tripResume, createdAt: start + 900)
+        trips.endTrip()
+
+        await producer.deleteTrip(trip.id)?.value
+
+        XCTAssertTrue(events(of: trip).isEmpty)
+        XCTAssertEqual(store.removedPhoneTrack(from: start, to: start + 3_600),
+                       [DateInterval(start: start + 60, end: start + 120)])
+        XCTAssertEqual(trips.trip(withId: trip.id)?.endedPauses, [DateInterval(start: start + 600, end: start + 900)])
+    }
+
     func testADuplicateAnswerCountsAsAccepted() async throws {
         let trip = endedTrip()
         replyBody = #"{"eventId":"x","duplicate":true,"seq":"01"}"#
