@@ -36,8 +36,9 @@ export function useDialogRequest(host: DialogHost) {
   const inFlight = useRef(false)
   // Closed while the request ran, ahead of the render that hides the dialog.
   const away = useRef(false)
-  // When the last failure showed in the dialog, unless the page has said it.
-  const failedAt = useRef(0)
+  // The last failure and when it came, unless the page has said it. A press on
+  // Close can be handled before the render that shows it.
+  const unsaid = useRef<{ message: string; at: number } | null>(null)
   const mounted = useMounted()
   // The newest callbacks: a request can outlive the render that sent it.
   const hostRef = useRef(host)
@@ -50,6 +51,7 @@ export function useDialogRequest(host: DialogHost) {
   const send = async (task: () => Promise<void>) => {
     if (inFlight.current) return
     inFlight.current = true
+    unsaid.current = null
     setBusy(true)
     setError(null)
     try {
@@ -58,7 +60,7 @@ export function useDialogRequest(host: DialogHost) {
       inFlight.current = false
       if (!mounted.current) return
       const message = messageOf(err)
-      failedAt.current = away.current ? 0 : Date.now()
+      unsaid.current = away.current ? null : { message, at: Date.now() }
       setError(message)
       setBusy(false)
       if (away.current) hostRef.current.onFail(message)
@@ -70,13 +72,14 @@ export function useDialogRequest(host: DialogHost) {
 
   const close = () => {
     const { onClose, onLeave, onFail } = hostRef.current
+    const failure = unsaid.current
     if (inFlight.current) {
       away.current = true
       onLeave()
-    } else if (error !== null && Date.now() - failedAt.current < UNREAD_MS) {
-      failedAt.current = 0
+    } else if (failure && Date.now() - failure.at < UNREAD_MS) {
+      unsaid.current = null
       onLeave()
-      onFail(error)
+      onFail(failure.message)
     } else {
       onClose()
     }

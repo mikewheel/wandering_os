@@ -431,6 +431,26 @@ describe('ConfirmDialog', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('leaves a failure to the page when Close is pressed before the page has drawn it', async () => {
+    const request = deferred()
+    const { onClose, onLeave, onFail } = renderConfirm(() => request.promise)
+    waitToConfirm()
+    fireEvent.click(confirmButton())
+    const close = closeButton()
+    // React draws what happens in here when it ends.
+    await act(async () => {
+      request.reject(new Error('Unpublish failed: HTTP 502'))
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+      expect(screen.queryByRole('alert')).toBeNull()
+      close.click()
+    })
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(onLeave).toHaveBeenCalledTimes(1)
+    expect(onFail).toHaveBeenCalledWith('Unpublish failed: HTTP 502')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('closes for good once the failure has been on the screen for half a second', async () => {
     const { onClose, onLeave } = renderConfirm(() => Promise.reject(new Error('Unpublish failed: HTTP 502')))
     waitToConfirm()
