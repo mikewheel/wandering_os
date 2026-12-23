@@ -298,7 +298,8 @@ export class WebStack extends Stack {
     })
     // read: trips/index.json and atlas/data.json before an update, the stays in
     // trips/<id>/data.json that a page built from the archive keeps, and which
-    // files are stored already; delete: the files of deleted events, and the
+    // files are stored already; delete: the files of deleted events, recordings
+    // and posters that another version of the media pipeline stored, and the
     // visibility guard's residual sweep of trips/<id>/* when a hidden trip is
     // (mistakenly) re-published
     this.blogBucket.grantReadWrite(this.publisherFn)

@@ -543,6 +543,65 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
         XCTAssertEqual(server.names, ["Hotel"])
     }
 
+    // MARK: A stored list that cannot be read
+
+    /// A phone that synced `zones` and is offline at its next launch, which
+    /// cannot read the list it stored.
+    private func launchWithoutItsZones(_ zones: [[String: Any]]) async -> PrivacyZoneStore {
+        server.zones = zones
+        server.version = 1
+        await launch().sync()
+        defaults.set(Data("[{}]".utf8), forKey: "privacyZones.list")
+        server.isOnline = false
+        let store = launch()
+        await store.sync()
+        return store
+    }
+
+    func testAPhoneKnowsTheZonesItStored() async {
+        server.isOnline = false
+        let store = launch()
+        XCTAssertTrue(store.areKnown, "it has none")
+        store.add(hotel)
+        await store.sync()
+        XCTAssertTrue(launch().areKnown)
+    }
+
+    func testAnUnreadableListIsUnknownUntilTheServersArrives() async {
+        let store = await launchWithoutItsZones([wireZone("home", name: "Home")])
+        XCTAssertFalse(store.areKnown)
+
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(store.zones.map(\.name), ["Home"])
+        XCTAssertTrue(store.areKnown)
+        XCTAssertTrue(launch().areKnown, "at the next launch too")
+    }
+
+    func testStoringAnotherZoneDoesNotMakeAnUnreadableListKnown() async {
+        let first = await launchWithoutItsZones([wireZone("home", name: "Home")])
+        first.add(hotel)
+        await first.sync()
+
+        let store = launch()
+        XCTAssertEqual(store.zones, [hotel])
+        XCTAssertFalse(store.areKnown, "the home zone is still missing")
+
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(store.zones.map(\.name), ["Home", "Hotel"])
+        XCTAssertTrue(store.areKnown)
+    }
+
+    func testAnUnreadableListStaysUnknownWhileTheServerHasAZoneThisVersionCannotRead() async {
+        let store = await launchWithoutItsZones([wireZone("home", name: "Home"),
+                                                 wireZone("camp", name: "Camp", kind: "campsite")])
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(store.zones.map(\.name), ["Home"])
+        XCTAssertFalse(store.areKnown)
+    }
+
     // MARK: Positions inside a decoy zone
 
     func testADecoyZoneMadeOfflineDropsUntilTheServerHasHadItForTwoMinutes() async {

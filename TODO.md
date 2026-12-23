@@ -40,9 +40,9 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158, 159 and 161 list;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that each pull request lists;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity;
-   - `just flash` with the app changes that have merged since, with the checks that pull request 153 lists.
+   - `just flash` with the app changes that have merged since, with the checks that each pull request lists.
 
    Finished when they pass and the three test trips are deleted.
 
@@ -58,13 +58,13 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
-3. **Tracking stays off after the app is closed during a trip** · Claude. Swiping the app closed, a restart of the phone, or iOS ending the app stops location tracking, and the next launch leaves it off: only the "Track location" switch and Resume start it (LocationStreamEngine.swift). The trip's line then has a gap until someone notices. Finished when a launch during an active, unpaused trip starts tracking again if it was on, with a test, and iOS may relaunch the app in the background for it.
-4. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
+3. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
    - `@bot`'s replies about a deleted trip stay in the Inbox;
    - after Cancel on the swipe-delete of a trip's only unsent event, the trip's section stays in the Outbox without a row until the list refreshes;
    - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
    - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
    - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
+4. **Places while the phone cannot read its privacy zones** · Claude. When the list of zones stored on the phone cannot be read, tracking waits until a sync has brought them back. A single location, the place attached to a note or a photo and the trip's markers do not wait: they are sent with no zone applied, and the Privacy zones screen says "No zones yet". Finished when they leave the place out until the zones are back and the screen says why, with a test.
 5. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
 
    Background:
@@ -179,6 +179,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · Location tracking starts again when the app opens during a trip after it was closed, the phone restarted or iOS ended it. When iOS ended the app, iOS also starts it again for the next move
 - 2026-12-23 · A reply of `@bot` about a question or trip you deleted no longer comes back when the app is installed anew, and the bot leaves a question unanswered that you deleted before its turn
 - 2026-12-23 · A page shows an edit or delete that the graph does not have yet, also while the graph is paused, and a publish no longer puts an old time or place back
 - 2026-12-23 · A page that is built while the graph is paused takes about ten seconds instead of two minutes: a publish gives up on the graph after five to eight seconds, and it reads the archived events twenty-five at a time
