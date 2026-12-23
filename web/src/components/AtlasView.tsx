@@ -22,7 +22,7 @@ import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
 import { recordChange, type OwnerChange } from '../lib/ownerChanges'
 import { eventName } from '../lib/ownerRules'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
-import { applyStrayChanges, pendingStrayChanges } from '../lib/strayChanges'
+import { applyStrayChanges, settleStrayChanges, strayCatchUpStatus } from '../lib/strayChanges'
 import type { Media } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
 import { MediaPlayer } from './MediaPlayer'
@@ -41,8 +41,9 @@ const POLL_MS = 30_000
  * the API rather than the published files, and each stray gets Edit and
  * Delete in its row and its popup (StrayOwnerActions). An accepted change
  * shows at once, and stays on the page until an atlas the page reads shows
- * it or, unshown, for `OVERLAY_TTL_MS`: the page reads the atlas again only
- * while a trip is live.
+ * it or, unshown, for `OVERLAY_TTL_MS`, when a line under "Stray captures"
+ * says that the public homepage lacks it. The page reads the atlas again
+ * only while a trip is live.
  */
 
 type StrayOpener = (stray: AtlasStrayEntry) => void
@@ -460,7 +461,13 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     setOwnerToken(token)
   }
   // The owner's accepted edits and deletes of strays that the atlas may not show yet.
-  const [strayChanges, setStrayChanges] = useState<OwnerChange[]>([])
+  const [strayChanges, setStrayChanges] = useState<readonly OwnerChange[]>([])
+  // The newest of them, ahead of the render that shows them.
+  const strayChangesRef = useRef(strayChanges)
+  const commitStrayChanges = (changes: readonly OwnerChange[]) => {
+    strayChangesRef.current = changes
+    setStrayChanges(changes)
+  }
   const [strayStatus, setStrayStatus] = useState('')
   // Counts deletes: each one moves focus to the heading when the row that had it leaves.
   const [strayFocus, setStrayFocus] = useState(0)
@@ -495,7 +502,10 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
       const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
       if (!result) return
       setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
-      setStrayChanges((changes) => pendingStrayChanges(result.atlas.strays, changes, Date.now()))
+      const { pending, expired } = settleStrayChanges(result.atlas.strays, strayChangesRef.current, Date.now())
+      commitStrayChanges(pending)
+      const status = strayCatchUpStatus(expired)
+      if (status) setStrayStatus(status)
     }, POLL_MS)
     return () => clearInterval(id)
   }, [live])
@@ -546,13 +556,14 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const colorOf = (tripId: string) =>
     tripStrokeColor(atlas.trips.findIndex((t) => t.id === tripId))
   const owner = ownerToken && config.apiBase ? { token: ownerToken, apiBase: config.apiBase } : null
+  // The row says that an edit is saved. The line under the heading speaks for a delete, whose row leaves.
   const onStrayAccepted = (stray: AtlasStrayEntry) => (change: OwnerChange) => {
-    setStrayChanges((changes) => recordChange(changes, change))
-    if (change.kind === 'delete') {
-      setStrayStatus(strayDeletedStatus(stray))
-      setStrayFocus((n) => n + 1)
-    }
+    commitStrayChanges(recordChange(strayChangesRef.current, change))
+    setStrayStatus(change.kind === 'delete' ? strayDeletedStatus(stray) : '')
+    if (change.kind === 'delete') setStrayFocus((n) => n + 1)
   }
+  const editPending = (stray: AtlasStrayEntry) =>
+    strayChanges.some((change) => change.kind === 'text' && change.eventId === stray.eventId)
   const popupStray = popup && atlas.strays.find((s) => s.eventId === popup.eventId)
 
   return (
@@ -600,6 +611,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                 apiBase={owner.apiBase}
                 token={owner.token}
                 onAccepted={onStrayAccepted(popupStray)}
+                editPending={editPending(popupStray)}
               />,
               popup.slot,
             )}
@@ -727,6 +739,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                         apiBase={owner.apiBase}
                         token={owner.token}
                         onAccepted={onStrayAccepted(stray)}
+                        editPending={editPending(stray)}
                         describedBy={`${strayIds}-${stray.eventId}`}
                       />
                     )}

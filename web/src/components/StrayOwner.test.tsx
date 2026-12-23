@@ -52,12 +52,20 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** Renders the buttons on a page that draws an accepted edit over the atlas. */
 function renderActions(stray: AtlasStrayEntry = NOTE) {
   const onAccepted = vi.fn<(change: OwnerChange) => void>()
   render(
     <>
       <span id="stray-name">{stray.text}</span>
-      <StrayOwnerActions stray={stray} apiBase={API} token={TOKEN} onAccepted={onAccepted} describedBy="stray-name" />
+      <StrayOwnerActions
+        stray={stray}
+        apiBase={API}
+        token={TOKEN}
+        onAccepted={onAccepted}
+        editPending
+        describedBy="stray-name"
+      />
     </>,
   )
   return { onAccepted }

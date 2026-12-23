@@ -463,6 +463,69 @@ describe('AtlasView owner mode: strays', () => {
       await advance(30_000)
       expect(within(rowOf('n1')!).getByText('From the phone.')).toBeTruthy()
     })
+
+    /** The line under the "Stray captures" heading. */
+    const strayStatus = () =>
+      within(strayList()).getAllByRole('status').find((line) => line.closest('li') === null)!.textContent
+    const rowStatus = (eventId: string) => within(rowOf(eventId)!).getByRole('status').textContent
+    const SAVED = 'Saved. The public homepage shows it within two minutes.'
+    const NOT_SHOWN = 'The public homepage does not show 1 change yet. Reload to check.'
+
+    async function editNote(text: string) {
+      await act(async () => fireEvent.click(within(rowOf('n1')!).getByRole('button', { name: 'Edit note' })))
+      const dialog = screen.getByRole('dialog', { name: 'Edit note' })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Note' }), { target: { value: text } })
+      await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
+    }
+
+    it('says so when the atlas has not shown an edit for three minutes, and takes back the Saved line', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await editNote('From the homepage.')
+      await advance(OVERLAY_TTL_MS - 30_000)
+      expect(rowStatus('n1')).toBe(SAVED)
+      expect(strayStatus()).toBe('')
+
+      await advance(30_000)
+      expect(within(rowOf('n1')!).queryByText('From the homepage.')).toBeNull()
+      expect(rowStatus('n1')).toBe('')
+      expect(strayStatus()).toBe(NOT_SHOWN)
+
+      // The next change the API accepts takes the line's place.
+      await editNote('Once more.')
+      expect(rowStatus('n1')).toBe(SAVED)
+      expect(strayStatus()).toBe('')
+    })
+
+    it('says so when a deleted stray comes back after three minutes', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await deleteStray('p1', 'Delete photo')
+      // The confirm delay puts the delete half a second after the page load, which the polls count from.
+      await advance(OVERLAY_TTL_MS)
+      expect(rowOf('p1')).toBeNull()
+      expect(strayStatus()).toMatch(/^Deleted: /)
+
+      await advance(30_000)
+      expect(rowOf('p1')).not.toBeNull()
+      expect(strayStatus()).toBe(NOT_SHOWN)
+    })
+
+    it('takes the Saved line away once the atlas shows the edit, and says nothing else', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await editNote('From the homepage.')
+      atlasBody = {
+        ...LONG_ATLAS,
+        trips: [LIVE_TRIP],
+        strays: LONG_ATLAS.strays.map((s) => (s.eventId === 'n1' ? { ...s, text: 'From the homepage.' } : s)),
+      }
+      await advance(30_000)
+      expect(within(rowOf('n1')!).getByText('From the homepage.')).toBeTruthy()
+      expect(rowStatus('n1')).toBe('')
+      await advance(OVERLAY_TTL_MS)
+      expect(strayStatus()).toBe('')
+    })
   })
 })
 

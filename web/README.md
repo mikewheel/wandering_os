@@ -235,7 +235,7 @@ With a token stored and an API address, each stray in the homepage's "Stray capt
 - Both send `tripId: null`, and the API files the change under the stray.
 - A stray's popup opens above the stray, and the map eases to put the stray as low as the popup needs to fit. In a map shorter than the popup, as on a small phone, the popup's top is cut off and the buttons at its bottom stay in view.
 - An accepted edit shows at once in the row, the popup and the marker's label, as the atlas would show it: the first 200 characters, or the type's name for an empty text. A deleted stray leaves the list, the map and the count, and focus moves to the "Stray captures" heading, under which a line names the stray and says the public homepage drops it within two minutes.
-- A change stays on the page until an atlas the page reads shows it ([src/lib/strayChanges.ts](src/lib/strayChanges.ts)). The page reads the atlas again only while a trip on it is live, and then drops a change that no atlas has shown within 3 minutes, as a trip page does, so a newer edit made on the phone shows.
+- A change stays on the page until an atlas the page reads shows it ([src/lib/strayChanges.ts](src/lib/strayChanges.ts)). The page reads the atlas again only while a trip on it is live, and then drops a change that no atlas has shown within 3 minutes, as a trip page does, so a newer edit made on the phone shows. The line under the heading then says "The public homepage does not show 1 change yet. Reload to check." If a reload does not show the change, `just publish --atlas` rebuilds the atlas with every edit and delete.
 
 ## Configuration
 

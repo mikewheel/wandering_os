@@ -6,9 +6,10 @@ import { OVERLAY_TTL_MS, type OwnerChange } from './ownerChanges'
  * before the atlas shows them. The atlas is rebuilt within about two minutes
  * of a change, and the homepage reads it again only while a trip is live.
  * Each atlas the page reads drops the changes it shows, and those it has not
- * shown within `OVERLAY_TTL_MS`, as on a trip page: the atlas then holds what
- * the API has, a newer edit made on the phone for one. A page that reads no
- * newer atlas keeps a change until it reloads.
+ * shown within `OVERLAY_TTL_MS`, as on a trip page: the page then shows what
+ * the atlas has, a newer edit made on the phone for one, and says how many
+ * changes the atlas lacks. A page that reads no newer atlas keeps a change
+ * until it reloads.
  *
  * The rules mirror how the publisher builds a stray (services/publisher:
  * `reviseRow` in revisions.ts and the stray excerpt in atlas.ts).
@@ -39,18 +40,40 @@ export function applyStrayChanges(
   return shown
 }
 
-/** The changes that the fetched strays do not show yet, accepted less than `OVERLAY_TTL_MS` before `now`. */
-export function pendingStrayChanges(
+export interface StraySettlement {
+  /** Changes the atlas does not show yet. They stay on the page. */
+  pending: OwnerChange[]
+  /** Changes the atlas has not shown within `OVERLAY_TTL_MS`. They leave the page. */
+  expired: OwnerChange[]
+}
+
+/** Sorts the changes the fetched strays do not show by age. Those they show are done. */
+export function settleStrayChanges(
   fetched: readonly AtlasStrayEntry[],
   changes: readonly OwnerChange[],
   now: number,
-): OwnerChange[] {
-  return changes.filter((change) => {
-    if (change.kind !== 'text' && change.kind !== 'delete') return false
-    if (now - change.acceptedAt >= OVERLAY_TTL_MS) return false
-    const stray = fetched.find((s) => s.eventId === change.eventId)
-    if (change.kind === 'delete') return stray !== undefined
-    // an edit of a stray that has left the atlas has nothing left to show
-    return stray !== undefined && stray.text !== strayExcerpt(change.text)
-  })
+): StraySettlement {
+  const result: StraySettlement = { pending: [], expired: [] }
+  for (const change of changes) {
+    if (shows(fetched, change)) continue
+    const unshown = now - change.acceptedAt < OVERLAY_TTL_MS ? result.pending : result.expired
+    unshown.push(change)
+  }
+  return result
+}
+
+/** Whether the fetched strays show an edit or a delete, the two changes a stray can have. */
+function shows(fetched: readonly AtlasStrayEntry[], change: OwnerChange): boolean {
+  if (change.kind !== 'text' && change.kind !== 'delete') return true
+  const stray = fetched.find((s) => s.eventId === change.eventId)
+  if (change.kind === 'delete') return stray === undefined
+  // an edit of a stray that has left the atlas has nothing left to show
+  return stray === undefined || stray.text === strayExcerpt(change.text)
+}
+
+/** What the line under "Stray captures" says after a fetch, or null to leave it as it is. */
+export function strayCatchUpStatus(expired: readonly OwnerChange[]): string | null {
+  const count = expired.length
+  if (count === 0) return null
+  return `The public homepage does not show ${count} ${count === 1 ? 'change' : 'changes'} yet. Reload to check.`
 }

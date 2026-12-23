@@ -40,6 +40,8 @@ export interface StrayOwnerActionsProps {
   token: string
   /** The API accepted an edit or a delete of the stray. */
   onAccepted: (change: OwnerChange) => void
+  /** The page draws an accepted edit of the stray over the atlas. The line that says "Saved" stays that long. */
+  editPending: boolean
   /** Id of the element that names the stray, for a list of several. */
   describedBy?: string
 }
@@ -57,7 +59,14 @@ export interface StrayOwnerActionsProps {
  *
  * The edit and the delete carry the stray's trip, which is none.
  */
-export function StrayOwnerActions({ stray, apiBase, token, onAccepted, describedBy }: StrayOwnerActionsProps) {
+export function StrayOwnerActions({
+  stray,
+  apiBase,
+  token,
+  onAccepted,
+  editPending,
+  describedBy,
+}: StrayOwnerActionsProps) {
   const [loading, setLoading] = useState(false)
   const [editing, setEditing] = useState<OwnerEvent | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -126,7 +135,7 @@ export function StrayOwnerActions({ stray, apiBase, token, onAccepted, described
         )}
       </div>
       <p className="atlas-stray-owner-status" role="status">
-        {message}
+        {message === SAVED && !editPending ? '' : message}
       </p>
       {editing && (
         <StrayEditDialog
