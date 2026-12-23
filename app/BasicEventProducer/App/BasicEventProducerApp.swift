@@ -67,12 +67,7 @@ struct BasicEventProducerApp: App {
         _liveMode = State(initialValue: LiveModeService(settings: settings))
         _tripState = State(initialValue: tripState)
 
-        appDelegate.onLaunch = {
-            streamEngine.restartAfterLaunch(during: trips)
-            // The trip may have been deleted on the website meanwhile. The
-            // root view asks too, but a launch in the background has none.
-            if streamEngine.isStreaming { Task { await tripState.checkActiveTrip() } }
-        }
+        appDelegate.onLaunch = { streamEngine.restartAfterLaunch(during: trips, asking: tripState) }
     }
 
     var body: some Scene {

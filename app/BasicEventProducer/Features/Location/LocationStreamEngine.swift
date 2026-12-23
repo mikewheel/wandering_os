@@ -163,17 +163,26 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     /// under way and not paused. Otherwise tracking stays off, at later
     /// launches too, until it is switched on or a trip is resumed.
     ///
+    /// The trip may have been deleted on the website meanwhile, so `tripState`
+    /// asks the server about it. The root view asks too, but a launch in the
+    /// background has none. The returned task ends with the answer.
+    ///
     /// Called from `didFinishLaunching`: iOS shows no screen when it launches
     /// the app in the background, and lets the app take up its background
     /// session again only in the first seconds.
-    func restartAfterLaunch(during trips: TripManager) {
+    @discardableResult
+    func restartAfterLaunch(during trips: TripManager, asking tripState: TripStateService) -> Task<Void, Never>? {
         // Before the first unlock after a restart of the phone nothing stored
         // can be read, so this reads false, and nothing is written.
-        guard defaults.bool(forKey: Key.isOn) else { return }
+        guard defaults.bool(forKey: Key.isOn) else { return nil }
         if let trip = trips.activeTrip, trip.pausedAt == nil, !trips.isDeleted(trip.id) {
             start()
         }
-        if !isStreaming { defaults.set(false, forKey: Key.isOn) }
+        guard isStreaming else {
+            defaults.set(false, forKey: Key.isOn)
+            return nil
+        }
+        return Task { await tripState.checkActiveTrip() }
     }
 
     /// Stops tracking. The returned task ends once the fixes still buffered

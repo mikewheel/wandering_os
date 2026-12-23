@@ -215,12 +215,9 @@ final class LocationStreamEngineTests: XCTestCase {
     func testATripDeletedElsewhereWhileTheAppWasClosedStopsTracking() async throws {
         let trip = try XCTUnwrap(app.trips.activeTrip)
         app.engine.start()
-        app = app.relaunched()
-        XCTAssertTrue(app.engine.isStreaming)
-
-        let server = FakeTripServer()
-        server.answers[trip.id] = .success(.deleted)
-        await app.tripState(server).checkActiveTrip()
+        app = app.relaunched { $0.server.answers[trip.id] = .success(.deleted) }
+        XCTAssertTrue(app.engine.isStreaming, "until the server has answered")
+        await app.questionAtLaunch?.value
         XCTAssertFalse(app.engine.isStreaming)
         assertALaunchLeavesTrackingOff("the trip is gone")
     }
@@ -279,6 +276,18 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertTrue(delegate.application(.shared, didFinishLaunchingWithOptions: nil))
         XCTAssertEqual(launches, 1)
     }
+
+    /// The suite runs inside the app, whose delegate `BasicEventProducerApp`
+    /// connects to the engine. Without a trip, a launch clears the stored
+    /// switch, which no other code does while tracking is off.
+    func testTheAppConnectsItsLaunchToTheEngine() throws {
+        let stored = UserDefaults.standard
+        try XCTSkipIf(stored.data(forKey: "trips.active") != nil, "the app on this simulator has a trip under way")
+        addTeardownBlock { stored.removeObject(forKey: "locationStream.isOn") }
+        stored.set(true, forKey: "locationStream.isOn")
+        _ = UIApplication.shared.delegate?.application?(.shared, didFinishLaunchingWithOptions: nil)
+        XCTAssertFalse(stored.bool(forKey: "locationStream.isOn"))
+    }
 }
 
 /// The parts of the app that tracking needs, put together as
@@ -292,6 +301,10 @@ private final class TrackingApp {
     let producer: EventProducer
     let zones: PrivacyZoneStore
     let engine: LocationStreamEngine
+    let server = FakeTripServer()
+    let tripState: TripStateService
+    /// The question about the trip that the launch put to `server`.
+    private(set) var questionAtLaunch: Task<Void, Never>?
 
     var trips: TripManager { fixture.trips }
 
@@ -305,6 +318,8 @@ private final class TrackingApp {
         })
         engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
                                       zones: zones, defaults: fixture.defaults, host: location.host)
+        tripState = TripStateService(trips: fixture.trips, client: server, tracking: engine, producer: producer,
+                                     defaults: fixture.defaults)
     }
 
     /// The app after it was closed, or ended by iOS, and launched again.
@@ -312,18 +327,13 @@ private final class TrackingApp {
     func relaunched(_ change: (TrackingApp) -> Void = { _ in }) -> TrackingApp {
         let app = TrackingApp(StoreFixture(relaunching: fixture))
         change(app)
-        app.engine.restartAfterLaunch(during: app.trips)
+        app.questionAtLaunch = app.engine.restartAfterLaunch(during: app.trips, asking: app.tripState)
         return app
     }
 
     var lifecycle: TripLifecycle {
         TripLifecycle(trips: trips, store: fixture.store, producer: producer, tracking: engine,
                       latestFix: { nil }, requestFix: { nil }, filter: { [zones] in zones.filter })
-    }
-
-    func tripState(_ server: FakeTripServer) -> TripStateService {
-        TripStateService(trips: trips, client: server, tracking: engine, producer: producer,
-                         defaults: fixture.defaults)
     }
 }
 
