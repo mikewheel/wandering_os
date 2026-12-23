@@ -123,21 +123,34 @@ describe('loadTripLinks', () => {
 
   it('lists the published trips, without the sample trips', async () => {
     const fetchFn = serve(publishedIndex)
-    const links = await loadTripLinks('/', fetchFn)
+    const links = await loadTripLinks('/', 'fixtures/sf-archived', fetchFn)
     expect(links.map((t) => t.path)).toEqual(['trips/jp-2026', 'trips/sf-2026'])
     expect(vi.mocked(fetchFn).mock.calls).toEqual([['/trips/index.json']])
   })
 
-  it('lists the sample trips when no trip is published', async () => {
+  it("lists the sample trips on a sample trip's page when no trip is published", async () => {
     const samples = ['fixtures/sf-archived', 'fixtures/sf-live']
-    expect((await loadTripLinks('/', serve())).map((t) => t.path)).toEqual(samples)
-    expect((await loadTripLinks('/', serve({ trips: [] }))).map((t) => t.path)).toEqual(samples)
+    const page = 'fixtures/sf-live'
+    expect((await loadTripLinks('/', page, serve())).map((t) => t.path)).toEqual(samples)
+    expect((await loadTripLinks('/', page, serve({ trips: [] }))).map((t) => t.path)).toEqual(samples)
+  })
+
+  it.each<[string, () => Promise<Response>]>([
+    ['the request fails', async () => Promise.reject(new TypeError('Load failed'))],
+    ['the server answers 503', async () => new Response('', { status: 503 })],
+    ['the answer is cut off', async () => new Response('{"trips":[{"id":"jp')],
+  ])("lists no sample trip on a published trip's page when %s", async (_, answer) => {
+    const fetchFn = vi.fn(async (url: RequestInfo | URL) =>
+      String(url).endsWith('fixtures/index.json') ? jsonResponse(fixturesIndex) : answer(),
+    ) as unknown as typeof fetch
+    expect(await loadTripLinks('/', 'trips/jp-2026', fetchFn)).toEqual([])
+    expect(vi.mocked(fetchFn).mock.calls).toEqual([['/trips/index.json']])
   })
 
   it('returns [] when both fetches fail outright', async () => {
     const fetchFn = vi.fn(async () => {
       throw new Error('offline')
     }) as unknown as typeof fetch
-    await expect(loadTripLinks('/', fetchFn)).resolves.toEqual([])
+    await expect(loadTripLinks('/', 'fixtures/sf-archived', fetchFn)).resolves.toEqual([])
   })
 })

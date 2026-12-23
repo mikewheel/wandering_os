@@ -5,13 +5,15 @@
  *                          (services/publisher tripsIndex.ts): {id, name,
  *                          startedAt, endedAt, status, lastEventAt} per trip
  *   fixtures/index.json  — the sample trips committed with the viewer build,
- *                          read when no trip is published
+ *                          read on a sample trip's page when no trip is
+ *                          published
  *
  * Both are optional; parsing is deliberately defensive (a broken index must
  * never take the footer down) and copies ONLY the fields the switcher needs —
  * nothing else from the wire ever reaches the DOM.
  */
 
+import { tripIdFromPath } from './republish'
 import { isEffectivelyLive } from './staleness'
 
 export interface TripLink {
@@ -73,19 +75,22 @@ async function getJson(url: string, fetchFn: typeof fetch): Promise<unknown> {
     const response = await fetchFn(url)
     return response.ok ? await response.json() : null
   } catch {
-    return null // offline/dev without an index — the switcher just stays empty
+    return null // no connection, or a body that is not JSON
   }
 }
 
 /**
- * The trips the footer lists: the published ones, or the sample trips when
- * none is published, as in development.
+ * The trips the footer of the page at `currentTripPath` lists: the published
+ * ones. When there is none, as in development, the page of a sample trip
+ * lists the sample trips. A published trip's page lists nothing then, as its
+ * own trip shows that the index could not be read.
  */
 export async function loadTripLinks(
   baseUrl: string,
+  currentTripPath: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<TripLink[]> {
   const published = publishedTripLinks(await getJson(`${baseUrl}trips/index.json`, fetchFn))
-  if (published.length > 0) return published
+  if (published.length > 0 || tripIdFromPath(currentTripPath) !== null) return published
   return fixtureTripLinks(await getJson(`${baseUrl}fixtures/index.json`, fetchFn))
 }

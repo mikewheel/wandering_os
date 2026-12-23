@@ -83,6 +83,19 @@ describe('FooterPrompts', () => {
       expect(screen.queryByRole('navigation', { name: 'Other trips' })).toBeNull()
     })
 
+    it('does not show on a trip page when the list of trips cannot be loaded', async () => {
+      const fetchFn = vi.fn(async (url: RequestInfo | URL) => {
+        if (String(url).endsWith('trips/index.json')) throw new TypeError('Load failed')
+        return { ok: true, json: async () => SAMPLES }
+      })
+      vi.stubGlobal('fetch', fetchFn)
+      render(<FooterPrompts currentTripPath="trips/jp-2026" />)
+
+      await waitFor(() => expect(fetchFn).toHaveBeenCalled())
+      await act(async () => {})
+      expect(screen.queryByRole('navigation', { name: 'Other trips' })).toBeNull()
+    })
+
     it('holds the sample trips when no trip is published, the current one as plain text', async () => {
       serve([])
       render(<FooterPrompts currentTripPath="fixtures/sf-archived" />)

@@ -43,7 +43,7 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles lo
 | `<trip>/data.json` | Trip name, summary, stats, UTC offset, route, stays and events |
 | `<trip>/live.json` | Live or archived, and the time of the last event. Optional: `trip.status` in `data.json` is the fallback. |
 | `atlas/data.json` | The atlas: a simplified route and counts per trip, and the strays |
-| `trips/index.json`, or `fixtures/index.json` when no trip is published | The trip list in the footer |
+| `trips/index.json`, or `fixtures/index.json` on a sample trip's page when no trip is published | The trip list in the footer |
 
 The [publisher](../services/publisher/README.md) writes all of them except `fixtures/`. [src/types.ts](src/types.ts) and [src/lib/atlas.ts](src/lib/atlas.ts) define the shapes the viewer expects.
 
