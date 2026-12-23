@@ -89,6 +89,7 @@ type MapProbe = {
 const popupOf = (page: Page): Locator => page.locator('.atlas-popup')
 const rowOf = (page: Page, eventId: string): Locator =>
   page.locator(`li[data-event-id="${eventId}"] button.atlas-stray-row`)
+const closeButton = (page: Page): Locator => popupOf(page).getByRole('button', { name: 'Close popup' })
 
 /** Opens a stray's popup from its row in the list, or from its marker on the map, and waits for what it holds. */
 async function openPopup(page: Page, eventId: string, from: 'list' | 'map', owner: boolean): Promise<Locator> {
@@ -371,6 +372,28 @@ test('the map jumps to the popup for a reader who asks for less motion', async (
   await openPopup(page, 'long-note', 'list', true)
   expect(await faults(page)).toEqual([])
   expect(await moves(page)).toBe(0)
+})
+
+test('the focus goes back to the row or the marker that a popup was opened from', async ({ page }) => {
+  await mockSite(page)
+  await page.goto(VISITOR_URL)
+  const marker = page.locator('.atlas-stray-marker').first()
+  for (const opener of [rowOf(page, 'note'), marker]) {
+    await opener.focus()
+    await page.keyboard.press('Enter')
+    await expect(closeButton(page)).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(popupOf(page)).toHaveCount(0)
+    await expect(opener).toBeFocused()
+  }
+
+  // A press on the map closes the popup too, and leaves the focus where the press put it.
+  await openPopup(page, 'note', 'list', false)
+  await mapAtRest(page)
+  const map = (await page.locator('.map-canvas').boundingBox())!
+  await page.mouse.click(map.x + 20, map.y + map.height - 20)
+  await expect(popupOf(page)).toHaveCount(0)
+  await expect(rowOf(page, 'note')).not.toBeFocused()
 })
 
 /**

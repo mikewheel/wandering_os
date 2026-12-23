@@ -53,7 +53,8 @@ const POLL_MS = 30_000
  * them. The page reads the atlas again only while a trip is live.
  */
 
-type StrayOpener = (stray: AtlasStrayEntry) => void
+/** Opens a stray's popup. When it closes, the focus goes back to `opener`, the row or the marker that was pressed. */
+type StrayOpener = (stray: AtlasStrayEntry, opener: HTMLElement) => void
 
 /** The stray whose popup is open, and the popup's element for the owner buttons. */
 interface OpenPopup {
@@ -361,7 +362,7 @@ function AtlasMap({
       }
     })
 
-    openStrayRef.current = (stray) => {
+    openStrayRef.current = (stray, opener) => {
       if (!stray.coords) return
       const coords = stray.coords
       let popup = popupRef.current
@@ -430,6 +431,8 @@ function AtlasMap({
         picture?.removeEventListener('load', fit)
         map.off('resize', fitMap)
         map.off('movestart', noteMove)
+        // The focus was in the popup, which has left the page.
+        if (document.activeElement === document.body && opener.isConnected) opener.focus({ preventScroll: true })
       })
     }
 
@@ -465,7 +468,7 @@ function AtlasMap({
         ev.stopPropagation()
         // the stray as the page shows it now, after any edit
         const current = atlasRef.current.strays.find((s) => s.eventId === stray.eventId)
-        if (current) openStrayRef.current?.(current)
+        if (current) openStrayRef.current?.(current, el)
       })
       markers.set(
         stray.eventId,
@@ -794,7 +797,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                         type="button"
                         className="atlas-stray-row"
                         data-type={stray.type}
-                        onClick={() => openStrayRef.current?.(stray)}
+                        onClick={(e) => openStrayRef.current?.(stray, e.currentTarget)}
                       >
                         {body}
                       </button>

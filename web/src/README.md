@@ -91,7 +91,8 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 | Height | At most what the map has room for, which `sizePopup` hands to `styles.css` as `--popup-room`. A tall photo or video shrinks first, down to 6 rem, and a photo lower than that keeps its own height. Then the capture (`.atlas-popup-capture`) scrolls, and the owner's buttons stay in view below it. While it scrolls it has a tab stop, since Safari gives a scrolling element none. Screen readers name it after the stray's type. |
 | Later changes | It fits again when a `ResizeObserver` sees the popup or the owner's part of it change size, as when the buttons arrive or a line appears under them, when its thumbnail has loaded, and after an edit of its text. When the map changes size, the popup's height follows, and the map eases to it again unless the reader has moved the map. |
 | What it lies over | The basemap menu, the zoom buttons and the trip card (`z-index`) |
-| Opened from the list | The page scrolls the map into view, which on a phone lies above the list. Focus moves to the popup's close button. |
+| Opened from the list | The page scrolls the map into view, which on a phone lies above the list. |
+| Focus | Moves to the popup's close button. When the popup closes with the focus in it, the focus goes back to the row or the marker that opened it. |
 
 ## Owner changes to strays on the homepage
 
