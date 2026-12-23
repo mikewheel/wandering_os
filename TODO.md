@@ -14,7 +14,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
 | Deploys from GitHub | Work. |
-| iPhone app | Reinstalled 2026-12-21. Notes reach the server. |
+| iPhone app | New version installed 2026-12-23, not yet tried on a trip. |
 | Event archive (S3) | Intact. |
 | Tests | All pass: services, infra, tools, web, Flink, iOS. |
 | Dependencies | Up to date within their version ranges, with no known vulnerabilities. Major upgrades are under Upkeep. |
@@ -31,43 +31,31 @@ Open work in priority order: sections first, then items within each section. Eac
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
    - a note that starts with `@bot` gets a reply in the Inbox tab.
-2. **Deploy what waited for the trip test** · Claude. Merged but not deployed:
-   - stays: deleting a location point inside a stay removes the stay;
-   - voice notes: the publisher copies each recording into a clean file and publishes its transcript. After the deploy, run `just publish --atlas` and republish "Maiden Voyage", the trip with the one voice note;
-   - publish while live, server half: a trip whose `trip_start` carries `publishWhileLive: false` stays off the site, and off MCP for friends, until it ends. Run the held-trip check in pull request 117 while no real trip is active;
-   - request tracing: every stage logs the event's id and the API request id. Check it with the event id that the deploy's smoke test prints: `just trace <eventId> --since 1h` shows produce, the archiver, the graph-writer and the live-publisher with one request id;
-   - videos: the publisher publishes a video with a cleaned copy and its cover art as the poster, and a failed publish keeps a good copy;
-   - trip delete: a `trip_delete` event removes a whole trip from the graph, its page, the homepage, the atlas and MCP. Post one only after the deploy has finished, and run the check in pull request 122 with a `test-` trip;
-   - deletes in the graph: deleting a question to `@bot` deletes its reply, and a `trip_delete` takes its page down while the graph is paused. Before the deploy, count the ledger's delete rows as pull request 139 says, and after it post a new `event_delete` for any deleted question that had a reply. Run the check in pull request 139 on a held `test-` trip. Flink stops counting a `trip_delete` as activity once `flink-deploy.yml` runs between trips;
-   - MCP: `query_graph` answers the owner token only, and friends and anonymous callers no longer see held trips or trips without a ledger row, `graph://stats` included. Run the checks in pull request 126;
-   - observability: a new stack, `WosObservabilityStack`, with the dashboard `wos-overview` and the saved query `WosTrace`; the API's access log, which `just trace` shows as `api-access`; and an alarm on failing live-publisher rebuilds. Run the checks in pull request 129;
-   - time and place edits: the graph-writer moves an event to the time or place that an `event_edit` gives, on both chains, and the pages and MCP follow. Send such an edit only after the deploy has finished, and run the check in pull request 124 with a `test-` trip;
-   - refused media: the publisher tags a voice note or video it refused, skips its download on later publishes, and deletes a stale copy only if it is unchanged. Run the checks in pull request 131;
-   - the owner's trip list: `GET /v1/trips` and `GET /v1/trips/{tripId}` answer the owner token only, and the homepage in owner mode lists hidden and held trips, each with Re-publish. Run the checks in pull request 134;
-   - MCP fails closed: a server for friends or anonymous callers that has no list of the trips they may see withholds every trip and logs a warning. Production always supplies the list, so answers stay the same. Run the checks in pull request 135;
-   - security headers: CloudFront sends a Content-Security-Policy, HSTS, nosniff and a referrer policy with every page and trip file. Dispatch `web-deploy.yml` right after `backend-deploy.yml`, because the policy blocks the old fixture trips' photos until the web deploy replaces them. Run the checks in pull request 136;
-   - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
-   - the website's time and place editor in owner mode, also with `web-deploy.yml`, which must follow `backend-deploy.yml` because an older backend sends an edit without text to the dead-letter queue. Run the checks in pull request 138 on a `test-` trip;
-   - the app's zone editor, its "Publish while live" switch, its uploads of files over 4 MB with videos prepared at 720p, its time and place editor, and what it learns from `GET /v1/trips/{tripId}` (a released hold, a trip deleted on another device), installed with `just flash` after the backend deploy, because an older server publishes a held trip live and refuses or drops an edit's new time or place.
-
-   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134, 135, 136, 138 and 139 pass, and the new app is on the phone.
-3. **Check the new app on the phone** · You. Once it is installed:
+2. **Check the new app on the phone** · You. The phone has had the new version since 2026-12-23:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
    - record a 20-second video and send it: the capture screen shows "Preparing video…", the Outbox shows the upload and then sent, and the clip plays on its trip page. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload;
    - on a `test-` trip, move a note to another time and a photo to another place, and try a spot inside a privacy zone, as pull request 137 lists;
-   - on `test-` trips, release a held trip from the website and see the Blog tab open its page with LIVE, and delete an active trip from the website and see the phone stop it with one "Trip deleted" alert, as pull request 140 lists.
+   - on a `test-` trip, release a held trip from the website and see the Blog tab open its page with LIVE, as pull request 140 lists.
+3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
+   - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of each hidden `test-` trip that the checks left in the homepage's owner list;
+   - an edit of a time alone and of a place alone, on the website;
+   - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
+
+   Finished when they pass and the owner list names no `test-` trip.
 
 ## Privacy and security
 
 1. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
-2. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5, which production serves until the web deploy after the real-trip test, starts its map workers from blob: URLs. MapLibre GL 6 loads its worker from a file on the site. Finished when production serves MapLibre 6 and both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
+2. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
+3. **MCP gives out a location captured outside every trip** · Claude. `where_at` in services/mcp/src/server.ts answers with events that belong to no trip, to anyone. The website shows such notes and photos as stray captures and leaves out a `location`, so MCP tells friends of a place the site does not publish. Privacy zones still apply. The graph holds one such event, from 2026-07-04. Finished when friends and anonymous callers get from `where_at` what the homepage shows, with a test.
 
 ## The iPhone app
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
 3. **A capture saved as its trip is deleted becomes a stray** · Claude. The app stamps a capture's trip when it is saved. If the phone learns that the active trip was deleted while a capture screen is open, the capture is saved with no trip, sent, and published among the homepage's strays. Finished when such a capture stays with the deleted trip, with a test. Pull request 121 changes the same capture screens.
+4. **Tracking stays off after the app is closed during a trip** · Claude. Swiping the app closed, a restart of the phone, or iOS ending the app stops location tracking, and the next launch leaves it off: only the "Track location" switch and Resume start it (LocationStreamEngine.swift). The trip's line then has a gap until someone notices. Finished when a launch during an active, unpaused trip starts tracking again if it was on, with a test, and iOS may relaunch the app in the background for it.
 
 ## Backfill past places
 
@@ -76,20 +64,24 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Delete a whole trip** · Claude. The server half (`trip_delete`, pull requests 122 and 139) is merged and deploys after the real-trip test, and a phone stops a trip deleted elsewhere (pull request 140). Left: a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone. Finished when the owner can delete an ended trip from the website and from the phone.
+1. **Delete a whole trip** · Claude. The server half (`trip_delete`, pull requests 122 and 139) is deployed, and a phone stops a trip deleted elsewhere (pull request 140). Left: a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone. Finished when the owner can delete an ended trip from the website and from the phone.
 2. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
 3. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
 4. **Owner mode keeps a deleted question's reply until the next fetch** · Claude. Since pull request 139 the server deletes a `@bot` reply with its question, and `applyChanges` in web/src/lib/ownerChanges.ts still hides only the question, so the reply stays on the owner's page until it next fetches `data.json`. Finished when owner mode hides the reply with its question, with a test.
 5. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
 6. **Remove place for a place the route lends** · Claude. `data.json` gives an event's coordinates without saying whether they are its own or lent by the route (services/publisher/src/source.ts), so the website's edit dialog offers Remove place for both. On a lent place the edit changes nothing, and the status line says so after three minutes. Finished when `data.json` marks a lent place and the dialog offers Remove place only for an event's own place.
 7. **A time picked on the iPhone may land on the minute** · Claude. The website's edit dialog reads a time without seconds as :00 seconds, because Chromium writes 10:30:00 as `10:30`. A picker that sets whole minutes, as Safari on the iPhone may, then puts every moved event at :00 seconds, and touching the picker and putting the same minute back counts as a change. The app keeps the event's own seconds. Finished when the Blog tab has been checked, and, if its picker sets whole minutes, the website keeps the event's own seconds there, with a test.
+8. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
+9. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`, and after the resume MCP gives it out again. Finished when the page follows the ledger while the graph is paused, and MCP leaves out every event whose delete is in the ledger, with tests.
 
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 3. **More browser tests in WebKit** · Claude. The iPhone app's Blog tab runs WebKit, and CI's WebKit run leaves out web/e2e/owner-edit.spec.ts (owner-mode edits, deletes, inserts, and time and place changes), because Playwright's WebKit hands a route no multipart body and the spec's mock API reads one. On Linux it also skips the voice note and video request tests, because WebKit plays media through GStreamer there. Finished when those specs run in WebKit in CI, for example with a mock API served on the preview origin.
-4. **Lucid pages behind their sources** · Claude. Four Lucid originals lack recent changes to their `.mmd` sources: c4-containers, story-fanout and stack-graph still say that the graph-writer forwards every record to `wos.graphed.v1` after it is stored, though a `trip_delete` goes first, and the test map lacks the rows that pull request 143 changed. Finished when the Lucid pages match the sources in docs/diagrams/src.
+4. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of the 128 MB that infra/lib/api-stack.ts leaves them by default. None has run out so far. Finished when they have 256 MB in production.
+5. **A page kept from before a deploy can come up empty** · Claude. `web-deploy.yml` uploads index.html without a `Cache-Control` header and deletes the previous build's scripts at once. A browser that reuses its old index.html after it has dropped the scripts shows an empty page until a reload. Finished when index.html is served with `no-cache`, and the deploy keeps the previous build's scripts.
+6. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
 
 ## Look and feel
 
@@ -99,6 +91,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Let Claude write to trips through MCP** · Decide. Owner-only tools to add notes, link events and import photos, all going through `/v1/produce`. `@bot` would also gain access to the graph.
 2. **Other model providers for the app** · Decide. Plan: [APPLE_FOUNDATION_MODELS_PROVIDERS.md](docs/plans/APPLE_FOUNDATION_MODELS_PROVIDERS.md).
+3. **A stay can go missing between two pages of `get_timeline`** · Claude. The query in services/mcp/src/server.ts sorts a stay after the location point with the same time, and the next page's cursor starts past both, so a stay at the end of a page is left out. Pages of the default size lose none on the three July trips. Finished when the sort and the cursor use the same order, with a test.
 
 ## Without a schedule
 
@@ -147,33 +140,35 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The backend and the website run everything merged up to pull request 144, checked in production with test trips. The three July pages were published again, and "Maiden Voyage" plays its voice note
+- 2026-12-23 · Four Lucid diagrams show what their sources in docs/diagrams/src show
 - 2026-12-23 · `just diagrams` renders the architecture diagrams the same way every time, so a changed SVG means a changed source, and the test map lists the app's newer test suites
-- 2026-12-22 · The app asks the server about its trips: the Blog tab opens a held trip's page once the trip is released, and a trip deleted on another device stops recording and shows as deleted in the Outbox (merged; installed after the backend deploy)
-- 2026-12-22 · Deleting a question to `@bot` deletes its reply, also a reply stored before the question or by an older version, and a deleted trip's page comes down while the graph is paused (merged; deploys after the real-trip test)
-- 2026-12-22 · In owner mode the website can move an event to another time or place: the time at the trip's own UTC offset, the place on a small map or as typed coordinates (merged; deploys after the real-trip test, after the backend)
-- 2026-12-22 · The site sends a Content-Security-Policy and three other security headers from CloudFront, and a browser test fails on any violation of the policy, in Chromium and WebKit (merged; deploys after the real-trip test)
-- 2026-12-22 · The app can move an event to another time or place, offering only what the server allows and refusing a spot inside a privacy zone that hides locations (merged; installed after the backend deploy)
-- 2026-12-22 · MCP withholds every trip from friends and anonymous callers when the list of trips they may see is missing (merged; deploys after the real-trip test)
-- 2026-12-22 · In owner mode the homepage lists hidden and held trips, each with Re-publish, from a new owner-only `GET /v1/trips` (merged; deploys after the real-trip test)
-- 2026-12-22 · The publisher remembers a voice note or video it refused and skips its download on later publishes, and removes a stale copy only if it is unchanged (merged; deploys after the real-trip test)
-- 2026-12-22 · An `event_edit` can give an event a new time or place, and the graph's chains, the pages and MCP follow (merged; deploys after the real-trip test)
-- 2026-12-22 · A CloudWatch dashboard, `wos-overview`, shows the pipeline; the API writes an access log that `just trace` reads; a saved Logs Insights query, `WosTrace`, follows one event; and failing live-publisher rebuilds raise an alarm (merged; deploys after the real-trip test)
-- 2026-12-22 · MCP answers `query_graph` for the owner token only, and withholds held trips and trips without a ledger row from friends and anonymous callers, in `graph://stats` too (merged; deploys after the real-trip test)
+- 2026-12-22 · The app asks the server about its trips: the Blog tab opens a held trip's page once the trip is released, and a trip deleted on another device stops recording and shows as deleted in the Outbox
+- 2026-12-22 · Deleting a question to `@bot` deletes its reply, also a reply stored before the question or by an older version, and a deleted trip's page comes down while the graph is paused
+- 2026-12-22 · In owner mode the website can move an event to another time or place: the time at the trip's own UTC offset, the place on a small map or as typed coordinates
+- 2026-12-22 · The site sends a Content-Security-Policy and three other security headers from CloudFront, and a browser test fails on any violation of the policy, in Chromium and WebKit
+- 2026-12-22 · The app can move an event to another time or place, offering only what the server allows and refusing a spot inside a privacy zone that hides locations
+- 2026-12-22 · MCP withholds every trip from friends and anonymous callers when the list of trips they may see is missing
+- 2026-12-22 · In owner mode the homepage lists hidden and held trips, each with Re-publish, from a new owner-only `GET /v1/trips`
+- 2026-12-22 · The publisher remembers a voice note or video it refused and skips its download on later publishes, and removes a stale copy only if it is unchanged
+- 2026-12-22 · An `event_edit` can give an event a new time or place, and the graph's chains, the pages and MCP follow
+- 2026-12-22 · A CloudWatch dashboard, `wos-overview`, shows the pipeline; the API writes an access log that `just trace` reads; a saved Logs Insights query, `WosTrace`, follows one event; and failing live-publisher rebuilds raise an alarm
+- 2026-12-22 · MCP answers `query_graph` for the owner token only, and withholds held trips and trips without a ledger row from friends and anonymous callers, in `graph://stats` too
 - 2026-12-22 · Backend and web CI run when only the root `package.json` or `package-lock.json` changes
-- 2026-12-22 · A `trip_delete` event removes a whole trip from the graph, its page, the homepage, the atlas and MCP, and keeps it in the archive (merged; deploys after the real-trip test)
-- 2026-12-22 · The website runs MapLibre GL 6, and a web deploy keeps the map worker files of earlier builds, so a page left open across a deploy keeps its map (merged; deploys after the real-trip test)
+- 2026-12-22 · A `trip_delete` event removes a whole trip from the graph, its page, the homepage, the atlas and MCP, and keeps it in the archive
+- 2026-12-22 · The website runs MapLibre GL 6, and a web deploy keeps the map worker files of earlier builds, so a page left open across a deploy keeps its map
 - 2026-12-22 · The site loads a trip's files only from its own origin, and a browser test fails when its page sends a request to the production site or API
-- 2026-12-22 · Trip pages and the homepage play videos from a cleaned copy, with the clip's cover art as the poster; a clip the cleaner refuses shows as a text card (merged; deploys after the real-trip test)
-- 2026-12-22 · A failed media publish deletes a stale copy only if a read just before the delete still finds it stale, and publishes a current copy that another publisher stored meanwhile (merged; deploys after the real-trip test)
-- 2026-12-22 · The app sends files over 4 MB through an upload link that keeps going in the background, and prepares videos as 720p H.264 clips of up to a minute (merged; installed after the real-trip test)
-- 2026-12-22 · `just trace <eventId>` follows one event through the logs of every stage, joined by the API request id (merged; deploys after the real-trip test)
+- 2026-12-22 · Trip pages and the homepage play videos from a cleaned copy, with the clip's cover art as the poster; a clip the cleaner refuses shows as a text card
+- 2026-12-22 · A failed media publish deletes a stale copy only if a read just before the delete still finds it stale, and publishes a current copy that another publisher stored meanwhile
+- 2026-12-22 · The app sends files over 4 MB through an upload link that keeps going in the background, and prepares videos as 720p H.264 clips of up to a minute
+- 2026-12-22 · `just trace <eventId>` follows one event through the logs of every stage, joined by the API request id
 - 2026-12-22 · The website's owner mode edits text and deletes events on trip pages; a change shows at once, and the page says when the public copy has caught up
-- 2026-12-22 · The app's Settings has a "Publish while live" switch: a trip started with it off sends `publishWhileLive: false`, and the Blog tab shows the homepage with HELD until the trip ends (merged; installed after the real-trip test)
-- 2026-12-22 · A trip whose `trip_start` carries `publishWhileLive: false` has no page and no homepage or atlas entry until it ends or the owner re-publishes it, and MCP withholds it from friends (merged; deploys after the real-trip test)
+- 2026-12-22 · The app's Settings has a "Publish while live" switch: a trip started with it off sends `publishWhileLive: false`, and the Blog tab shows the homepage with HELD until the trip ends
+- 2026-12-22 · A trip whose `trip_start` carries `publishWhileLive: false` has no page and no homepage or atlas entry until it ends or the owner re-publishes it, and MCP withholds it from friends
 - 2026-12-22 · Trip pages play voice notes and videos that have a published file, and show a voice note's transcript
-- 2026-12-22 · Voice notes publish as a cleaned audio file with their transcript (merged; deploys after the real-trip test)
-- 2026-12-22 · The app's zone editor draws shapes of up to 100 points and sets decoys; the phone drops positions in a decoy zone until two minutes after the server has the zone (merged; installed after the real-trip test)
-- 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP (merged; deploys after the real-trip test)
+- 2026-12-22 · Voice notes publish as a cleaned audio file with their transcript
+- 2026-12-22 · The app's zone editor draws shapes of up to 100 points and sets decoys; the phone drops positions in a decoy zone until two minutes after the server has the zone
+- 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP
 - 2026-12-22 · The page of a hidden trip offers the owner Re-publish and shows the trip once it is back
 - 2026-12-22 · The app stops location tracking when a trip is paused or ended, gives pause, resume and end markers a place more often, and closes capture screens at once while offline
 - 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)
