@@ -78,9 +78,8 @@ const nodeOf = ({ properties, tripId }: Row): DeletedNode => ({
  *   by its `REPLIES_TO` edge, or by its id, which derives from the question's.
  * - The stays of its trip whose window holds its capture time, when it was
  *   captured with coordinates (shared/src/stays.ts). The graph-writer records
- *   that time in the ledger as it applies the delete. Until then the node has
- *   it, unless an edit moved the event: the stay around such an event is left
- *   out once the graph-writer has recorded the time.
+ *   that time in the ledger as `fixT` when it applies the delete. Until then
+ *   it is read from the event's node (`captureTimeOf`).
  */
 async function findDeletedNodes(
   read: RunFn,
@@ -116,12 +115,31 @@ async function findDeletedNodes(
   }
   for (const { tripId, fixT } of deletedEvents) if (fixT !== undefined) addFixTime(tripId, fixT)
   for (const node of nodes.values()) {
-    if (isFix(node) && deletes.get(node.eventId)?.moved === false) {
-      addFixTime(node.tripId, node.properties.t as number)
-    }
+    const event = deletes.get(node.eventId) // none for a reply that goes with its question
+    const t = event && captureTimeOf(node, event)
+    if (t !== undefined) addFixTime(node.tripId, t)
   }
   for (const stay of await staysOf(read, fixTimes)) nodes.set(stay.eventId, stay)
   return [...nodes.values()]
+}
+
+/**
+ * When a deleted event was captured, if it was captured with coordinates, as
+ * far as its node tells:
+ *
+ * - An edit of the place leaves the time, but the node no longer shows whether
+ *   the event came with coordinates, so the event counts as if it had.
+ * - An edit of the time replaces the one on the node once the graph-writer has
+ *   applied it. The stays around such an event are left out once the ledger has
+ *   its `fixT`.
+ */
+const captureTimeOf = (
+  node: DeletedNode,
+  { createdAt: newTime, place: newPlace }: DeletedEvent,
+): number | undefined => {
+  const t = node.properties.t as number
+  if (newTime !== undefined && Date.parse(newTime) === t) return undefined
+  return isFix(node) || newPlace !== undefined ? t : undefined
 }
 
 /** The stays whose window holds one of their trip's deleted fixes; those outside a trip go by the fixes outside a trip. */

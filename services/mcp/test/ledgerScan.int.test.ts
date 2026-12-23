@@ -136,7 +136,7 @@ describe.skipIf(!dockerUp)('ledger scan (DynamoDB Local)', () => {
     await revisions.record(revision(1, 'test-open', {}))
     await revisions.recordDeletedFix('test-open', uuid(1), FIX_T)
     await revisions.record(revision(2, 'test-open', {}))
-    // moved, then deleted
+    // its time edited, then deleted
     await revisions.record(
       revision(3, 'test-held', { type: 'event_edit', meta: { newCreatedAt: '2026-07-10T18:00:00Z' } }),
     )
@@ -173,10 +173,10 @@ describe.skipIf(!dockerUp)('ledger scan (DynamoDB Local)', () => {
   it('finds the deleted events of every trip and of none, and no event that was only edited', async () => {
     const { deletedEvents } = await createLedgerScanSource(ddb, TABLE).load()
     expect([...deletedEvents].sort((a, b) => a.eventId.localeCompare(b.eventId))).toEqual([
-      { eventId: uuid(1), tripId: 'test-open', fixT: FIX_T, moved: false },
-      { eventId: uuid(2), tripId: 'test-open', moved: false },
-      { eventId: uuid(3), tripId: 'test-held', moved: true },
-      { eventId: uuid(4), tripId: null, moved: true },
+      { eventId: uuid(1), tripId: 'test-open', fixT: FIX_T },
+      { eventId: uuid(2), tripId: 'test-open' },
+      { eventId: uuid(3), tripId: 'test-held', createdAt: '2026-07-10T18:00:00.000Z' },
+      { eventId: uuid(4), tripId: null, place: null },
     ])
   })
 

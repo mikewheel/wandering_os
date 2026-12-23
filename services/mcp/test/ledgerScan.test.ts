@@ -100,9 +100,9 @@ describe('createLedgerScanSource', () => {
     await expect(source.load()).resolves.toEqual({
       trips: new Map([['test-open-1', null]]),
       deletedEvents: [
-        { eventId: eventId(1), tripId: 'test-open-1', fixT: FIX_T, moved: false },
-        { eventId: eventId(2), tripId: 'test-open-1', moved: true },
-        { eventId: eventId(3), tripId: null, moved: false },
+        { eventId: eventId(1), tripId: 'test-open-1', fixT: FIX_T },
+        { eventId: eventId(2), tripId: 'test-open-1', createdAt: '2026-07-05T12:00:00.000Z' },
+        { eventId: eventId(3), tripId: null },
       ],
     })
   })
@@ -185,7 +185,7 @@ describe('createLedgerScanSource', () => {
 describe('cachedLedgerScanSource', () => {
   const scanOf = (tripId: string, reason: WithheldReason): LedgerScan => ({
     trips: new Map([[tripId, reason]]),
-    deletedEvents: [{ eventId: eventId(1), tripId, moved: false }],
+    deletedEvents: [{ eventId: eventId(1), tripId }],
   })
 
   it('keeps one scan for the TTL, trips and deleted events together, and scans again after', async () => {

@@ -528,7 +528,7 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
             },
           },
           zones: { load: async () => [] },
-          ledger: ledgerOf([[OPEN, null]], [{ eventId: note.eventId, tripId: OPEN, moved: false }]),
+          ledger: ledgerOf([[OPEN, null]], [{ eventId: note.eventId, tripId: OPEN }]),
           presign: async (key) => `https://stub/${key}`,
         }),
         publicAccess: true,

@@ -207,12 +207,11 @@ describe('deletedEventOf: a deleted event read from a scanned ledger row', () =>
       eventId: TARGET,
       tripId: 'trip-1',
       fixT: FIX_T,
-      moved: false,
     })
   })
 
   it('leaves the capture time out until it is recorded', () => {
-    expect(deletedEventOf(row())).toEqual({ eventId: TARGET, tripId: 'trip-1', moved: false })
+    expect(deletedEventOf(row())).toEqual({ eventId: TARGET, tripId: 'trip-1' })
   })
 
   it('reads an event outside a trip, and a trip id with a # in it', () => {
@@ -221,12 +220,12 @@ describe('deletedEventOf: a deleted event read from a scanned ledger row', () =>
   })
 
   it.each([
-    ['a new time', { newCreatedAt: '2026-07-02T18:30:00.000Z' }, true],
-    ['a new place', { place: { lat: 1, lon: 2 } }, true],
-    ['a cleared place', { place: null }, true],
-    ['a new text', { text: 'fixed' }, false],
-  ])('knows whether an edit moved the event: %s', (_, edit, moved) => {
-    expect(deletedEventOf(row(edit))?.moved).toBe(moved)
+    ['a new time', { newCreatedAt: '2026-07-02T18:30:00.000Z' }, { createdAt: '2026-07-02T18:30:00.000Z' }],
+    ['a new place', { place: { lat: 1, lon: 2 } }, { place: { lat: 1, lon: 2 } }],
+    ['a cleared place', { place: null }, { place: null }],
+    ['a new text', { text: 'fixed' }, {}],
+  ])('gives the time and place an edit set, and no text: %s', (_, edit, edited) => {
+    expect(deletedEventOf(row(edit))).toEqual({ eventId: TARGET, tripId: 'trip-1', ...edited })
   })
 
   it.each([

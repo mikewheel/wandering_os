@@ -14,7 +14,7 @@ const TRIP = 'test-lookup-1'
 const NOTE = '0197d2a6-0000-4000-8000-00000000000a'
 const T = Date.parse('2026-08-20T15:00:00.000Z')
 
-const deletedNote: DeletedEvent = { eventId: NOTE, tripId: TRIP, moved: false }
+const deletedNote: DeletedEvent = { eventId: NOTE, tripId: TRIP }
 const noteRow = { properties: { eventId: NOTE, type: 'note', t: T, text: 'gone' }, tripId: TRIP }
 const noteNode = { eventId: NOTE, tripId: TRIP, properties: noteRow.properties }
 

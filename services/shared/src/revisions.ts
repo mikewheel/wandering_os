@@ -297,16 +297,15 @@ const fromItem = (item: Record<string, unknown>): EventRevision => {
   }
 }
 
-/** A deleted event, as its row in the store describes it. */
-export interface DeletedEvent {
+/**
+ * A deleted event, with the time and place an edit gave it and its `fixT`, where
+ * its row in the store has them.
+ */
+export interface DeletedEvent extends Omit<EventRevision, 'deleted' | 'text'> {
   /** lowercased, as the store keys it */
   eventId: string
   /** null for an event outside a trip */
   tripId: string | null
-  /** `EventRevision.fixT`, once the graph-writer has recorded it */
-  fixT?: number
-  /** An edit set the event's time or place, so its graph node no longer holds those it was captured with. */
-  moved: boolean
 }
 
 /** The attributes `deletedEventOf` reads, for the projection of a scan. */
@@ -329,15 +328,10 @@ export function deletedEventOf(item: Record<string, unknown>): DeletedEvent | un
   if (typeof pk !== 'string' || typeof sk !== 'string' || !pk.startsWith(REVISION_PK_PREFIX)) {
     return undefined
   }
-  const { deleted, fixT, createdAt, place } = fromItem(item)
+  const { deleted, text: _text, ...revision } = fromItem(item)
   if (!deleted) return undefined
   const trip = pk.slice(REVISION_PK_PREFIX.length)
-  return {
-    eventId: sk,
-    tripId: trip === UNTRIPPED ? null : trip,
-    ...(fixT === undefined ? {} : { fixT }),
-    moved: createdAt !== undefined || place !== undefined,
-  }
+  return { eventId: sk, tripId: trip === UNTRIPPED ? null : trip, ...revision }
 }
 
 export function createDdbRevisionStore(ddb: DynamoDBDocumentClient, table: string): RevisionStore {
