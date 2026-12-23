@@ -16,6 +16,9 @@ final class ScreenHost {
     let zones: PrivacyZoneStore
     let tripState: TripStateService
     let eventState: EventStateService
+    let workouts: WorkoutImporter
+    /// What the watch has saved to Health.
+    let health = FakeWorkoutSource()
     let server: Server
     /// Says what the server has for the events whose screens open.
     let events = FakeEventServer()
@@ -54,6 +57,8 @@ final class ScreenHost {
         tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: NoTripStates(),
                                      tracking: engine, producer: producer, defaults: fixture.defaults)
         eventState = EventStateService(store: fixture.store, client: events, tripState: tripState)
+        workouts = WorkoutImporter(settings: fixture.settings, trips: fixture.trips, store: fixture.store,
+                                   producer: producer, source: health, zones: zones, defaults: fixture.defaults)
         self.fixture = fixture
         self.server = server
         self.zones = zones
@@ -76,6 +81,7 @@ final class ScreenHost {
             .environment(zones)
             .environment(tripState)
             .environment(eventState)
+            .environment(workouts)
             .modelContainer(fixture.store.context.container))
         window.makeKeyAndVisible()
         self.window = window

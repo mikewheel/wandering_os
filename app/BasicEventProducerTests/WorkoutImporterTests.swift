@@ -88,6 +88,8 @@ final class WorkoutImporterTests: XCTestCase {
     private var heldAnswers: [CheckedContinuation<Void, Never>] = []
     /// Sends the producer asked background time for, finished before the store goes away.
     private var backgroundWork: [(name: String, work: Task<Void, Never>)] = []
+    /// The zone list the server returns. Nil while it cannot be reached, so no zone is ever confirmed.
+    private var serverZones: String?
 
     private var store: EventStore { fixture.store }
     private var trips: TripManager { fixture.trips }
@@ -102,9 +104,15 @@ final class WorkoutImporterTests: XCTestCase {
                                  transport: { [unowned self] _, body, _ in try await answer(body) },
                                  now: { [unowned self] in now })
         producer.keepAwake = { [unowned self] in backgroundWork.append(($0, $1)) }
-        // The zone server cannot be reached, so no zone is ever confirmed.
-        zones = PrivacyZoneStore(settings: settings, defaults: fixture.defaults,
-                                 transport: { _ in throw URLError(.notConnectedToInternet) })
+        makeImporter()
+    }
+
+    /// The importer with the zones stored on the phone, as a launch makes them.
+    private func makeImporter() {
+        zones = PrivacyZoneStore(settings: settings, defaults: fixture.defaults, transport: { [unowned self] _ in
+            guard let serverZones else { throw URLError(.notConnectedToInternet) }
+            return (Data(serverZones.utf8), HTTPURLResponse.stub(200))
+        })
         importer = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
                                    source: source, zones: zones, defaults: fixture.defaults,
                                    now: { [unowned self] in now })
@@ -1063,6 +1071,83 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(source.routeReads, [run.uuid])
         XCTAssertTrue(fixture.allEvents.isEmpty, "no workout and no route fixes")
         XCTAssertTrue(requests.isEmpty)
+    }
+
+    // MARK: Privacy zones that cannot be read
+
+    /// A launch that cannot read the zones stored on the phone, which were in
+    /// sync with the server before. The server cannot be reached for now.
+    private func launchWithoutTheZones() async {
+        await zones.sync()   // the one that began with the store, if it still runs
+        serverZones = #"{"zones":[],"version":1}"#
+        await zones.sync()
+        serverZones = nil
+        fixture.defaults.set(Data("[{}]".utf8), forKey: "privacyZones.list")
+        makeImporter()
+        await zones.sync()
+        XCTAssertEqual(zones.gap, .unread)
+    }
+
+    func testWithoutThePrivacyZonesAWorkoutIsSentAndItsRouteIsNotRead() async {
+        await launchWithoutTheZones()
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(requests.map { $0["type"] as? String }, ["workout"])
+        XCTAssertEqual(workoutEvents.first?.metadata, WorkoutEnvelope(run).metadata)
+        XCTAssertTrue(source.routeReads.isEmpty)
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 route still to come")
+        XCTAssertTrue(importer.routesWaitForZones)
+    }
+
+    func testARouteWaitsForThePrivacyZonesPast24HoursAndIsReadWithThem() async {
+        await launchWithoutTheZones()
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run)
+        source.routes[run.uuid] = points
+        await importWithRoutes([run])
+
+        now += WorkoutRouteBacklog.patience + 1
+        await importer.importNew()
+        await importer.importNew()
+        XCTAssertTrue(source.routeReads.isEmpty)
+
+        // A hotel at the start of the run.
+        let hotel = points[0].coordinate
+        serverZones = #"{"zones":[{"id":"hotel","name":"Hotel","center":{"lat":\#(hotel.latitude),"lon":\#(hotel.longitude)},"#
+            + #""radiusM":150,"kind":"lodging"}],"version":2}"#
+        await zones.sync()
+        XCTAssertEqual(zones.zones.map(\.name), ["Hotel"])
+        XCTAssertFalse(importer.routesWaitForZones)
+        await importer.importNew()
+
+        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), points[2...].map(\.timestamp),
+                       "without the two points in the hotel's zone")
+        XCTAssertEqual(importer.lastSummary, "Added 3 route points")
+    }
+
+    func testAWorkoutListedForTheRoutesSwitchWaitsForThePrivacyZonesToo() async {
+        await launchWithoutTheZones()
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        queue([run])
+        await importer.setEnabled(true)
+        XCTAssertFalse(importer.routesWaitForZones, "routes are off")
+
+        now += WorkoutRouteBacklog.patience + 1
+        await importer.importNew()
+        serverZones = #"{"zones":[],"version":1}"#
+        await zones.sync()
+        await importer.setRoutesEnabled(true)
+
+        XCTAssertEqual(routeFixes(of: run).count, 5)
     }
 
     // MARK: Deleted trips and workouts

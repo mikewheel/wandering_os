@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The Settings section for Apple Watch workouts: the switch for workouts,
-/// the one for their routes, "Import now" and what the last import did.
+/// the one for their routes, "Import now", what the last import did, and why
+/// routes wait while privacy zones may be missing on the phone.
 struct WorkoutSettingsSection: View {
     @Environment(AppSettings.self) private var settings
     @Environment(WorkoutImporter.self) private var workouts
@@ -37,6 +38,10 @@ struct WorkoutSettingsSection: View {
             if let summary = workouts.lastSummary {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(summary)
+                    if workouts.routesWaitForZones {
+                        Text(ZoneFilter.incompleteNotice)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if let at = workouts.lastImportAt {
                         Text(at.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption).foregroundStyle(.secondary)

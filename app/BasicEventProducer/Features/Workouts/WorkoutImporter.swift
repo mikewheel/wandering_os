@@ -24,6 +24,8 @@ import Observation
 ///   Routes are read while their own switch is on, and only for workouts
 ///   still on the phone and not deleted (`canTakeRoute`). `WorkoutRoutePlan`
 ///   picks the points, with the privacy zones as they are at that moment.
+///   While zones may be missing on the phone no route is read, and none is
+///   given up.
 /// - An import runs when the app becomes active, on "Import now", and when
 ///   Health reports a new workout, which can wake the app in the background.
 ///   Health hears back once the new workouts are stored, and their sends go
@@ -41,6 +43,8 @@ final class WorkoutImporter {
     private(set) var lastImportAt: Date?
     /// What the last import did, or why it failed.
     private(set) var lastSummary: String?
+    /// Routes the last import left to come.
+    private var routesWaiting = 0
 
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let trips: TripManager
@@ -67,6 +71,10 @@ final class WorkoutImporter {
 
     /// False on a device without Health data, where Settings disables the switch.
     var isAvailable: Bool { source.isAvailable }
+
+    /// Whether a route is still to come that no import reads for now, because
+    /// privacy zones may be missing on the phone.
+    var routesWaitForZones: Bool { settings.importWorkoutRoutes && routesWaiting > 0 && !zones.areKnown }
 
     // MARK: The switches
 
@@ -234,7 +242,7 @@ final class WorkoutImporter {
         var fixes: [Event] = []
         if settings.importWorkoutRoutes {
             fixes = await importRoutes(into: &result)
-        } else {
+        } else if zones.areKnown {
             updateBacklog { $0.removeExpired(at: now()) }
         }
         // Asked again, as the owner can turn routes off during the reads.
@@ -242,6 +250,7 @@ final class WorkoutImporter {
             result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries
                 .filter { !trips.isDeleted($0.tripId) }.count
         }
+        routesWaiting = result.routesWaiting
         lastImportAt = now()
         lastSummary = result.summary
         return Stored(workoutIds: added, hasFixes: !fixes.isEmpty)
@@ -331,18 +340,18 @@ final class WorkoutImporter {
     }
 
     /// Whether the route of a listed workout may be read and stored now:
-    /// routes are on, and neither the workout nor its trip is deleted. A
-    /// workout that is gone from the phone or was deleted on the website, or
-    /// whose trip the server has deleted, leaves the list. One whose trip's
-    /// deletion still waits on the phone stays listed, since that trip can
-    /// come back.
+    /// routes are on, the phone has every privacy zone, and neither the
+    /// workout nor its trip is deleted. A workout that is gone from the phone
+    /// or was deleted on the website, or whose trip the server has deleted,
+    /// leaves the list. One whose trip's deletion still waits on the phone
+    /// stays listed, since that trip can come back.
     private func canTakeRoute(of entry: WorkoutRouteBacklog.Entry) -> Bool {
         let workout = entry.sample.uuid
         let event = store.event(withId: WorkoutIdentity.eventId(forWorkout: workout))
         if event?.deletedOnWebsite ?? true || trips.deletedMark(of: entry.tripId) == .confirmed {
             updateBacklog { $0.remove(workout) }
         }
-        return settings.importWorkoutRoutes && !trips.isDeleted(entry.tripId)
+        return settings.importWorkoutRoutes && zones.areKnown && !trips.isDeleted(entry.tripId)
             && WorkoutRouteBacklog.load(from: defaults).contains(workout)
     }
 

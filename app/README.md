@@ -504,6 +504,7 @@ again, it saves no position:
 - Location tracking stays off, and "Capture location now" is disabled.
 - Other captures and trip markers are saved and sent without a place. A library photo or video also loses the position in its file.
 - An edit cannot give an event a new place.
+- The route of an [Apple Watch workout](#apple-watch-workouts) is not read. The workout itself is imported and sent as usual.
 
 The Privacy zones screen says what is missing:
 
@@ -534,7 +535,8 @@ that fails to answer three times.
 | Route points | Kept inside the workout's trip, outside its pauses, where the privacy zones would keep a fix the phone took, more than 60 s from the phone's own fixes, removed ones included, and at least 50 m apart, up to 300 per route | `WorkoutRoutePlan` |
 
 - Route points follow the phone's zone rule as it stands at the import: a zone with a decoy drops them until the server has had it for two
-  minutes.
+  minutes. While [privacy zones may be missing on the phone](#zones-the-phone-cannot-read), no route is read and none is given up, however
+  long that takes, and the status line says so. The first import after the zones are back reads them.
 - The pause rule reads the trip's record and its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before
   trip records kept them (`TripRecord.endedPauses`). Before such markers leave the phone, through "Clear sent", "Remove from phone" or "Delete
   everywhere", `EventStore` adds the ended pauses they mark to the trip's record. A pause marker without a resume marker is the pause in
