@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent 
 import { typeColor } from '../lib/colors'
 import { buildDeleteEnvelope, buildEditEnvelope, postEvent, type DeleteEnvelope, type EditEnvelope } from '../lib/owner'
 import type { OwnerChange } from '../lib/ownerChanges'
-import { canClearPlace, canMove, deleteLabel, deleteTitle, editLabel, fieldLabel } from '../lib/ownerRules'
+import { canClearPlace, canMove, deleteLabel, deleteTitle, editLabel, eventName, fieldLabel } from '../lib/ownerRules'
 import { initialPickerCenter, samePlace, type LonLat } from '../lib/place'
 import { pickedTime, readerTime, timeProblem, toLocalInputValue, zoneLabel } from '../lib/tripTime'
 import type { Ev, LineString, TripMeta } from '../types'
@@ -306,7 +306,8 @@ function EditForm({
 export interface DeleteEventDialogProps {
   /** The event, looked up by id on each render; undefined once it has left the page. */
   event: Ev | undefined
-  tripId: string
+  /** The event's trip; null for a stray, an event outside any trip. */
+  tripId: string | null
   apiBase: string
   token: string
   /** The API accepted the delete. */
@@ -315,7 +316,7 @@ export interface DeleteEventDialogProps {
   onClose: () => void
 }
 
-/** Asks before deleting one event, and sends the delete. */
+/** Asks before deleting one event, which it names by its first words and time, and sends the delete. */
 export function DeleteEventDialog({ event, tripId, apiBase, token, onAccepted, onClose }: DeleteEventDialogProps) {
   const [opened] = useState(event)
   // Built on the first press and kept, so a retry after a lost answer
@@ -333,6 +334,7 @@ export function DeleteEventDialog({ event, tripId, apiBase, token, onAccepted, o
   return (
     <ConfirmDialog
       title={title}
+      subject={eventName(event)}
       body={DELETE_NOTE}
       confirmLabel="Delete"
       busyLabel="Deleting…"

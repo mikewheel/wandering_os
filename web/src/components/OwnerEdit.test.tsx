@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatDayTime } from '../lib/format'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
 import { sentEvent } from '../test-produce'
@@ -635,6 +636,11 @@ describe('DeleteEventDialog', () => {
     )
     expect(document.activeElement).toBe(within(confirmDialog()).getByRole('button', { name: 'Cancel' }))
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('names the event by its first words and its time', () => {
+    renderDelete()
+    expect(described(confirmDialog())).toMatch(`“Badge pickup at Moscone” · ${formatDayTime(PHOTO.t)}`)
   })
 
   it('sends one event_delete and reports the change', async () => {

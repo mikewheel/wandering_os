@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatDateRange } from '../lib/format'
+import { formatDateRange, formatTripDates } from '../lib/format'
 import type { OwnerTrip } from '../lib/owner'
 import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
 import { OWNER_LIST_POLL_MS, OwnerTripList } from './OwnerTripList'
 
 const API = 'https://api.example.com'
@@ -45,14 +46,23 @@ let listAnswer: { trips: OwnerTrip[] } | { status: number; error: string } | 'of
 let publishAnswer: { status: number; body: object }
 /** While set, `GET /v1/trips` answers only once it resolves. */
 let listGate: Promise<void> | null
+/** While set, what `POST /v1/produce` answers in place of a `202`. */
+let deleteAnswer: Promise<Response> | null
 
 beforeEach(() => {
   vi.useFakeTimers()
   listAnswer = { trips: [HELD, PUBLIC, HIDDEN] }
   publishAnswer = { status: 202, body: { status: 'publishing' } }
   listGate = null
+  deleteAnswer = null
   fetchMock.mockReset()
-  fetchMock.mockImplementation(async (_url, init) => {
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === `${API}/v1/produce`) {
+      if (deleteAnswer) return deleteAnswer
+      return new Response(JSON.stringify({ eventId: 'e-1', duplicate: false, seq: '01KDZ7X6M3QW8E5R2T9Y4V1P0N' }), {
+        status: 202,
+      })
+    }
     if (init.method === 'POST') {
       return new Response(JSON.stringify(publishAnswer.body), { status: publishAnswer.status })
     }
@@ -79,7 +89,8 @@ async function renderList(poll = false) {
 }
 
 const listCalls = () => fetchMock.mock.calls.filter(([, init]) => init.method === 'GET')
-const publishCalls = () => fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')
+const publishCalls = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/publish'))
+const produceCalls = () => fetchMock.mock.calls.filter(([url]) => url === `${API}/v1/produce`)
 const section = () => screen.getByRole('region', { name: 'Hidden and held trips' })
 const rows = () => within(section()).getAllByRole('listitem')
 const rowOf = (name: string) => screen.getByRole('link', { name }).closest('li')!
@@ -127,20 +138,25 @@ describe('OwnerTripList', () => {
     expect(screen.getByRole('link', { name: 'SF · Jul 2026' }).getAttribute('href')).toBe('?trip=trips/sf-jul-2026')
   })
 
-  it('offers Re-publish on each row, and no Unpublish', async () => {
+  it('offers Re-publish on each row and Delete… on a hidden trip that has ended, and no Unpublish', async () => {
     await renderList()
 
-    for (const row of rows()) {
-      expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
-      expect(within(row).getByRole('status').textContent).toBe('')
-    }
+    const buttons = (name: string) => within(rowOf(name)).getAllByRole('button').map((b) => b.textContent)
+    expect(buttons('Lisbon')).toEqual(['Re-publish'])
+    expect(buttons('SF · Jul 2026')).toEqual(['Re-publish', 'Delete…'])
+    for (const row of rows()) expect(within(row).getByRole('status').textContent).toBe('')
+    expect(section().textContent).not.toContain('end it on the phone')
   })
 
-  it('describes each Re-publish with the name of its trip', async () => {
+  it('describes each Re-publish and Delete… with the name of its trip', async () => {
     await renderList()
 
-    for (const name of ['Lisbon', 'SF · Jul 2026']) {
-      const describedBy = republishButton(name).getAttribute('aria-describedby')
+    const buttons = [
+      ...['Lisbon', 'SF · Jul 2026'].map((name) => [name, republishButton(name)] as const),
+      ['SF · Jul 2026', within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' })] as const,
+    ]
+    for (const [name, button] of buttons) {
+      const describedBy = button.getAttribute('aria-describedby')
       expect(describedBy).toBeTruthy()
       expect(document.getElementById(describedBy!)?.textContent).toBe(name)
     }
@@ -386,7 +402,8 @@ describe('OwnerTripList: the question before Re-publish', () => {
     await renderList()
     fireEvent.click(republishButton(trip.name))
 
-    expect(question(trip.name).querySelector('p')!.textContent).toBe(body)
+    const lines = [...question(trip.name).querySelectorAll('p')].map((p) => p.textContent)
+    expect(lines).toEqual([formatTripDates(trip.startedAt, trip.endedAt), body])
     fireEvent.click(within(question(trip.name)).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(publishCalls()).toEqual([])
@@ -401,5 +418,186 @@ describe('OwnerTripList: the question before Re-publish', () => {
     expect(publishCalls().map(([url]) => url)).toEqual([`${API}/v1/trips/lisbon-dec-2026/publish`])
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
+  })
+})
+
+describe('OwnerTripList: Delete…', () => {
+  const deleteDialog = () => screen.getByRole('alertdialog', { name: 'Delete SF · Jul 2026?' })
+  const heading = () => within(section()).getByRole('heading', { name: 'Hidden and held trips' })
+
+  async function deleteHidden() {
+    fireEvent.click(within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' }))
+    waitToConfirm()
+    await act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
+  }
+
+  it('is not offered for a hidden trip that is still live', async () => {
+    listAnswer = { trips: [{ ...HIDDEN, status: 'live', endedAt: null }] }
+    await renderList()
+    const buttons = within(rowOf('SF · Jul 2026')).getAllByRole('button').map((b) => b.textContent)
+    expect(buttons).toEqual(['Re-publish'])
+  })
+
+  it('sends nothing when the owner cancels', async () => {
+    await renderList()
+    fireEvent.click(within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' }))
+    fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' }))
+
+    expect(produceCalls()).toEqual([])
+    expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+  })
+
+  it('tells two trips of one name apart by their dates: in the rows, the question and the line after', async () => {
+    const NAME = 'Oakland · Jul 2026'
+    const morning = { ...HIDDEN, name: NAME, tripId: 'test-a', startedAt: '2026-07-02T16:00:00.000Z', endedAt: '2026-07-02T17:00:00.000Z' }
+    const afternoon = { ...morning, tripId: 'test-b', startedAt: '2026-07-02T20:00:00.000Z', endedAt: '2026-07-02T21:30:00.000Z' }
+    listAnswer = { trips: [morning, afternoon] }
+    await renderList()
+    const dates = [morning, afternoon].map((trip) => formatTripDates(trip.startedAt, trip.endedAt))
+    expect(dates[0]).not.toBe(dates[1])
+
+    for (const [index, date] of dates.entries()) {
+      expect(rows()[index]!.textContent).toContain(`${date} · Hidden`)
+      fireEvent.click(within(rows()[index]!).getByRole('button', { name: 'Delete…' }))
+      const question = screen.getByRole('alertdialog', { name: `Delete ${NAME}?` })
+      expect(question.textContent).toContain(date)
+      fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }))
+    }
+
+    for (const date of dates) {
+      fireEvent.click(within(rows()[0]!).getByRole('button', { name: 'Delete…' }))
+      waitToConfirm()
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Delete trip' })))
+      expect(sectionStatus().textContent).toBe(`${NAME} (${date}) is deleted. Its page goes within a minute.`)
+    }
+  })
+
+  it('sends a trip_delete, drops the row at once, says so and moves focus to the heading', async () => {
+    await renderList()
+    await deleteHidden()
+
+    expect(produceCalls()).toHaveLength(1)
+    expect(sentEvent(produceCalls()[0]![1])).toMatchObject({ type: 'trip_delete', tripId: 'sf-jul-2026', text: null, meta: {} })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(names()).toEqual(['Lisbon'])
+    expect(sectionStatus().textContent).toBe(
+      `SF · Jul 2026 (${formatTripDates(HIDDEN.startedAt, HIDDEN.endedAt)}) is deleted. Its page goes within a minute.`,
+    )
+    expect(document.activeElement).toBe(heading())
+  })
+
+  it('keeps a deleted trip out of an answer that still lists it', async () => {
+    await renderList(true)
+    await deleteHidden()
+
+    // an answer to a request the API took before the delete
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(2)
+    expect(names()).toEqual(['Lisbon'])
+  })
+
+  it('says nothing of a deleted trip that an answer sent before the delete lists as public', async () => {
+    await renderList(true)
+    // re-published in another tab, and the list asked for before the delete here
+    listAnswer = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] }
+    let answerList!: () => void
+    listGate = new Promise<void>((resolve) => (answerList = resolve))
+    await advance(OWNER_LIST_POLL_MS)
+    await deleteHidden()
+    const line = sectionStatus().textContent
+    expect(line).toContain('is deleted')
+
+    await act(async () => answerList())
+    expect(names()).toEqual(['Lisbon'])
+    expect(sectionStatus().textContent).not.toContain('no longer hidden')
+  })
+
+  it('stays when the deleted trip was the last one, and says no trip is hidden or held', async () => {
+    listAnswer = { trips: [HIDDEN] }
+    await renderList()
+    await deleteHidden()
+
+    expect(within(section()).queryAllByRole('listitem')).toEqual([])
+    expect(within(section()).getByText('No trip is hidden or held.')).toBeTruthy()
+    expect(document.activeElement).toBe(heading())
+  })
+
+  describe('while the question is open and an answer no longer lists the trip', () => {
+    /** The question is open, the delete is out if `confirm` is set, and the list has answered since. */
+    async function askThenAnswer(answer: typeof listAnswer, { confirm }: { confirm: boolean }) {
+      await renderList(true)
+      let settle!: (res: Response) => void
+      deleteAnswer = new Promise<Response>((resolve) => (settle = resolve))
+      fireEvent.click(within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' }))
+      waitToConfirm()
+      if (confirm) await act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
+      listAnswer = answer
+      await advance(OWNER_LIST_POLL_MS)
+      expect(listCalls()).toHaveLength(2)
+      return (res: Response) => act(async () => settle(res))
+    }
+    const cancel = () => act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' })))
+    // re-published in another tab
+    const REPUBLISHED = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] }
+
+    it('keeps the row and its question, and drops the row once the owner cancels', async () => {
+      await askThenAnswer(REPUBLISHED, { confirm: false })
+      expect(deleteDialog()).toBeTruthy()
+      expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+
+      await cancel()
+      expect(names()).toEqual(['Lisbon'])
+      expect(sectionStatus().textContent).toBe('SF · Jul 2026 is no longer hidden.')
+      expect(document.activeElement).toBe(heading())
+      expect(produceCalls()).toEqual([])
+    })
+
+    it('says in the question that the API refused the delete', async () => {
+      const answerDelete = await askThenAnswer(REPUBLISHED, { confirm: true })
+      await answerDelete(new Response('{"error":"internal error"}', { status: 500 }))
+
+      expect(within(deleteDialog()).getByRole('alert').textContent).toContain('failed')
+      await cancel()
+      expect(names()).toEqual(['Lisbon'])
+    })
+
+    it('says that the trip is deleted once the API accepts the delete, and lists what it answers next', async () => {
+      const answerDelete = await askThenAnswer({ trips: [] }, { confirm: true })
+      expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+      await answerDelete(new Response('{"duplicate":false}', { status: 202 }))
+
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(sectionStatus().textContent).toContain('SF · Jul 2026')
+      expect(sectionStatus().textContent).toContain('is deleted')
+      expect(names()).toEqual(['Lisbon'])
+      expect(document.activeElement).toBe(heading())
+
+      await advance(OWNER_LIST_POLL_MS)
+      expect(within(section()).queryAllByRole('listitem')).toEqual([])
+    })
+
+    it('keeps the question when an answer refuses the token, and says so after it', async () => {
+      await askThenAnswer({ status: 401, error: 'missing or invalid bearer token' }, { confirm: false })
+      expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+
+      await cancel()
+      expect(within(section()).getByRole('status').textContent).toBe(
+        'Trip list failed: missing or invalid bearer token. Check the owner token in the gear menu.',
+      )
+      expect(document.activeElement).toBe(heading())
+    })
+
+    it('shows the newest of several answers, and keeps it when a later request fails', async () => {
+      await askThenAnswer({ trips: [HELD] }, { confirm: false })
+      listAnswer = REPUBLISHED
+      await advance(OWNER_LIST_POLL_MS)
+      listAnswer = 'offline'
+      await advance(OWNER_LIST_POLL_MS)
+      expect(listCalls()).toHaveLength(4)
+
+      await cancel()
+      expect(names()).toEqual(['Lisbon'])
+      expect(sectionStatus().textContent).toBe('SF · Jul 2026 is no longer hidden.')
+    })
   })
 })
