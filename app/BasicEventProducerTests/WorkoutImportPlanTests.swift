@@ -27,57 +27,57 @@ final class WorkoutImportPlanTests: XCTestCase {
     }
 
     func testAWorkoutInsideTheActiveTripJoinsIt() {
-        let trip = trips.startTrip(named: "Kyoto", at: date(10_000))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(10_000))
         XCTAssertEqual(plan(workout(at: 12_000)), .add(to: trip))
     }
 
     func testAPausedTripStillTakesTheWorkout() throws {
-        trips.startTrip(named: "Kyoto", at: date(10_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(10_000))
         trips.pauseTrip(trackingWasOn: true, at: date(11_000))
         XCTAssertEqual(plan(workout(at: 12_000)), .add(to: try XCTUnwrap(trips.activeTrip)))
     }
 
     func testAWorkoutInsideAPastTripJoinsThatTrip() throws {
-        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         let past = try XCTUnwrap(trips.endTrip(at: date(5_000)))
-        trips.startTrip(named: "Osaka", at: date(10_000))
+        trips.startTrip(named: "Osaka", publishWhileLive: true, at: date(10_000))
         XCTAssertEqual(plan(workout(at: 2_000)), .add(to: past))
     }
 
     func testAWorkoutThatStartedBeforeTheTripIsSkipped() {
-        trips.startTrip(named: "Kyoto", at: date(10_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(10_000))
         XCTAssertEqual(plan(workout(at: 9_000)), .skip(.outsideTrip), "even though it ends inside the trip")
     }
 
     func testAWorkoutOutsideEveryTripIsSkipped() {
         XCTAssertEqual(plan(workout(at: 12_000)), .skip(.outsideTrip))
-        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         trips.endTrip(at: date(5_000))
         XCTAssertEqual(plan(workout(at: 6_000)), .skip(.outsideTrip), "after the trip ended")
     }
 
     func testOnlyAppleWatchWorkoutsCount() {
-        trips.startTrip(named: "Kyoto", at: date(10_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(10_000))
         XCTAssertEqual(plan(workout(at: 12_000, from: "iPhone18,1")), .skip(.notFromWatch))
         XCTAssertEqual(plan(workout(at: 12_000, from: nil)), .skip(.notFromWatch))
         XCTAssertNotEqual(plan(workout(at: 12_000, from: "watch2,4")), .skip(.notFromWatch))
     }
 
     func testAWorkoutAlreadyStoredIsSkipped() {
-        trips.startTrip(named: "Kyoto", at: date(10_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(10_000))
         let run = workout(at: 12_000)
         stored = [WorkoutIdentity.eventId(forWorkout: run.uuid)]
         XCTAssertEqual(plan(run), .skip(.alreadyStored))
     }
 
     func testAWorkoutFromBeforeTheImportWasSwitchedOnIsSkipped() {
-        trips.startTrip(named: "Kyoto", at: date(10_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(10_000))
         XCTAssertEqual(plan(workout(at: 12_000), since: date(13_000)), .skip(.beforeImportStart))
         XCTAssertNotEqual(plan(workout(at: 13_000), since: date(13_000)), .skip(.beforeImportStart))
     }
 
     func testAWorkoutThatStartedWhileTheImportWasOffIsSkipped() {
-        let trip = trips.startTrip(named: "Kyoto", at: date(10_000))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(10_000))
         let off = [DateInterval(start: date(12_000), end: date(13_000))]
         XCTAssertEqual(plan(workout(at: 12_000), off: off), .skip(.whileImportOff))
         XCTAssertEqual(plan(workout(at: 12_999), off: off), .skip(.whileImportOff))
@@ -86,7 +86,7 @@ final class WorkoutImportPlanTests: XCTestCase {
 
     func testAWorkoutInProgressWhenTheImportWentOffIsSkipped() {
         // Times of day on January 1, 1970: the import is off from 10:20 to 10:30.
-        let trip = trips.startTrip(named: "Kyoto", at: date(30_000))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(30_000))
         let off = [DateInterval(start: date(37_200), end: date(37_800))]
         XCTAssertEqual(plan(workout(at: 36_000, lasting: 2_700), off: off), .skip(.whileImportOff),
                        "from 10:00 to 10:45")

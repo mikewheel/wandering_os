@@ -43,7 +43,7 @@ final class TripLifecycleTests: XCTestCase {
         producer.bufferedFixIDs = { Set(tracking.buffer.map(\.id)) }
         tracking.producer = producer
         self.tracking = tracking
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-3_600))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-3_600))
     }
 
     private var lifecycle: TripLifecycle {

@@ -187,7 +187,7 @@ final class WorkoutImporterTests: XCTestCase {
 
     func testTurningOnAsksForAccessAndReadsFromTheActiveTripsStart() async {
         let tripStart = now.addingTimeInterval(-7_200)
-        trips.startTrip(named: "Kyoto", at: tripStart)
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: tripStart)
 
         await importer.setEnabled(true)
 
@@ -203,7 +203,7 @@ final class WorkoutImporterTests: XCTestCase {
 
     func testWorkoutsRecordedWhileTheImportWasOffDuringATripStayOnThePhone() async {
         let tripStart = now.addingTimeInterval(-7_200)
-        trips.startTrip(named: "Kyoto", at: tripStart)
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: tripStart)
         await importer.setEnabled(true)
         await importer.setEnabled(false)
         now += 3_600
@@ -219,7 +219,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAWorkoutRecordedBeforeTheImportWentOffIsAddedWhenTheWatchSyncsItLater() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         now += 3_000
         // Recorded while the import was on, and not yet on the phone.
@@ -237,7 +237,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testEachStretchTheImportWasOffDuringATripIsLeftOut() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         now += 600
         await importer.setEnabled(false)
@@ -260,7 +260,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAWorkoutInProgressWhenTheImportWentOffStaysOnThePhoneWithItsRoute() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         await importer.setRoutesEnabled(true)
         // A 45-minute run, with the import off from its 20th to its 30th minute.
@@ -282,7 +282,7 @@ final class WorkoutImporterTests: XCTestCase {
 
     func testLosingHealthAccessAfterTheOwnerTurnedTheImportOffLeavesOutBothStretches() async {
         let tripStart = now.addingTimeInterval(-7_200)
-        trips.startTrip(named: "Kyoto", at: tripStart)
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: tripStart)
         await importer.setEnabled(true)
         now += 600
         await importer.setEnabled(false)
@@ -305,7 +305,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testTurningTheImportOffAfterHealthAccessWasLostLeavesOutBothStretches() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         now += 600
         await loseHealthAccess()
@@ -327,7 +327,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAFailedAttemptToTurnTheImportBackOnKeepsWhenItWentOff() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         await importer.setEnabled(false)
         now += 600
@@ -347,12 +347,12 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testTurningTheImportBackOnInALaterTripReadsFromThatTripsStart() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         await importer.setEnabled(false)
         trips.endTrip(at: now)
         now += 86_400
-        let osaka = trips.startTrip(named: "Osaka", at: now.addingTimeInterval(-3_600))
+        let osaka = trips.startTrip(named: "Osaka", publishWhileLive: true, at: now.addingTimeInterval(-3_600))
 
         await importer.setEnabled(true)
 
@@ -361,7 +361,7 @@ final class WorkoutImporterTests: XCTestCase {
 
     func testTheImportIsOffUntilSwitchedOn() async {
         XCTAssertFalse(settings.importWorkouts)
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         queue([workout(startingAgo: 3_600)])
 
         await importer.importNew()
@@ -400,7 +400,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAnImportTurnedOffDuringItsReadStoresNothing() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         queue([workout(startingAgo: 3_600)], anchor: "first")
         source.duringRead = { [unowned self] in await importer.setEnabled(false) }
         await importer.setEnabled(true)
@@ -424,7 +424,7 @@ final class WorkoutImporterTests: XCTestCase {
     // MARK: Importing
 
     func testEachWatchWorkoutInATripBecomesOneWorkoutEvent() async throws {
-        let trip = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         queue([run])
 
@@ -444,7 +444,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testANewWorkoutIsSentAtOnce() async throws {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         queue([run])
 
@@ -458,7 +458,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testReadingTheSameWorkoutAgainChangesNothing() async throws {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         queue([run])
         await importer.setEnabled(true)
@@ -476,7 +476,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testWorkoutsOutsideATripOrFromAPhoneStayOnThePhone() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         queue([workout(startingAgo: 3_600, from: "iPhone18,1")])
         await importer.setEnabled(true)
 
@@ -491,7 +491,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testTheSummaryNamesWhatWasSkipped() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         queue([workout(startingAgo: 3_600, from: "iPhone18,1"), workout(startingAgo: 3_000)])
         await importer.setEnabled(true)
         XCTAssertEqual(importer.lastSummary, "Added 1 workout · 1 not from an Apple Watch")
@@ -504,7 +504,7 @@ final class WorkoutImporterTests: XCTestCase {
 
     func testAnEmptyReadReportsNoWorkoutsFound() async {
         // A refusal on the Health sheet looks the same: every read is empty.
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         XCTAssertTrue(settings.importWorkouts, "the switch stays on")
         XCTAssertTrue(fixture.allEvents.isEmpty)
@@ -514,7 +514,7 @@ final class WorkoutImporterTests: XCTestCase {
     // MARK: The anchor
 
     func testTheNextReadContinuesFromTheAnchor() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         queue([workout(startingAgo: 3_600)], anchor: "first")
         await importer.setEnabled(true)
 
@@ -526,7 +526,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAFailedReadKeepsTheAnchorAndSaysWhy() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         queue([], anchor: "first")
         await importer.setEnabled(true)
 
@@ -570,7 +570,7 @@ final class WorkoutImporterTests: XCTestCase {
     // MARK: Background delivery
 
     func testAWorkoutSavedToHealthIsImportedWithoutOpeningTheApp() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         XCTAssertTrue(source.isObserving)
 
@@ -584,7 +584,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testHealthHearsBackOnceTheWorkoutIsStoredAndTheSendGoesOnWithBackgroundTime() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         XCTAssertTrue(backgroundWork.isEmpty)
 
@@ -651,7 +651,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARoutesPointsBecomeFixesOfTheWorkoutsTrip() async throws {
-        let trip = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         source.routes[run.uuid] = route(of: run)
 
@@ -673,13 +673,13 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAWorkoutReadAfterItsTripEndedJoinsThatTripWithItsRoute() async {
-        let kyoto = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         await importer.setRoutesEnabled(true)
         let run = workout(startingAgo: 3_600)
         source.routes[run.uuid] = route(of: run)
         trips.endTrip(at: now.addingTimeInterval(-600))
-        let osaka = trips.startTrip(named: "Osaka", at: now.addingTimeInterval(-300))
+        let osaka = trips.startTrip(named: "Osaka", publishWhileLive: true, at: now.addingTimeInterval(-300))
 
         queue([run])
         await importer.importNew()
@@ -691,7 +691,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteNotSavedYetIsReadOnALaterImport() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
         XCTAssertTrue(routeFixes(of: run).isEmpty)
@@ -707,7 +707,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteSavedWhileNoImportRanIsReadAfter24Hours() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
 
@@ -719,7 +719,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteIsGivenUpAfter24Hours() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
 
@@ -734,7 +734,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAnImportThatFindsHealthLockedAfter24HoursGivesNoRouteUp() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let first = workout(startingAgo: 3_600), second = workout(startingAgo: 3_000)
         await importWithRoutes([first, second])
 
@@ -752,7 +752,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteWhoseReadFailsLeavesTheNextRouteToBeRead() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let first = workout(startingAgo: 3_600), second = workout(startingAgo: 3_000)
         source.routes[first.uuid] = route(of: first)
         source.routes[second.uuid] = route(of: second)
@@ -771,7 +771,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteWhoseReadFailsEachTimeIsGivenUpAfter24Hours() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         source.routeErrors[run.uuid] = RouteReadFailure()
         await importWithRoutes([run])
@@ -787,7 +787,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testTheWorkoutsAddedWhenTheImportIsTurnedOnWaitForTheRoutesSwitch() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         source.routes[run.uuid] = route(of: run)
         queue([run])
@@ -800,7 +800,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAWorkoutAddedWhileRoutesAreOffKeepsItsRouteOnThePhone() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importer.setEnabled(true)
         let run = workout(startingAgo: 1_800)
         source.routes[run.uuid] = route(of: run)
@@ -816,7 +816,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testTurningRoutesOffDropsTheRoutesStillToCome() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
         XCTAssertEqual(importer.lastSummary, "No new workouts · 1 route still to come")
@@ -831,7 +831,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testTurningTheImportOffDropsTheRoutesStillToCome() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
 
@@ -846,7 +846,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteBeingReadWhenRoutesAreTurnedOffStaysOnThePhone() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         source.routes[run.uuid] = route(of: run)
         source.duringRouteRead = { [unowned self] in await importer.setRoutesEnabled(false) }
@@ -860,7 +860,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAWorkoutGoneFromHealthStopsWaitingForItsRoute() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         source.routes[run.uuid] = []
         await importWithRoutes([run])
@@ -874,7 +874,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteWithNoPointKeptIsReadOnce() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         let points = route(of: run)
         source.routes[run.uuid] = points
@@ -891,13 +891,13 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAnIndoorWorkoutHasNoRouteToWaitFor() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importWithRoutes([workout(startingAgo: 3_600, indoor: true)])
         XCTAssertTrue(source.routeReads.isEmpty)
     }
 
     func testTheRouteOfADeletedWorkoutStaysOnThePhone() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
         store.deleteEverywhere(workoutEvents)
@@ -910,7 +910,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAFailedRouteReadIsTriedAgain() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         source.routes[run.uuid] = route(of: run)
         source.routeError = WorkoutSourceError.locked
@@ -925,7 +925,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testRoutePointsInAPrivacyZoneStayOnThePhone() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         let points = route(of: run, points: 8)
         source.routes[run.uuid] = points
@@ -945,7 +945,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testRoutePointsInAPauseAnOlderBuildRecordedAreDropped() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         let points = route(of: run)
         source.routes[run.uuid] = points
@@ -961,7 +961,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testRoutePointsInAPauseAnOlderBuildRecordedAreDroppedAfterItsMarkersAreCleared() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         let points = route(of: run)
         source.routes[run.uuid] = points
@@ -978,7 +978,7 @@ final class WorkoutImporterTests: XCTestCase {
 
     func testRoutePointsAfterAResumeAreKeptWhenAnOlderBuildsPauseMarkerWasClearedDuringThePause() async {
         let start = now.addingTimeInterval(-7_200)
-        trips.startTrip(named: "Kyoto", at: start)
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: start)
         // An older build stamped the pause marker a moment after the trip's pause, and "Clear sent" took it.
         trips.pauseTrip(trackingWasOn: true, at: start + 600)
         let marker = store.create(type: .tripPause, createdAt: start + 601)
@@ -994,7 +994,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteReadAfterThePhonesTrackWasDeletedLeavesThatStretchOut() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         let points = route(of: run, points: 30)
         // The phone tracked the first 50 s of the run.
@@ -1014,7 +1014,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testARouteFillsTheGapInARecordingClearedFromThePhone() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         let points = route(of: run, points: 30)
         source.routes[run.uuid] = points
@@ -1034,7 +1034,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testAWorkoutDeletedWhileItsRouteIsReadLeavesNothingToSend() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         await importWithRoutes([])
         let run = workout(startingAgo: 3_600)
         queue([run])
@@ -1049,7 +1049,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testRoutePointsWithinAMinuteOfThePhonesOwnFixesAreDropped() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         let points = route(of: run, points: 12)
         source.routes[run.uuid] = points

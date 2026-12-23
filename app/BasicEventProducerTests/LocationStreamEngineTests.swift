@@ -11,7 +11,7 @@ final class LocationStreamEngineTests: XCTestCase {
 
     override func setUp() async throws {
         app = TrackingApp(try StoreFixture())
-        app.trips.startTrip(named: "Kyoto")
+        app.trips.startTrip(named: "Kyoto", publishWhileLive: true)
     }
 
     private func zone(at latitude: Double) -> PrivacyZone {
@@ -168,7 +168,7 @@ final class LocationStreamEngineTests: XCTestCase {
     func testTrackingSwitchedOnBeforeTheTripGoesOnToo() {
         app.trips.endTrip()
         app.engine.start()
-        app.trips.startTrip(named: "Osaka")
+        app.trips.startTrip(named: "Osaka", publishWhileLive: true)
         app = app.relaunched()
         XCTAssertTrue(app.engine.isStreaming)
     }
@@ -207,7 +207,7 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.location.backgroundSessions, 0, why, file: file, line: line)
 
         app.trips.resumeTrip()
-        if !app.trips.hasActiveTrip { app.trips.startTrip(named: "The next trip") }
+        if !app.trips.hasActiveTrip { app.trips.startTrip(named: "The next trip", publishWhileLive: true) }
         app = app.relaunched()
         XCTAssertFalse(app.engine.isStreaming, "\(why), at the launch after it", file: file, line: line)
     }
@@ -264,7 +264,7 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.server.asked, [trip.id, trip.id])
         XCTAssertFalse(app.engine.isStreaming)
 
-        app.trips.startTrip(named: "The next trip")
+        app.trips.startTrip(named: "The next trip", publishWhileLive: true)
         await app.tripState.checkTrackedTrip()
         XCTAssertEqual(app.server.asked.count, 2, "nothing is asked while tracking is off")
     }

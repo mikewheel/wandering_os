@@ -105,11 +105,11 @@ final class EventStoreImportTests: XCTestCase {
         let trips = fixture.trips
         let start = Date(timeIntervalSince1970: 50_000)
         // Markers of pauses the trip records do not hold, as an older build left them.
-        trips.startTrip(named: "Kyoto", at: start)
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: start)
         let kyotoPause = store.create(type: .tripPause, createdAt: start + 100)
         store.create(type: .tripResume, createdAt: start + 200)
         trips.endTrip(at: start + 1_000)
-        trips.startTrip(named: "Osaka", at: start + 2_000)
+        trips.startTrip(named: "Osaka", publishWhileLive: true, at: start + 2_000)
         let osakaMarkers = [store.create(type: .tripPause, createdAt: start + 2_100),
                             store.create(type: .tripResume, createdAt: start + 2_200)]
         // A pause this build recorded, with its markers.

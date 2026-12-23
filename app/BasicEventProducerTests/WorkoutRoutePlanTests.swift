@@ -19,7 +19,7 @@ final class WorkoutRoutePlanTests: XCTestCase {
         suiteName = "WorkoutRoutePlanTests-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         trips = TripManager(defaults: defaults)
-        trip = trips.startTrip(named: "Kyoto", at: date(-3_600))
+        trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(-3_600))
         sample = WorkoutSample(uuid: try XCTUnwrap(UUID(uuidString: "7f3a9c1e-2b4d-4f6a-9c1e-2b4d4f6a9c1e")),
                                activity: .run, start: date(0), end: date(3_000), activeSeconds: 3_000,
                                timeZoneIdentifier: "Asia/Tokyo", sourceProductType: "Watch7,1")
@@ -81,13 +81,13 @@ final class WorkoutRoutePlanTests: XCTestCase {
     func testPointsAfterTheTripEndedAreDropped() {
         // The trip ends 25 s into the workout, and the next trip starts 15 s later.
         trips.endTrip(at: date(25))
-        trips.startTrip(named: "Osaka", at: date(40))
+        trips.startTrip(named: "Osaka", publishWhileLive: true, at: date(40))
 
         XCTAssertEqual(kept(plan(walk(6))), [0, 10, 20], "between the trips and in the next one")
     }
 
     func testPointsBeforeTheTripStartedAreDropped() {
-        trip = trips.startTrip(named: "Osaka", at: date(15))
+        trip = trips.startTrip(named: "Osaka", publishWhileLive: true, at: date(15))
         XCTAssertEqual(kept(plan(walk(4))), [20, 30], "the earlier points fall in the trip before")
     }
 

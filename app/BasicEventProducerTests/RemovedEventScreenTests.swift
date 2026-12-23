@@ -30,7 +30,7 @@ final class RemovedEventScreenTests: XCTestCase {
 
     /// An ended trip with a sent note and, before it, a sent stream of three fixes.
     private func endedTrip() -> (trip: TripRecord, note: Event, fixes: [Event]) {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let note = fixture.attempted(.note, text: "Tea house")
         let session = UUID()
         let fixes = (1...3).map { index in

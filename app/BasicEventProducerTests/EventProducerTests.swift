@@ -758,7 +758,7 @@ final class EventProducerTests: XCTestCase {
 
     func testNothingOfADeletedTripIsSent() async throws {
         let producer = makeProducer()
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let note = store.create(type: .note, text: "pending")
         let photo = fixture.attempted(.photo, text: "failed", status: .failed)
         let fixes = [store.create(type: .locationStream), store.create(type: .locationStream)]
@@ -783,7 +783,7 @@ final class EventProducerTests: XCTestCase {
 
     func testAPassStopsSendingATripDeletedWhileItRuns() async {
         let producer = makeProducer()
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let first = store.create(type: .note, text: "first")
         let second = store.create(type: .note, text: "second")
         reply = { [trips = fixture.trips] _ in

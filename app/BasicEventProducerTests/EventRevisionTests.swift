@@ -103,10 +103,10 @@ final class EventRevisionTests: XCTestCase {
     }
 
     func testEditingASentEventChangesTheCopyAndQueuesAnEdit() throws {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let note = fixture.attempted(.note, text: "Old")
         fixture.trips.endTrip()
-        fixture.trips.startTrip(named: "Osaka")
+        fixture.trips.startTrip(named: "Osaka", publishWhileLive: true)
 
         let edit = try envelope(store.edit(note, text: " New "))
 
@@ -120,7 +120,7 @@ final class EventRevisionTests: XCTestCase {
 
     func testEditingAnUntrippedEventDuringATripStaysUntripped() throws {
         let note = fixture.attempted(.note, text: "Old")
-        fixture.trips.startTrip(named: "Kyoto")
+        fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         XCTAssertNil(try envelope(store.edit(note, text: "New")).tripId)
     }
 
@@ -147,7 +147,7 @@ final class EventRevisionTests: XCTestCase {
     }
 
     func testEditingATripStartRenamesTheTrip() throws {
-        let trip = fixture.trips.startTrip(named: "Kyto")
+        let trip = fixture.trips.startTrip(named: "Kyto", publishWhileLive: true)
         let start = fixture.attempted(.tripStart, text: "Kyto")
 
         XCTAssertNil(store.edit(start, text: "  "), "a trip keeps a name")
@@ -161,7 +161,7 @@ final class EventRevisionTests: XCTestCase {
 
     /// `revise` checks changes built by hand, besides those from `between`.
     func testReviseRefusesTextTheEventCannotTake() {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let start = sentEvent(.tripStart, text: "Kyoto")
         let fix = sentEvent(.locationStream, metadata: capturedFix)
 
@@ -177,7 +177,7 @@ final class EventRevisionTests: XCTestCase {
     // MARK: Moving in time and place
 
     func testMovingASentEventQueuesAnEditWithTheNewTime() throws {
-        let trip = fixture.trips.startTrip(named: "Kyoto", at: tripStart)
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: tripStart)
         let note = sentEvent(.note, at: tripStart + 3_600, text: "Lunch", tzOffsetMin: 540)
         fixture.trips.endTrip(at: tripStart + 7_200)
         let newTime = tripStart + 1_800.25
@@ -296,7 +296,7 @@ final class EventRevisionTests: XCTestCase {
     }
 
     func testATripStartKeepsItsTime() {
-        let trip = fixture.trips.startTrip(named: "Kyoto", at: tripStart)
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: tripStart)
         let marker = sentEvent(.tripStart, at: tripStart, text: "Kyoto")
 
         XCTAssertTrue(EventChanges.between(marker, text: "Kyoto", createdAt: tripStart + 600, place: kyoto).isEmpty)
@@ -311,7 +311,7 @@ final class EventRevisionTests: XCTestCase {
     }
 
     func testATimeOutsideItsTripIsRefused() throws {
-        fixture.trips.startTrip(named: "Kyoto", at: tripStart)
+        fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: tripStart)
         let note = sentEvent(.note, at: tripStart + 3_600, text: "Lunch")
         fixture.trips.endTrip(at: tripStart + 7_200)
 
@@ -326,7 +326,7 @@ final class EventRevisionTests: XCTestCase {
     }
 
     func testAnActiveTripOffersNoTimeAfterNow() {
-        fixture.trips.startTrip(named: "Kyoto", at: Date() - 7_200)
+        fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: Date() - 7_200)
         let note = sentEvent(.note, at: Date() - 600, text: "Tea")
 
         XCTAssertNil(store.revise(note, EventChanges(createdAt: Date() + 600), zones: noZones))
@@ -390,7 +390,7 @@ final class EventRevisionTests: XCTestCase {
     }
 
     func testAQueuedDeleteOutlivesItsTarget() throws {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let photo = fixture.attempted(.photo, text: "Caption", status: .failed)
         let photoId = photo.id
 
@@ -414,7 +414,7 @@ final class EventRevisionTests: XCTestCase {
     }
 
     func testAnEventOfADeletedTripChangesOnThisPhoneOnly() {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let note = fixture.attempted(.note, text: "Old")
         let photo = fixture.attempted(.photo, text: "Caption")
         fixture.trips.markDeleted(trip.id)

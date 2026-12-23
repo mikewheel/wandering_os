@@ -56,7 +56,7 @@ final class MissingZonesScreenTests: XCTestCase {
 
     func testATripMarkerIsSavedWithoutAPlaceUntilTheListIsComplete() async throws {
         host.fixture.settings.produceURLString = ""
-        host.fixture.trips.startTrip(named: "Kyoto")
+        host.fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         host.location.latest = CLLocation(latitude: 35, longitude: 135)
         let pauseOrResume = IndexPath(item: 1, section: 0)
         try await host.show(NavigationStack { List { TripStatusSection() } })

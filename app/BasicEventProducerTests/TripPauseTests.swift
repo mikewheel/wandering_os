@@ -22,7 +22,7 @@ final class TripPauseTests: XCTestCase {
 
     func testPauseRemembersThatTrackingWasOn() {
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
 
         XCTAssertTrue(trips.pauseTrip(trackingWasOn: true, at: date(2_000)))
         XCTAssertTrue(trips.isPaused)
@@ -35,7 +35,7 @@ final class TripPauseTests: XCTestCase {
 
     func testResumeLeavesTrackingOffWhenItWasOff() {
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Kyoto")
+        trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.pauseTrip(trackingWasOn: false)
         XCTAssertEqual(trips.resumeTrip(), .resumed(restartTracking: false))
     }
@@ -45,7 +45,7 @@ final class TripPauseTests: XCTestCase {
         XCTAssertFalse(trips.pauseTrip(trackingWasOn: true), "no active trip")
         XCTAssertEqual(trips.resumeTrip(), .notPaused)
 
-        trips.startTrip(named: "Kyoto")
+        trips.startTrip(named: "Kyoto", publishWhileLive: true)
         XCTAssertEqual(trips.resumeTrip(), .notPaused)
         trips.pauseTrip(trackingWasOn: true, at: date(2_000))
         XCTAssertFalse(trips.pauseTrip(trackingWasOn: false, at: date(3_000)), "already paused")
@@ -55,7 +55,7 @@ final class TripPauseTests: XCTestCase {
 
     func testPauseSurvivesRelaunch() {
         let first = TripManager(defaults: defaults)
-        first.startTrip(named: "Kyoto")
+        first.startTrip(named: "Kyoto", publishWhileLive: true)
         first.pauseTrip(trackingWasOn: true)
 
         let relaunched = TripManager(defaults: defaults)
@@ -65,7 +65,7 @@ final class TripPauseTests: XCTestCase {
 
     func testEndingAPausedTripLeavesNothingPaused() {
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Kyoto")
+        trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.pauseTrip(trackingWasOn: true)
         let ended = trips.endTrip()
 
@@ -74,7 +74,7 @@ final class TripPauseTests: XCTestCase {
         XCTAssertNil(ended?.pausedAt)
         XCTAssertNil(ended?.resumeTracking)
 
-        trips.startTrip(named: "Osaka")
+        trips.startTrip(named: "Osaka", publishWhileLive: true)
         XCTAssertFalse(trips.isPaused)
     }
 
@@ -97,7 +97,7 @@ final class TripPauseTests: XCTestCase {
 
     func testAPauseInProgressCoversEverythingFromItsStart() throws {
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         trips.pauseTrip(trackingWasOn: true, at: date(2_000))
 
         let trip = try XCTUnwrap(trips.activeTrip)
@@ -108,7 +108,7 @@ final class TripPauseTests: XCTestCase {
 
     func testResumingKeepsThePauseThatEnded() throws {
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         trips.pauseTrip(trackingWasOn: true, at: date(2_000))
         trips.resumeTrip(at: date(3_000))
 
@@ -121,7 +121,7 @@ final class TripPauseTests: XCTestCase {
 
     func testEndingATripKeepsItsPausesAndClosesTheOpenOne() throws {
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         trips.pauseTrip(trackingWasOn: true, at: date(2_000))
         trips.resumeTrip(at: date(3_000))
         trips.pauseTrip(trackingWasOn: false, at: date(4_000))
@@ -138,7 +138,7 @@ final class TripPauseTests: XCTestCase {
     func testAResumeStampedBeforeItsPauseLeavesAnEmptyPause() {
         // The clock can step back between the two taps.
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         trips.pauseTrip(trackingWasOn: true, at: date(2_000))
         trips.resumeTrip(at: date(1_500))
         XCTAssertEqual(trips.activeTrip?.endedPauses, [DateInterval(start: date(2_000), duration: 0)])
@@ -172,7 +172,7 @@ final class TripPauseTests: XCTestCase {
     func testAMarkedPauseTheRecordHoldsFollowsTheRecord() throws {
         // The clock stepped back between the taps, so the resume marker sorts before the pause marker.
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         trips.pauseTrip(trackingWasOn: true, at: date(2_000))
         trips.resumeTrip(at: date(1_500))
         let trip = try XCTUnwrap(trips.activeTrip)
@@ -184,7 +184,7 @@ final class TripPauseTests: XCTestCase {
 
     func testATripKeepsTheMarkedPausesItsRecordLacks() throws {
         let trips = TripManager(defaults: defaults)
-        let trip = trips.startTrip(named: "Kyoto", at: date(1_000))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         trips.pauseTrip(trackingWasOn: true, at: date(4_000))
         trips.resumeTrip(at: date(5_000))
         trips.pauseTrip(trackingWasOn: true, at: date(7_000))
@@ -203,7 +203,7 @@ final class TripPauseTests: XCTestCase {
     func testAMarkedPauseWithoutAResumeIsLeftToTheRecordWhateverItsStart() throws {
         // Older builds stamped the pause marker a moment after the trip's pause.
         let trips = TripManager(defaults: defaults)
-        let trip = trips.startTrip(named: "Kyoto", at: date(1_000))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
         trips.pauseTrip(trackingWasOn: true, at: date(2_000))
 
         trips.keepMarkedPauses([DateInterval(start: date(2_001), end: .distantFuture)], ofTrip: trip.id)
@@ -219,8 +219,8 @@ final class TripPauseTests: XCTestCase {
 
     func testRenameReachesActiveAndPastTrips() {
         let trips = TripManager(defaults: defaults)
-        let past = trips.startTrip(named: "First")
-        let active = trips.startTrip(named: "Second")
+        let past = trips.startTrip(named: "First", publishWhileLive: true)
+        let active = trips.startTrip(named: "Second", publishWhileLive: true)
 
         trips.renameTrip(past.id, to: "Kyoto")
         trips.renameTrip(active.id, to: "Osaka")
@@ -235,9 +235,9 @@ final class TripPauseTests: XCTestCase {
 
     func testTripOnADate() {
         let trips = TripManager(defaults: defaults)
-        let past = trips.startTrip(named: "Past", at: date(1_000))
+        let past = trips.startTrip(named: "Past", publishWhileLive: true, at: date(1_000))
         trips.endTrip(at: date(2_000))
-        let active = trips.startTrip(named: "Active", at: date(5_000))
+        let active = trips.startTrip(named: "Active", publishWhileLive: true, at: date(5_000))
 
         XCTAssertEqual(trips.trip(on: date(5_000))?.id, active.id, "the start belongs to the trip")
         XCTAssertEqual(trips.trip(on: date(9_000))?.id, active.id)
@@ -249,7 +249,7 @@ final class TripPauseTests: XCTestCase {
 
     func testDateAfterThePastTripEndedHasNoTrip() {
         let trips = TripManager(defaults: defaults)
-        trips.startTrip(named: "Past", at: date(1_000))
+        trips.startTrip(named: "Past", publishWhileLive: true, at: date(1_000))
         trips.endTrip(at: date(2_000))
         XCTAssertNil(trips.trip(on: date(2_001)))
     }

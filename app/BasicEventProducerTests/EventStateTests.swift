@@ -284,7 +284,7 @@ final class EventStateServiceTests: XCTestCase {
     }
 
     func testATripRenamedThroughItsStartIsRenamedHere() async {
-        let trip = trips.startTrip(named: "Kyto")
+        let trip = trips.startTrip(named: "Kyto", publishWhileLive: true)
         let start = fixture.attempted(.tripStart, text: "Kyto")
         server.answers = [answer(start, text: "Kyoto", createdAt: start.createdAt, place: .nowhere)]
         await check(start)
@@ -435,7 +435,7 @@ final class EventStateServiceTests: XCTestCase {
     // MARK: A deleted trip
 
     func testADeletedTripStopsAsWithItsOwnAnswer() async {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let note = sentNote()
         let unsent = store.create(type: .note, text: "Dinner")
         tracking.isStreaming = true
@@ -494,12 +494,12 @@ final class EventStateServiceTests: XCTestCase {
         for status in [EventStatus.pending, .sending, .failed] {
             await check(fixture.attempted(.note, status: status))
         }
-        let deleting = trips.startTrip(named: "Osaka")
+        let deleting = trips.startTrip(named: "Osaka", publishWhileLive: true)
         let queued = sentNote()
         trips.endTrip()
         _ = store.deleteTrip(deleting.id)
         await check(queued)
-        let gone = trips.startTrip(named: "Nara")
+        let gone = trips.startTrip(named: "Nara", publishWhileLive: true)
         let kept = sentNote()
         trips.markDeleted(gone.id)
         await check(kept)
@@ -520,7 +520,7 @@ final class EventStateServiceTests: XCTestCase {
 
     func testAnEventRemovedDuringTheQuestionIsLeftAlone() async throws {
         let note = sentNote()
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let inTrip = sentNote()
         let before = Copy(inTrip)
         server.answers = [answer(note, text: "Noodles"), answer(inTrip, text: "Noodles")]

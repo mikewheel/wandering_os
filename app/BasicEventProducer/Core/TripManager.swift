@@ -130,8 +130,10 @@ final class TripManager {
 
     /// Start a new trip. Any still-active trip is ended first (defensive).
     /// The trip keeps `publishWhileLive`, the Settings switch at its start.
+    /// Every caller states it, since a trip that the owner wants held must
+    /// not go out as one that publishes.
     @discardableResult
-    func startTrip(named name: String, publishWhileLive: Bool = true, at date: Date = Date()) -> TripRecord {
+    func startTrip(named name: String, publishWhileLive: Bool, at date: Date = Date()) -> TripRecord {
         if activeTrip != nil { endTrip(at: date) }
         let trip = TripRecord(id: UUID(), name: name, startedAt: date, publishWhileLive: publishWhileLive)
         activeTrip = trip

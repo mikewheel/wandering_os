@@ -492,10 +492,10 @@ final class LargeAttachmentTests: XCTestCase {
 
     func testADeletedTripLeavesTheUploadsOfOtherTripsRunning() async {
         let producer = makeProducer()
-        let deleted = fixture.trips.startTrip(named: "Kyoto")
+        let deleted = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let gone = video(bytes: limit + 1)
         await producer.trySend(gone)
-        fixture.trips.startTrip(named: "Osaka")
+        fixture.trips.startTrip(named: "Osaka", publishWhileLive: true)
         let kept = video(bytes: limit + 1)
         await producer.trySend(kept)
         producer.uploadProgressed(eventID: kept.id, sent: 2_000_000, total: Int64(limit + 1))
@@ -511,7 +511,7 @@ final class LargeAttachmentTests: XCTestCase {
 
     func testTheUploadOfADeletedTripsEventStops() async {
         let producer = makeProducer()
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let clip = video(bytes: limit + 1)
         await producer.trySend(clip)
         XCTAssertEqual(clip.status, .sending)
@@ -537,7 +537,7 @@ final class LargeAttachmentTests: XCTestCase {
     /// uploading, and the trip can be reported deleted before the upload's
     /// first progress report.
     func testAnUploadFromBeforeARelaunchStopsWhenItsTripIsDeleted() async {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let clip = video(bytes: limit + 1)
         await makeProducer().trySend(clip)
         store.resetInterruptedSends()   // as at launch
@@ -563,7 +563,7 @@ final class LargeAttachmentTests: XCTestCase {
 
     func testDiscardingATripsDeletionRestartsItsUploads() async throws {
         let producer = makeProducer()
-        fixture.trips.startTrip(named: "Kyoto")
+        fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let clip = video(bytes: limit + 1)
         await producer.trySend(clip)
         let trip = try XCTUnwrap(fixture.trips.endTrip())

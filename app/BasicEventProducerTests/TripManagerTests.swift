@@ -26,7 +26,7 @@ final class TripManagerTests: XCTestCase {
     func testStartTripActivates() {
         let manager = TripManager(defaults: defaults)
         let started = Date(timeIntervalSince1970: 1_000)
-        let trip = manager.startTrip(named: "SF · Jul 2026", at: started)
+        let trip = manager.startTrip(named: "SF · Jul 2026", publishWhileLive: true, at: started)
 
         XCTAssertEqual(manager.activeTrip, trip)
         XCTAssertEqual(trip.name, "SF · Jul 2026")
@@ -37,7 +37,7 @@ final class TripManagerTests: XCTestCase {
 
     func testEndTripMovesToRegistry() {
         let manager = TripManager(defaults: defaults)
-        let trip = manager.startTrip(named: "SF · Jul 2026")
+        let trip = manager.startTrip(named: "SF · Jul 2026", publishWhileLive: true)
         let endedAt = Date(timeIntervalSince1970: 2_000)
         let ended = manager.endTrip(at: endedAt)
 
@@ -57,8 +57,8 @@ final class TripManagerTests: XCTestCase {
 
     func testStartingWhileActiveEndsThePreviousTrip() {
         let manager = TripManager(defaults: defaults)
-        let first = manager.startTrip(named: "First")
-        let second = manager.startTrip(named: "Second")
+        let first = manager.startTrip(named: "First", publishWhileLive: true)
+        let second = manager.startTrip(named: "Second", publishWhileLive: true)
 
         XCTAssertEqual(manager.activeTrip?.id, second.id)
         XCTAssertEqual(manager.pastTrips.map(\.id), [first.id])
@@ -67,7 +67,7 @@ final class TripManagerTests: XCTestCase {
 
     func testStatePersistsAcrossInstances() {
         let first = TripManager(defaults: defaults)
-        let trip = first.startTrip(named: "Persisted")
+        let trip = first.startTrip(named: "Persisted", publishWhileLive: true)
 
         let reloaded = TripManager(defaults: defaults)
         XCTAssertEqual(reloaded.activeTrip?.id, trip.id)
@@ -81,9 +81,9 @@ final class TripManagerTests: XCTestCase {
 
     func testTripWithIdFindsTheActiveAndPastTrips() {
         let manager = TripManager(defaults: defaults)
-        let past = manager.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        let past = manager.startTrip(named: "Kyoto", publishWhileLive: true, at: Date(timeIntervalSince1970: 1_000))
         manager.endTrip(at: Date(timeIntervalSince1970: 2_000))
-        let active = manager.startTrip(named: "Osaka", at: Date(timeIntervalSince1970: 3_000))
+        let active = manager.startTrip(named: "Osaka", publishWhileLive: true, at: Date(timeIntervalSince1970: 3_000))
 
         XCTAssertEqual(manager.trip(withId: active.id), active)
         XCTAssertEqual(manager.trip(withId: past.id)?.name, "Kyoto")
@@ -105,7 +105,7 @@ final class TripManagerTests: XCTestCase {
 
     func testMarkingTheActiveTripDeletedEndsIt() {
         let manager = TripManager(defaults: defaults)
-        let trip = manager.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        let trip = manager.startTrip(named: "Kyoto", publishWhileLive: true, at: Date(timeIntervalSince1970: 1_000))
         manager.pauseTrip(trackingWasOn: true, at: Date(timeIntervalSince1970: 1_500))
 
         let ended = manager.markDeleted(trip.id, at: Date(timeIntervalSince1970: 2_000))
@@ -125,9 +125,9 @@ final class TripManagerTests: XCTestCase {
 
     func testMarkingAnotherTripDeletedEndsNothing() {
         let manager = TripManager(defaults: defaults)
-        let past = manager.startTrip(named: "Kyoto")
+        let past = manager.startTrip(named: "Kyoto", publishWhileLive: true)
         manager.endTrip()
-        let active = manager.startTrip(named: "Osaka")
+        let active = manager.startTrip(named: "Osaka", publishWhileLive: true)
         let unknown = UUID()
 
         XCTAssertNil(manager.markDeleted(past.id))
@@ -147,7 +147,7 @@ final class TripManagerTests: XCTestCase {
     /// on the phone with the trip's other events.
     func testADateInADeletedTripStillBelongsToIt() {
         let manager = TripManager(defaults: defaults)
-        let trip = manager.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        let trip = manager.startTrip(named: "Kyoto", publishWhileLive: true, at: Date(timeIntervalSince1970: 1_000))
         manager.endTrip(at: Date(timeIntervalSince1970: 3_000))
 
         manager.markDeleted(trip.id)
