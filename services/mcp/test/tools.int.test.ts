@@ -954,7 +954,8 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
   describe('events outside every trip', () => {
     const outsideAt = (sec: number): string =>
       new Date(Date.parse('2026-12-01T17:00:00.000Z') + sec * 1000).toISOString()
-    const place = { lat: 48.5, lon: -123.01 }
+    // more decimals than the homepage keeps, as the phone sends them
+    const place = { lat: 48.51234567891, lon: -123.01234567891 }
     /**
      * An event of every type the graph holds outside trips, a smoke-test note,
      * and two replies whose REPLIES_TO edge has one end that friends do not

@@ -126,5 +126,5 @@ export {
   type RunFn,
 } from './graph.js'
 export { resolveSecretString, resolveSecretEnv, resetSecretCache } from './secrets.js'
-export { haversineMeters } from './geo.js'
+export { haversineMeters, round6 } from './geo.js'
 export { childLogger, createLogger, type Logger } from './logger.js'

@@ -1,4 +1,4 @@
-import { isPublishedType, strayExcerpt } from '@wos/shared'
+import { isPublishedType, round6, strayExcerpt } from '@wos/shared'
 
 /**
  * Events outside every trip. The homepage shows some of them, its strays, and
@@ -29,12 +29,14 @@ const UNSHOWN_LABELS = ['Geo', 'Imported', 'Derived']
 export const isStrayLabelCypher = (label: string): string =>
   `NOT ${label} IN ${JSON.stringify(UNSHOWN_LABELS)}`
 
+const rounded = (degrees: unknown): number | null => (typeof degrees === 'number' ? round6(degrees) : null)
+
 /** What the homepage shows of a stray, besides its file. */
 export const strayView = ({ eventId, type, createdAt, text, lat, lon }: Row): Row => ({
   eventId,
   type,
   createdAt,
   text: strayExcerpt((text as string | null | undefined) ?? null),
-  lat: lat ?? null,
-  lon: lon ?? null,
+  lat: rounded(lat),
+  lon: rounded(lon),
 })
