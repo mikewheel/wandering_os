@@ -456,6 +456,23 @@ describe('a page after an outage in which the graph-writer gave events up', () =
   })
 })
 
+describe('a page that the debounce left pending while the graph answers', () => {
+  it('is built by the next tick without a read of the archive', async () => {
+    const world = outageWorld({ store: [...seed(), strayNote(1)] })
+    world.graph.silent = false
+    await world.handler(batchOf(...seed(), strayNote(1)))
+    world.store.push(note(3), strayNote(2))
+    await world.handler(batchOf(note(3), strayNote(2)))
+    expect(await world.markers.listPending()).toHaveLength(2)
+
+    await tickAfter(world, 60)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(strayIds(world)).toEqual([eid(101), eid(102)])
+    expect(await world.markers.listPending()).toEqual([])
+    expect(world.archiveReads).toEqual([])
+  })
+})
+
 describe('an event that arrives while its page waits for the graph', () => {
   /** An outage of three hours, at whose end a tick has built the page and claimed it for three more. */
   const afterThreeHours = async (store: Envelope[]) => {
@@ -646,6 +663,21 @@ describe('a build from the archive that loses its marker write', () => {
     await tickAfter(world, 300)
     expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
     expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('leaves a claim of a tick that ends sooner as it is', async () => {
+    const late = note(3)
+    const world = outageWorld({ store: [...seed(), late], unarchived: [late] })
+    await world.handler(batchOf(...seed()))
+    world.clock.advanceSec(60)
+    const claimedUntil = nowIso(world, 300)
+    world.duringNextArchiveRead(async () => {
+      await world.handler(FLUSH_PENDING_EVENT, LAMBDA)
+      world.clock.advanceSec(20)
+    })
+    await world.handler(batchOf(late), LAMBDA)
+    expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'rebuild left pending', trigger: 'kafka' }))
+    expect((await markerOf(world))?.retryAt).toBe(claimedUntil)
   })
 
   it('leaves a tick the time to finish, also when another batch built the page before that tick', async () => {
