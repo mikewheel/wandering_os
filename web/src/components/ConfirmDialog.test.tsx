@@ -1,7 +1,15 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { describe, expect, it, vi } from 'vitest'
-import { ConfirmDialog } from './ConfirmDialog'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { waitToConfirm } from '../test-confirm'
+import { CONFIRM_DELAY_MS, ConfirmDialog } from './ConfirmDialog'
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 /** A promise the test settles by hand, standing in for a request in flight. */
 function deferred() {
@@ -52,6 +60,32 @@ describe('ConfirmDialog', () => {
     expect(document.activeElement).toBe(cancelButton())
   })
 
+  it('takes no confirm press for the first half second, so a double-click on its opener answers nothing', async () => {
+    const onConfirm = vi.fn(async () => {})
+    const { onClose } = renderConfirm(onConfirm)
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).not.toHaveBeenCalled()
+    act(() => void vi.advanceTimersByTime(CONFIRM_DELAY_MS - 1))
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+
+    act(() => void vi.advanceTimersByTime(1))
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the confirm button is unavailable until it takes presses, and keeps it a tab stop', () => {
+    renderConfirm()
+    expect(confirmButton().getAttribute('aria-disabled')).toBe('true')
+    expect((confirmButton() as HTMLButtonElement).disabled).toBe(false)
+    expect(cancelButton().hasAttribute('aria-disabled')).toBe(false)
+
+    waitToConfirm()
+    expect(confirmButton().hasAttribute('aria-disabled')).toBe(false)
+  })
+
   it('Cancel closes without confirming', () => {
     const onConfirm = vi.fn(async () => {})
     const { onClose } = renderConfirm(onConfirm)
@@ -71,6 +105,7 @@ describe('ConfirmDialog', () => {
   it('shows the busy label with both buttons disabled while onConfirm is pending', async () => {
     const request = deferred()
     const { onClose } = renderConfirm(() => request.promise)
+    waitToConfirm()
     fireEvent.click(confirmButton())
 
     const busy = screen.getByRole('button', { name: 'Hiding…' })
@@ -92,6 +127,7 @@ describe('ConfirmDialog', () => {
     const request = deferred()
     const onConfirm = vi.fn(() => request.promise)
     renderConfirm(onConfirm)
+    waitToConfirm()
     const button = confirmButton()
     // Both presses land before React re-renders the button as disabled.
     act(() => {
@@ -107,6 +143,7 @@ describe('ConfirmDialog', () => {
     const second = deferred()
     const onConfirm = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     const { onClose } = renderConfirm(onConfirm)
+    waitToConfirm()
     confirmButton().focus()
     fireEvent.click(confirmButton())
 
@@ -117,6 +154,7 @@ describe('ConfirmDialog', () => {
     expect(onClose).not.toHaveBeenCalled()
     expect((confirmButton() as HTMLButtonElement).disabled).toBe(false)
     expect((cancelButton() as HTMLButtonElement).disabled).toBe(false)
+    expect(confirmButton().hasAttribute('aria-disabled')).toBe(false)
     expect(dialog().hasAttribute('aria-busy')).toBe(false)
     expect(document.activeElement).toBe(confirmButton())
 
@@ -130,6 +168,7 @@ describe('ConfirmDialog', () => {
 
   it('shows a rejection that is not an Error as text', async () => {
     renderConfirm(() => Promise.reject('offline'))
+    waitToConfirm()
     await act(async () => fireEvent.click(confirmButton()))
     expect(screen.getByRole('alert').textContent).toBe('offline')
   })
@@ -138,6 +177,7 @@ describe('ConfirmDialog', () => {
     renderConfirm(() => {
       throw new Error('No API endpoint configured')
     })
+    waitToConfirm()
     await act(async () => fireEvent.click(confirmButton()))
     expect(screen.getByRole('alert').textContent).toBe('No API endpoint configured')
     expect((confirmButton() as HTMLButtonElement).disabled).toBe(false)
@@ -158,6 +198,7 @@ describe('ConfirmDialog', () => {
       </StrictMode>,
     )
     expect(document.activeElement).toBe(cancelButton())
+    waitToConfirm()
     await act(async () => fireEvent.click(confirmButton()))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
@@ -165,6 +206,7 @@ describe('ConfirmDialog', () => {
   it('does nothing after it is unmounted mid-request', async () => {
     const request = deferred()
     const { onClose, unmount } = renderConfirm(() => request.promise)
+    waitToConfirm()
     fireEvent.click(confirmButton())
     unmount()
     await act(async () => request.resolve())

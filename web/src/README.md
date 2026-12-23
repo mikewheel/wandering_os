@@ -139,7 +139,7 @@ The page draws its own dialogs. The iPhone app's Blog tab answers the browser's 
 | Component | Use |
 |---|---|
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
-| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
+| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. The confirm button takes presses from `CONFIRM_DELAY_MS` (half a second) after the dialog opens, as the second press of a double-click on the opener can land on it. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
 
 What the shell does:
 

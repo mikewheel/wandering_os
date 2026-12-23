@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AtlasStrayEntry } from '../lib/atlas'
 import type { OwnerChange } from '../lib/ownerChanges'
+import { waitToConfirm } from '../test-confirm'
 import { StrayOwnerActions } from './StrayOwner'
 
 const API = 'https://api.example.com'
@@ -35,6 +36,7 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 const ANSWER = { eventId: 'n1', tripId: null, type: 'note', text: FULL_TEXT, edited: false, deleted: false }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   eventLookup.mockReset()
   eventLookup.mockImplementation(async () => json(200, ANSWER))
   produce.mockReset()
@@ -44,6 +46,7 @@ beforeEach(() => {
   )
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -241,6 +244,7 @@ describe('StrayOwnerActions', () => {
     const { onAccepted } = renderActions()
     fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))
     const dialog = screen.getByRole('alertdialog', { name: 'Delete this note?' })
+    waitToConfirm()
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
 
     expect(await sent()).toMatchObject({ type: 'event_delete', tripId: null, text: null, meta: { targetEventId: 'n1' } })

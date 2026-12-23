@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -45,6 +45,11 @@ async function mockApi(page: Page): Promise<ApiCall[]> {
 async function openGearPanel(page: Page) {
   await page.getByRole('button', { name: 'Owner mode (on)' }).click()
   return page.locator('.owner-panel').getByRole('button', { name: 'Unpublish' })
+}
+
+async function middleOf(button: Locator): Promise<{ x: number; y: number }> {
+  const box = (await button.boundingBox())!
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
 test('owner mode: Unpublish asks in the page; Cancel sends nothing, Confirm sends one DELETE', async ({
@@ -118,6 +123,32 @@ test('owner mode: Delete trip… asks first, sends one trip_delete, and links to
   await deleted.getByRole('link', { name: 'Go to the homepage' }).click()
   await expect(page).toHaveURL(/\/\?api=%2Fmock-api$/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Atlas')
+})
+
+test('owner mode: a double-click on Delete trip… leaves the question open and sends nothing', async ({ page }) => {
+  const calls = await mockApi(page)
+  await page.setViewportSize({ width: 393, height: 740 })
+  await page.goto(OWNER_URL)
+  await page.getByRole('button', { name: 'Owner mode (on)' }).click()
+  const remove = page.locator('.owner-panel').getByRole('button', { name: 'Delete trip…' })
+  const dialog = page.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+  const confirmButton = dialog.getByRole('button', { name: 'Delete trip' })
+
+  // The dialog is centred in the window, so at this height its confirm button
+  // opens over the button that was pressed.
+  await remove.click()
+  const below = (await middleOf(confirmButton)).y - (await middleOf(remove)).y
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await page.setViewportSize({ width: 393, height: Math.round(740 - 2 * below) })
+  const { x, y } = await middleOf(remove)
+  await page.mouse.dblclick(x, y)
+  await expect(confirmButton).toBeEnabled()
+  expect(calls).toEqual([])
+
+  // A press at the same place, once the button takes presses, deletes the trip.
+  await page.mouse.click(x, y)
+  await expect(dialog).toHaveCount(0)
+  expect(calls).toEqual([{ method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' }])
 })
 
 test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', async ({ page }) => {

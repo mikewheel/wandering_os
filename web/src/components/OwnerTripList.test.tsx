@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatDateRange } from '../lib/format'
 import type { OwnerTrip } from '../lib/owner'
+import { waitToConfirm } from '../test-confirm'
 import { OWNER_LIST_POLL_MS, OwnerTripList } from './OwnerTripList'
 
 const API = 'https://api.example.com'
@@ -389,6 +390,7 @@ describe('OwnerTripList: a held trip', () => {
   it('publishes once the owner confirms, and says the trip is being published', async () => {
     await renderList()
     fireEvent.click(republishButton('Lisbon'))
+    waitToConfirm()
     await act(async () => fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Publish now' })))
 
     expect(publishCalls().map(([url]) => url)).toEqual([`${API}/v1/trips/lisbon-dec-2026/publish`])
@@ -420,6 +422,7 @@ describe('OwnerTripList: Delete…', () => {
 
   async function deleteHidden() {
     fireEvent.click(within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' }))
+    waitToConfirm()
     await act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
   }
 

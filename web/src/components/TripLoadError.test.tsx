@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS } from '../lib/republish'
+import { waitToConfirm } from '../test-confirm'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
 import { TripLoadError } from './TripLoadError'
 
@@ -462,6 +463,7 @@ describe('TripLoadError: what the API says about the trip', () => {
     tripLookup.mockImplementation(tripAnswer(HELD_TRIP))
     await renderOwnerScreen()
     fireEvent.click(republish())
+    waitToConfirm()
     await act(async () => fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Publish now' })))
     pressedAt = Date.now()
 
@@ -503,6 +505,7 @@ describe('TripLoadError: what the API says about the trip', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
     const dialog = screen.getByRole('alertdialog', { name: 'Delete SF · Jul 2026?' })
+    waitToConfirm()
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete trip' })))
 
     const produce = fetchMock.mock.calls.filter(([url]) => url === `${API}/v1/produce`)

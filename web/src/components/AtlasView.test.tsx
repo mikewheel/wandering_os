@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ViewerConfig } from '../config'
 import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
 import { OVERLAY_TTL_MS } from '../lib/ownerChanges'
+import { waitToConfirm } from '../test-confirm'
 import { AtlasView, refreshStrayPopup, strayPopupContent } from './AtlasView'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
 import { OWNER_LIST_POLL_MS } from './OwnerTripList'
@@ -337,6 +338,7 @@ describe('AtlasView owner mode: strays', () => {
     vi.stubGlobal('fetch', fetchMock)
   })
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -383,9 +385,11 @@ describe('AtlasView owner mode: strays', () => {
 
   it('deletes a stray: its row and its count go at once, and focus moves to the heading', async () => {
     await renderOwner()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     expect(facts()).toBe('0 trips · 4 stray captures')
     fireEvent.click(within(rowOf('p1')!).getByRole('button', { name: 'Delete photo' }))
     const dialog = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
+    waitToConfirm()
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
 
     expect(await sentEnvelope()).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: 'p1' } })
@@ -406,15 +410,13 @@ describe('AtlasView owner mode: strays', () => {
       localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
       atlasBody = { ...LONG_ATLAS, trips: [LIVE_TRIP] }
     })
-    afterEach(() => {
-      vi.useRealTimers()
-    })
 
     it('keeps a deleted stray off the page while the atlas it reads still lists it', async () => {
       render(<AtlasView config={OWNER_CONFIG} />)
       await advance(0)
       fireEvent.click(within(rowOf('p1')!).getByRole('button', { name: 'Delete photo' }))
       const dialog = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
+      waitToConfirm()
       await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
       expect(rowOf('p1')).toBeNull()
 

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
+import { waitToConfirm } from '../test-confirm'
 import type { Ev } from '../types'
 import { InsertComposer, OwnerGear, TripAdminActions } from './OwnerMode'
 
@@ -14,12 +15,14 @@ const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
 let nativeConfirm: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   fetchMock.mockReset()
   fetchMock.mockImplementation(async () => new Response('{"status":"hidden"}', { status: 202 }))
   vi.stubGlobal('fetch', fetchMock)
   nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -65,6 +68,7 @@ describe('OwnerGear: Unpublish', () => {
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
     openGear()
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
 
     // In flight: the dialog stays up with the busy label.
@@ -90,6 +94,7 @@ describe('OwnerGear: Unpublish', () => {
     )
     openGear()
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     await act(async () => {
       fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
     })
@@ -109,6 +114,7 @@ describe('OwnerGear: Unpublish', () => {
 
     fetchMock.mockImplementation(() => new Promise<Response>(() => {}))
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     expect(screen.getByRole('status')).toBeTruthy() // still there while the owner decides
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
     expect(screen.queryByRole('status')).toBeNull()
@@ -398,6 +404,7 @@ describe('TripAdminActions: Delete trip', () => {
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
     const { onDeleted } = renderDelete()
     fireEvent.click(deleteButton())
+    waitToConfirm()
     fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' }))
     expect(within(deleteDialog()).getByRole('button', { name: 'Deleting…' })).toBeTruthy()
 
@@ -439,6 +446,7 @@ describe('TripAdminActions: Delete trip', () => {
     fireEvent.click(deleteButton())
     const confirm = () => within(deleteDialog()).getByRole('button', { name: 'Delete trip' })
 
+    waitToConfirm()
     await act(async () => fireEvent.click(confirm()))
     expect(within(deleteDialog()).getByRole('alert').textContent).toBe(
       'Delete failed: owner token required. Check the owner token in the gear menu.',
@@ -452,6 +460,7 @@ describe('TripAdminActions: Delete trip', () => {
     // Closing and opening the dialog again keeps the envelope too.
     fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' }))
     fireEvent.click(deleteButton())
+    waitToConfirm()
     await act(async () => fireEvent.click(confirm()))
 
     // the API answers the repeat as a duplicate, which counts as deleted
@@ -483,8 +492,10 @@ describe('TripAdminActions: Delete trip', () => {
       fireEvent.click(gear())
       fireEvent.click(gear())
     }
-    const confirmDelete = () =>
-      act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
+    const confirmDelete = () => {
+      waitToConfirm()
+      return act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
+    }
 
     it('sends the same eventId from a retry after the panel closed', async () => {
       fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(accepted(true))
@@ -579,6 +590,7 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
     const { onPublish } = renderHeld()
     fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    waitToConfirm()
     fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' }))
     expect(within(publishDialog()).getByRole('button', { name: 'Publishing…' })).toBeTruthy()
 
@@ -597,6 +609,7 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
     fetchMock.mockImplementation(async () => new Response('{"error":"this trip was deleted"}', { status: 410 }))
     renderHeld()
     fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    waitToConfirm()
     await act(async () => fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' })))
     expect(within(publishDialog()).getByRole('alert').textContent).toBe('Publish failed: this trip was deleted')
   })
