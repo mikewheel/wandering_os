@@ -1543,7 +1543,7 @@ video.atlas-stray-media {
 .atlas-popup {
   /* over the basemap menu, the zoom buttons and the trip card */
   z-index: 6;
-  /* what the map has room for (fitPopup in components/AtlasView.tsx) */
+  /* what the map has room for (sizePopup in components/AtlasView.tsx) */
   max-height: var(--popup-room);
 }
 .atlas-popup .maplibregl-popup-content {
@@ -1584,7 +1584,7 @@ video.atlas-stray-media {
   margin: -4px;
   padding: 4px;
 }
-/* fitPopup gives the capture a tab stop while it scrolls. The line shows where it is cut off, as a phone draws no scroll bar at rest. */
+/* sizePopup gives the capture a tab stop while it scrolls. The line shows where it is cut off, as a phone draws no scroll bar at rest. */
 .atlas-popup-capture[tabindex] {
   margin-bottom: 0;
   border-bottom: 1px solid var(--hairline);

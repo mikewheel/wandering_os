@@ -313,6 +313,29 @@ test('the popup fits the map again after a phone is turned on its side', async (
   await expect.poll(() => faults(page)).toEqual([])
 })
 
+test('a map that the reader has moved on stays there when the phone is turned', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 740 })
+  await mockSite(page)
+  await page.goto(OWNER_URL)
+  const popup = await openPopup(page, 'photo', 'list', true)
+  await mapAtRest(page)
+  const opened = await mapCenter(page)
+  await page.locator('.map-canvas .maplibregl-canvas').focus()
+  await page.keyboard.press('ArrowLeft')
+  await mapAtRest(page)
+  const left = await mapCenter(page)
+  expect(left[0]).toBeLessThan(opened[0])
+
+  const heightOf = async () => (await popup.boundingBox())!.height
+  const before = await heightOf()
+  await page.setViewportSize({ width: 740, height: 393 })
+  await expect.poll(heightOf).toBeLessThan(before)
+  await mapAtRest(page)
+  const [lng, lat] = await mapCenter(page)
+  expect(lng).toBeCloseTo(left[0], 5)
+  expect(lat).toBeCloseTo(left[1], 5)
+})
+
 /** Counts the stretches in which the map moves from now on, frame by frame. */
 const countMoves = (page: Page) =>
   page.evaluate(() => {

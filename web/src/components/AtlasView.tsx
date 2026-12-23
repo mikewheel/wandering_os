@@ -207,25 +207,32 @@ const POPUP_MARGIN = 10
 const POPUP_TOP = 44
 
 /**
- * Fits the open popup into the map: its height stops at what the map has room
- * for, and the map eases to `coords`, the popup's stray, putting it as far
- * below the center as the popup above it needs. The map stops at the edge of
- * the world, so one that shows most of the world also zooms in, until there is
- * enough of it above the stray. A part of the popup that scrolls takes focus,
- * so that keys can scroll it: Safari gives such a part no tab stop of its own.
+ * Stops the open popup's height at what the map has room for, and returns the
+ * height. A part of the popup that scrolls takes focus, so that keys can
+ * scroll it: Safari gives such a part no tab stop of its own.
  */
-function fitPopup(map: MLMap, popup: maplibregl.Popup, coords: [number, number]): void {
-  const mapHeight = map.getContainer().clientHeight
+function sizePopup(map: MLMap, popup: maplibregl.Popup): number {
   const el = popup.getElement()
-  el.style.setProperty('--popup-room', `${mapHeight - POPUP_TOP - POPUP_OFFSET - POPUP_MARGIN}px`)
+  const room = map.getContainer().clientHeight - POPUP_TOP - POPUP_OFFSET - POPUP_MARGIN
+  el.style.setProperty('--popup-room', `${room}px`)
   const capture = el.querySelector<HTMLElement>('.atlas-popup-capture')!
   if (capture.scrollHeight > capture.clientHeight) capture.tabIndex = 0
   else capture.removeAttribute('tabindex')
-  const above = el.offsetHeight + POPUP_OFFSET + POPUP_TOP
+  return el.offsetHeight
+}
+
+/**
+ * Eases the map to `coords`, the popup's stray, putting it as far below the
+ * center as the popup above it needs. The map stops at the edge of the world,
+ * so one that shows most of the world also zooms in, until there is enough of
+ * it above the stray.
+ */
+function easeToPopup(map: MLMap, coords: [number, number], popupHeight: number): void {
+  const above = popupHeight + POPUP_OFFSET + POPUP_TOP
   map.easeTo({
     center: coords,
     zoom: Math.max(map.getZoom(), zoomWithRoomAbove(coords, above)),
-    offset: [0, Math.max(0, above - mapHeight / 2)],
+    offset: [0, Math.max(0, above - map.getContainer().clientHeight / 2)],
     duration: 450,
   })
 }
@@ -376,9 +383,29 @@ function AtlasMap({
       const root = strayPopupContent(stray, assetBase)
       // addTo first closes a popup that is open, which reports it closed.
       shown.setLngLat(coords).setDOMContent(root).addTo(map)
-      const fit = () => fitPopup(map, shown, coords)
-      popupShownRef.current = { stray, root, fit }
       const owner = root.querySelector<HTMLElement>('.atlas-popup-owner')!
+
+      let height = 0
+      let movedByHand = false
+      const ease = () => {
+        movedByHand = false
+        easeToPopup(map, coords, height)
+      }
+      // The popup has a new size, as when its thumbnail loads or the owner's buttons arrive.
+      const fit = () => {
+        const before = height
+        height = sizePopup(map, shown)
+        if (height !== before) ease()
+      }
+      // The map has a new size, as when a phone is turned. It stays where the reader has moved it since.
+      const fitMap = () => {
+        height = sizePopup(map, shown)
+        if (!movedByHand) ease()
+      }
+      const noteMove = (e: { originalEvent?: unknown }) => {
+        if (e.originalEvent) movedByHand = true
+      }
+      popupShownRef.current = { stray, root, fit }
       onPopupRef.current({ eventId: stray.eventId, slot: owner })
       fit()
       // On a phone the list that the stray was opened from lies below the map.
@@ -386,8 +413,6 @@ function AtlasMap({
       // iPhone scrolls to no button that a script focuses.
       map.getContainer().scrollIntoView({ block: 'nearest' })
       shown.getElement().querySelector<HTMLElement>('.maplibregl-popup-close-button')!.focus({ preventScroll: true })
-      // It fits again each time the popup changes size, as when its thumbnail
-      // loads or the owner's buttons arrive, and when the map does.
       const sizes = new ResizeObserver(fit)
       sizes.observe(root)
       // A popup as high as the map allows keeps its size when a line appears
@@ -396,11 +421,13 @@ function AtlasMap({
       sizes.observe(owner)
       const picture = root.querySelector('.atlas-popup-thumb')
       picture?.addEventListener('load', fit)
-      map.on('resize', fit)
+      map.on('resize', fitMap)
+      map.on('movestart', noteMove)
       shown.once('close', () => {
         sizes.disconnect()
         picture?.removeEventListener('load', fit)
-        map.off('resize', fit)
+        map.off('resize', fitMap)
+        map.off('movestart', noteMove)
       })
     }
 
