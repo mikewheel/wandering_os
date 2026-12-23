@@ -84,8 +84,8 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 ### Late events land in the right place
 
-- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again, and delivered in Kafka batches of several sizes.
-- [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) delivers a trip in batches in which location fixes are stored together, in eight orders of arrival, among edits, deletes and stays, and with a crash after every step of a run. The whole graph and the ledger have to equal those of one event per batch.
+- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is also delivered in Kafka batches of several sizes, and every delivery is replayed into the kept graph and compared again.
+- [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) delivers a trip in batches in which location fixes are stored together: in eight orders of arrival, as a late backlog in one gap of the trip or in several, among edits, deletes and stays, and with a crash after every step of a run. The whole graph and the ledger have to equal those of one event per batch.
 - [cut-short.int.test.ts](../services/graph-writer/test/cut-short.int.test.ts) commits every statement on its own, as Neptune does, stops a write after each of them, and expects the redelivery to repair the trip.
 - [revisions.int.test.ts](../services/graph-writer/test/revisions.int.test.ts) compares a trip with edits, moves and deletes, delivered before, after and among their targets, with the trip captured at the final text, times and places.
 - [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) compares a trip whose question to `@bot` was deleted, with the reply arriving before or after the delete and among late uploads, with the trip in which the question was never asked.
@@ -102,7 +102,7 @@ The publishers lay the ledger's edits and deletes over the trip they load.
 
 ### A distant graph keeps up with a drive
 
-The database can be on another continent, so a write takes as long as its round trips. [round-trips.test.ts](../services/graph-writer/test/round-trips.test.ts) counts them and fails when 25 location fixes in a batch, or one event at the end of its trip, take more than three. [graph.test.ts](../services/shared/test/graph.test.ts) checks that the statements of a transaction leave without waiting, run in the order they were issued, and commit only when all of them succeeded.
+The database can be on another continent, so a write takes as long as its round trips. [round-trips.test.ts](../services/graph-writer/test/round-trips.test.ts) counts them and fails when 25 location fixes in a batch, or one event at the end of its trip, take more than three, or when 25 late fixes in one gap take more than four. [graph.test.ts](../services/shared/test/graph.test.ts) checks that the statements of a transaction leave without waiting, run in the order they were issued, and commit only when all of them succeeded.
 
 ### Private data stays private
 

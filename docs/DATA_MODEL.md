@@ -146,6 +146,8 @@ before:  (fix 17)──────────NEXT {dtSec: 31.0}─────
 after:   (fix 17)─NEXT {12.2}→(late fix)─NEXT {18.8}→(fix 18)
 ```
 
+Late fixes that arrive together and belong between the same two events are spliced in together, in the order of their times.
+
 The viewer polls `live.json` every 30 seconds, so the route grows about a minute behind the walk.
 
 ### 10:12 A photo
