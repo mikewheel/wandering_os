@@ -955,7 +955,11 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const outsideAt = (sec: number): string =>
       new Date(Date.parse('2026-12-01T17:00:00.000Z') + sec * 1000).toISOString()
     const place = { lat: 48.5, lon: -123.01 }
-    /** An event of every type the graph holds outside trips, and a smoke-test note. */
+    /**
+     * An event of every type the graph holds outside trips, a smoke-test note,
+     * and two replies whose REPLIES_TO edge has one end that friends do not
+     * get: the question is the AI chat, or the reply is a smoke-test event.
+     */
     const kinds: Partial<Envelope>[] = [
       { type: 'location', meta: place },
       { type: 'location_stream', meta: place },
@@ -971,6 +975,8 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       { type: 'video', text: 'ferry', meta: { ...place, importedAt: outsideAt(0) } },
       { type: 'workout', text: 'a swim', meta: { ...place, activityType: 'swimming' } },
       { type: 'note', text: 'wos smoke test', meta: { smoke: true } },
+      { type: 'bot_reply', text: 'So it seems.', meta: { replyTo: eid(9254) } },
+      { type: 'bot_reply', text: 'wos smoke reply', meta: { smoke: true, replyTo: eid(9256) } },
     ]
     const outside = kinds.map((kind, i) =>
       makeEnvelope({ eventId: eid(9250 + i), tripId: null, createdAt: outsideAt(i * 60), ...kind }),
@@ -1014,7 +1020,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
 
     it.each(['friend', 'public'] as const)('the %s tier gets the homepage’s strays, as the homepage shows them', async (role) => {
       const strays = await homepageStrays()
-      expect(strays).toHaveLength(7) // of the 14: the types that publish, less the smoke test
+      expect(strays).toHaveLength(8) // of the 16: the types that publish, less the smoke test's two
       const { client: caller, close } = await connectAs(role, showsTrip)
       try {
         const nearby = new Map<unknown, Shown>()
@@ -1058,10 +1064,10 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         const before = { friend: await countsOf(friend), owner: await countsOf(ownerClient) }
         await removeOutside()
         expect(beyond(before.friend, await countsOf(friend))).toEqual({
-          Event: 7, Note: 2, Reply: 1, Photo: 1, Audio: 1, Video: 1, Workout: 1, Geo: 5, Imported: 1, REPLIES_TO: 1,
+          Event: 8, Note: 2, Reply: 2, Photo: 1, Audio: 1, Video: 1, Workout: 1, Geo: 5, Imported: 1, REPLIES_TO: 1,
         })
         expect(beyond(before.owner, await countsOf(ownerClient))).toMatchObject({
-          Event: 14, Note: 3, Location: 2, Llm: 1, Stay: 1, Synthetic: 1, REPLIES_TO: 1,
+          Event: 16, Note: 3, Reply: 3, Location: 2, Llm: 1, Stay: 1, Synthetic: 2, REPLIES_TO: 3,
         })
       } finally {
         await close()
