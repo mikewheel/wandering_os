@@ -904,7 +904,7 @@ jobs:
 
 ## 15. Testing strategy — TDD from the start
 
-**Directive (also in CLAUDE.md):** for every behavior in `services/`, `flink/`, and `web/src/lib`, write the failing test first. Infra and SwiftUI view code are exempt from test-first but not from acceptance tests. CI gates (§13): services ≥ 80% line coverage; **100% branch coverage** on the pure-logic modules where bugs are silent and costly: `scrub.ts` (zones + device-metadata filtering), `media.ts` (the voice note and video cleaner), `splice.ts` (chain rewiring), `batching.swift`/`zoneFilter.swift`, `envelope.ts` (back-compat synthesis).
+**Directive (also in CLAUDE.md):** for every behavior in `services/`, `flink/`, and `web/src/lib`, write the failing test first. Infra and SwiftUI view code are exempt from test-first but not from acceptance tests. CI gates (§13): services ≥ 80% line coverage; **100% branch coverage** on the pure-logic modules where bugs are silent and costly: `scrub.ts` (zones + device-metadata filtering), `media.ts` (the voice note and video cleaner), `chains.ts` and `runs.ts` (chain rewiring), `labels.ts` (graph labels and properties), `batching.swift`/`zoneFilter.swift`, `envelope.ts` (back-compat synthesis).
 
 | Layer | Tooling | Non-negotiable cases |
 |---|---|---|

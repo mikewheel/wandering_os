@@ -136,6 +136,12 @@ describe('what forms a run', () => {
       [fix(1, { seq: newSeq(2000) }), fix(2, { createdAt: at(1), seq: newSeq(1000) }), fix(3)],
       [1, 1, 1],
     ],
+    [
+      'late fixes of one time without a receipt id',
+      [event(9, 'note'), fix(2, { seq: undefined }), fix(3, { createdAt: at(2), seq: undefined })],
+      [1, 2, 2],
+    ],
+    ['fixes without an offset', [fix(1, { tzOffsetMin: null }), fix(2, { tzOffsetMin: null })], [2, 2]],
     ['the same fix again', [fix(1), fix(2), fix(2), fix(3), fix(4)], [2, 2, 1, 2, 2]],
     ['a delete of one of them', [fix(1), fix(2), event(3, 'event_delete', { meta: { targetEventId: eid(1) } })], [2, 2, 1]],
   ])('%s', async (_, batch, sizes) => {
@@ -292,6 +298,29 @@ describe('what a run writes to the ledger', () => {
     await handler(kafkaBatch([fix(1), fix(2)]))
     expect(stateChanges).toHaveLength(1)
     expect(stateChanges[0]).toMatchObject({ firstEventId: eid(1), lastEventId: eid(2), lastGeoEventId: eid(2) })
+  })
+
+  it('fixes at the time of a last event stored without its receipt id follow it', async () => {
+    const { handler, stateChanges, memory } = start()
+    const t = Date.parse(at(1))
+    await memory.updateTripState({
+      tripId: TRIP,
+      firstEventId: eid(1),
+      firstEventT: t,
+      lastEventId: eid(1),
+      lastEventT: t,
+      lastGeoEventId: eid(1),
+      lastGeoEventT: t,
+      lastGeoLat: 37.7,
+      lastGeoLon: -122.4,
+    })
+    await handler(kafkaBatch([fix(2, { createdAt: at(1) }), fix(3, { createdAt: at(1) })]))
+    expect(stateChanges).toHaveLength(1)
+    expect(memory.trips.get(TRIP)).toMatchObject({
+      firstEventId: eid(1),
+      lastEventId: eid(3),
+      lastGeoEventId: eid(3),
+    })
   })
 })
 

@@ -196,7 +196,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | Scope | Minimum |
 |---|---|
 | Every package in `services/` | 80% of lines |
-| `shared/src/envelope.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts`, `publisher/src/media.ts` | 100% of branches |
+| `shared/src/envelope.ts`, `graph-writer/src/chains.ts`, `graph-writer/src/runs.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts`, `publisher/src/media.ts` | 100% of branches |
 
 Each workspace sets its thresholds in `vitest.config.ts`. They apply only with the coverage flag, which CI uses:
 
