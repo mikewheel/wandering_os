@@ -529,6 +529,7 @@ Every tool output: device metadata absent (never graphed); privacy-zone Geo rows
 
 - Values a query computes from stored ones, at whatever precision or form it keeps: `toString(g.lat)` gives a position exactly and `round(g.lat, 4)` to about 10 m, `g.t + 1` and `substring(g.createdAt, 0, 19)` give times, and `toUpper(t.name)` and `split(e.text, ' ')` give the trip's name and a note's words.
 - Stored numbers other than `t`, `endT`, `lat` and `lon` (`alt`, `hAcc`, `durationMin`), low-entropy values (`tz`, `type`) and edge properties (`TRACK.meters`, `dtSec`).
+- The `date` and `key` of a day whose only events were deleted. The days of a hidden or deleted trip are compared.
 - Aggregates such as `count()`, and the owner's `graph://stats`, which counts every trip.
 
 A query that computes values, on purpose or because the client rounds coordinates for display, reads a withheld trip's track, times, name and text, so `query_graph` answers the owner token only. Friends and anonymous callers get the seven tools, which drop withheld trips by tripId in the query or at the scrub, and a `graph://stats` that leaves withheld trips out.
