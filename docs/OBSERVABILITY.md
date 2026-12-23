@@ -140,7 +140,7 @@ aws cloudwatch describe-alarms --state-value ALARM --query 'MetricAlarms[].Alarm
 - One failure that the next attempt repairs, or many pages failing in one tick, fills one five-minute period and sends nothing.
 - A page that keeps failing is attempted again after about 5 and 11 minutes, so the alarm fires about 15 minutes after its first failure. Kafka batches that keep timing out raise it in the same time, before their record reaches `wos-events-dlt`.
 - It returns to OK about an hour after the failures become sparse, which happens while a failing page's attempts are hours apart. The page's ledger marker shows whether it is still pending.
-- A tick that throws before it reaches a page writes Lambda's `Invoke Error` line, which the filter does not count. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find all three lines.
+- A tick that throws before it reaches a page leaves Lambda's `Invoke Error` line and no `flush failed`. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find all three lines.
 
 ## Cost alerts
 
