@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ViewerConfig } from '../config'
 import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
 import { formatDayTime } from '../lib/format'
@@ -435,6 +435,25 @@ describe('AtlasView owner mode: strays', () => {
     )
     expect(note.getAttribute('role')).toBe('status')
     expect(document.activeElement).toBe(within(strayList()).getByRole('heading', { name: 'Stray captures' }))
+  })
+
+  it("scrolls the line about a delete clear of the app's tab bar, which covers the end of its web view", async () => {
+    // The Blog tab: the web view is 758 px high, the bar covers the last 83, and only the root's clientHeight leaves them out.
+    const root = document.documentElement
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: Object.assign(new EventTarget(), { height: 758, scale: 1 }) })
+    Object.defineProperty(root, 'clientHeight', { configurable: true, value: 675 })
+    onTestFinished(() => {
+      Reflect.deleteProperty(window, 'visualViewport')
+      Reflect.deleteProperty(root, 'clientHeight')
+    })
+    const padding = () => root.style.getPropertyValue('scroll-padding-bottom')
+    const during: string[] = []
+    await renderOwner()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    scrollIntoView.mockImplementation(() => during.push(padding()))
+    await deleteStray('p1', 'Delete photo')
+    expect(during).toEqual(['83px', '83px'])
+    expect(padding()).toBe('')
   })
 
   describe('a dialog closed while its request runs', () => {

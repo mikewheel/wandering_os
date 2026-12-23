@@ -32,6 +32,7 @@ import {
   strayCatchUpStatus,
   type StraySettlement,
 } from '../lib/strayChanges'
+import { scrollIntoSight } from '../lib/viewport'
 import type { Media } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
 import { MediaPlayer } from './MediaPlayer'
@@ -641,7 +642,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     const heading = (headingFocus.of === 'trips' ? tripHeadingRef : strayHeadingRef).current
     heading?.focus({ preventScroll: true })
     // On a phone the line about the change can lie below the screen when the heading above it is in view.
-    if (headingFocus.scroll) for (const el of [heading, strayStatusRef.current]) el?.scrollIntoView({ block: 'nearest' })
+    if (headingFocus.scroll) scrollIntoSight([heading, strayStatusRef.current])
   }, [headingFocus])
 
   if (error) {
