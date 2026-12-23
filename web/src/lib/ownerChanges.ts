@@ -51,11 +51,13 @@ export const OVERLAY_TTL_MS = 180_000
 
 /**
  * When the page fetches data.json again, in ms after the API accepted the
- * newest change or a Re-publish from the gear. The live-publisher rebuilds a
- * trip's page as soon as an edit or a delete arrives, and CloudFront keeps
- * data.json for up to 30 s. An inserted note can also wait out the publisher's
- * 45-second debounce and its one-minute schedule. The last fetch comes at
- * `OVERLAY_TTL_MS`, so it settles or expires every change.
+ * newest change or a Re-publish from the gear, or after the answer to a change
+ * was lost. After a lost answer the homepage fetches its atlas at these times
+ * too. The live-publisher rebuilds a trip's page as soon as an edit or a delete
+ * arrives, and CloudFront keeps data.json for up to 30 s. An inserted note can
+ * also wait out the publisher's 45-second debounce and its one-minute schedule.
+ * The last fetch comes at `OVERLAY_TTL_MS`, so it settles or expires every
+ * change to a trip.
  */
 export const REFETCH_DELAYS_MS: readonly number[] = [
   5_000, 12_000, 25_000, 40_000, 60_000, 90_000, 120_000, 150_000, OVERLAY_TTL_MS,
