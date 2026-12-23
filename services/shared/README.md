@@ -154,7 +154,7 @@ The API stores the capture with the delete. It reads it from the event's `EV#` r
 | `fixT`, in epoch ms | Was captured at this time, with coordinates |
 | `fixT: null` | Was captured without coordinates |
 | `captureT`, in epoch ms | Was captured at this time. Its `EV#` row is from before the API recorded `located`. A reader that finds the event goes by the place it finds: the graph-writer completes `located` before an edit first changes the event's place |
-| None of these | Had not arrived when it was deleted |
+| None of these | Had not arrived when it was deleted, or was captured without coordinates and deleted before the API stored the capture |
 
 In the last two cases the graph-writer adds `fixT` through `recordDeletedFix` when it handles the delete or the event. The first value of a field is kept.
 
