@@ -40,7 +40,7 @@ final class TripManager {
     /// Trips whose deletion is queued on this phone and has no final answer.
     /// `EventStore` sets them from the `trip_delete` events it holds.
     var waitingDeletions: Set<UUID> = []
-    /// Set by the app: runs each time a trip joins `confirmedDeletions`.
+    /// Set by the Inbox: runs each time a trip joins `confirmedDeletions`.
     @ObservationIgnored var onDeleted: (() -> Void)?
 
     @ObservationIgnored private let defaults: UserDefaults

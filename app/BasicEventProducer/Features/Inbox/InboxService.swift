@@ -67,8 +67,8 @@ final class InboxService {
     private static let pollLimit = 50
     private static let tripPollInterval: Duration = .seconds(120)
 
-    init(settings: AppSettings, trips: TripManager, store: EventStore, defaults: UserDefaults = .standard,
-         file: URL = InboxService.archiveURL) {
+    init(settings: AppSettings, trips: TripManager, store: EventStore, producer: EventProducer,
+         defaults: UserDefaults = .standard, file: URL = InboxService.archiveURL) {
         self.settings = settings
         self.trips = trips
         self.defaults = defaults
@@ -79,6 +79,8 @@ final class InboxService {
         migrateLegacyUnreadCounter()
         fillInTrips(from: store)
         removeDeleted()
+        trips.onDeleted = { [weak self] in self?.removeDeleted() }
+        producer.onEventsDeleted = { [weak self] in self?.eventsDeleted($0) }
         startPeriodicPolling()
     }
 
@@ -165,14 +167,14 @@ final class InboxService {
 
     /// The server has accepted the deletion of these events. The replies to
     /// them leave, and one that arrives later stays out.
-    func eventsDeleted(_ ids: [UUID]) {
+    private func eventsDeleted(_ ids: [UUID]) {
         deletedEvents = (deletedEvents + ids).suffix(Self.maxStoredItems)
         defaults.set(deletedEvents.map(\.uuidString), forKey: Key.deletedEvents)
         removeDeleted()
     }
 
     /// Takes out the replies whose trip or question the server has deleted.
-    func removeDeleted() {
+    private func removeDeleted() {
         let kept = withoutDeleted(items)
         guard kept.count < items.count else { return }
         items = kept

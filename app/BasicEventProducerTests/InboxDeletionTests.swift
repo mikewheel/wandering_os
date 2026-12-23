@@ -1,8 +1,8 @@
 import XCTest
 @testable import BasicEventProducer
 
-/// A reply leaves the Inbox once the server has deleted its trip or its
-/// question. The services are connected as the app connects them.
+/// A reply leaves the Inbox once the server has deleted its trip, or its
+/// question from this phone.
 @MainActor
 final class InboxDeletionTests: XCTestCase {
     private var fixture: StoreFixture!
@@ -34,10 +34,8 @@ final class InboxDeletionTests: XCTestCase {
                                  network: { NetworkStatus(isOnline: true, isExpensive: false) },
                                  transport: { [unowned self] _, _, _ in try answer() },
                                  now: { [unowned self] in clock })
-        inbox = InboxService(settings: fixture.settings, trips: trips, store: store,
+        inbox = InboxService(settings: fixture.settings, trips: trips, store: store, producer: producer,
                              defaults: fixture.defaults, file: file)
-        trips.onDeleted = { [unowned self] in inbox.removeDeleted() }
-        producer.onEventsDeleted = { [unowned self] in inbox.eventsDeleted($0) }
     }
 
     /// Ends the running app and starts it again on the same phone.

@@ -58,8 +58,8 @@ final class EventProducer {
     /// (PRD §4.5), catching bot replies without waiting for the timer.
     @ObservationIgnored var onDelivered: (() -> Void)?
 
-    /// Fired with the ids of the events whose `event_delete` the server has
-    /// accepted. The replies to them leave the Inbox.
+    /// Set by the Inbox: fired with the ids of the events whose `event_delete`
+    /// the server has accepted. The replies to them leave.
     @ObservationIgnored var onEventsDeleted: (([UUID]) -> Void)?
 
     /// Set by the app: asks iOS for time to finish a send that no screen waits
