@@ -524,7 +524,7 @@ describe('EditEventDialog: time and place', () => {
       renderEdit(LENT)
       expect(latitude().value).toBe('37.785035')
       expect(removeButton()).toBeNull()
-      expect(followsRoute()).toBeTruthy()
+      expect(described(latitude())).toBe(followsRoute()?.textContent)
     })
 
     it("has Remove place for the event's own place, and on a page without the mark", () => {

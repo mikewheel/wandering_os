@@ -127,7 +127,8 @@ const map = () => {
   if (!shown) throw new Error('no map was made')
   return shown
 }
-/** What the picker says of a place the route lends the event. */
+/** What the picker says of an event without a place, and of a place the route lends it. */
+const NONE = 'No place. Move the map or enter coordinates to set one.'
 const LENT = 'The event has no place of its own, so it follows the route. Move the map or enter coordinates to set one.'
 const latitude = () => screen.getByRole('textbox', { name: 'Latitude' }) as HTMLInputElement
 const longitude = () => screen.getByRole('textbox', { name: 'Longitude' }) as HTMLInputElement
@@ -177,7 +178,22 @@ describe('PlacePicker', () => {
     expect(map().options).toMatchObject({ zoom: 1 })
     expect(pin()).toBeNull()
     expect(latitude().value).toBe('')
-    expect(screen.getByText('No place. Move the map or enter coordinates to set one.')).toBeTruthy()
+    expect(screen.getByText(NONE)).toBeTruthy()
+  })
+
+  it('describes both fields with the line on a missing or a lent place, while it shows', () => {
+    const missing = renderPicker({ initial: null })
+    for (const field of [latitude(), longitude()]) expect(problemOf(field)).toBe(NONE)
+    fireEvent.change(latitude(), { target: { value: '37.8' } })
+    expect(problemOf(longitude())).toBe('Enter a longitude.')
+    expect(latitude().getAttribute('aria-describedby')).toBeNull()
+    missing.utils.unmount()
+
+    fake.state.maps.length = 0
+    renderPicker({ canRemove: false, lent: true })
+    for (const field of [latitude(), longitude()]) expect(problemOf(field)).toBe(LENT)
+    act(() => map().drag(-122.41, 37.79))
+    for (const field of [latitude(), longitude()]) expect(field.getAttribute('aria-describedby')).toBeNull()
   })
 
   it('writes the center into the fields and reports it when the owner moves the map', () => {
@@ -263,6 +279,7 @@ describe('PlacePicker', () => {
     expect(latitude().value).toBe('')
     expect(longitude().value).toBe('')
     expect(document.activeElement).toBe(latitude())
+    expect(problemOf(latitude())).toBe(NONE)
     expect(screen.queryByRole('button', { name: 'Remove place' })).toBeNull()
 
     act(() => map().drag(-122.41, 37.79))
@@ -309,7 +326,7 @@ describe('PlacePicker', () => {
     expect(onChange).toHaveBeenLastCalledWith(null)
     expect(latitude().getAttribute('aria-invalid')).toBeNull()
     expect(screen.getByText(LENT)).toBeTruthy()
-    expect(screen.queryByText('No place. Move the map or enter coordinates to set one.')).toBeNull()
+    expect(screen.queryByText(NONE)).toBeNull()
   })
 
   it('leaves the fields working when the map cannot start', () => {

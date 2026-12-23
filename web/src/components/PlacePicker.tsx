@@ -139,12 +139,16 @@ export function PlacePicker({
   const [failed, setFailed] = useState(false)
   const [lat, setLat] = useState(initial ? formatCoordinate(initial[1]) : '')
   const [lon, setLon] = useState(initial ? formatCoordinate(initial[0]) : '')
-  const ids = { lat: useId(), lon: useId(), latProblem: useId(), lonProblem: useId(), hint: useId() }
+  const ids = { lat: useId(), lon: useId(), latProblem: useId(), lonProblem: useId(), note: useId(), hint: useId() }
 
   // Two empty fields remove the place, or keep an event without one of its own as it is.
   const emptyIsNone = canRemove || lent || initial === null
   const { place, latProblem, lonProblem } = readFields(lat, lon, emptyIsNone)
   const followsRoute = lent && (place === null || (place !== 'invalid' && samePlace(place, initial)))
+  // Says where an event without a place of its own sits. It describes both
+  // fields, which have no problem while it shows.
+  const note = followsRoute ? LENT_PLACE : place === null ? NO_PLACE : null
+  const noteId = note === null ? undefined : ids.note
 
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
@@ -278,7 +282,7 @@ export function PlacePicker({
             spellCheck={false}
             disabled={disabled}
             aria-invalid={latProblem ? true : undefined}
-            aria-describedby={latProblem ? ids.latProblem : undefined}
+            aria-describedby={latProblem ? ids.latProblem : noteId}
             onChange={(e) => typed(e.target.value, lon)}
             onPaste={onPaste}
           />
@@ -295,7 +299,7 @@ export function PlacePicker({
             spellCheck={false}
             disabled={disabled}
             aria-invalid={lonProblem ? true : undefined}
-            aria-describedby={lonProblem ? ids.lonProblem : undefined}
+            aria-describedby={lonProblem ? ids.lonProblem : noteId}
             onChange={(e) => typed(lat, e.target.value)}
             onPaste={onPaste}
           />
@@ -311,8 +315,11 @@ export function PlacePicker({
           {lonProblem}
         </p>
       )}
-      {place === null && !lent && <p className="dialog-hint">{NO_PLACE}</p>}
-      {followsRoute && <p className="dialog-hint">{LENT_PLACE}</p>}
+      {note && (
+        <p id={ids.note} className="dialog-hint">
+          {note}
+        </p>
+      )}
       {canRemove && place !== null && (
         <div className="place-remove">
           <button type="button" disabled={disabled} aria-describedby={ids.hint} onClick={remove}>
