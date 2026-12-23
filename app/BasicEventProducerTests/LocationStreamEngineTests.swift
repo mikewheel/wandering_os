@@ -81,20 +81,41 @@ final class LocationStreamEngineTests: XCTestCase {
     private func assertNoTrackingWithoutTheZones(_ what: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertFalse(app.engine.isStreaming, what, file: file, line: line)
         XCTAssertEqual(app.location.streams, 0, what, file: file, line: line)
-        XCTAssertEqual(app.engine.lastError, LocationError.zonesUnreadable.errorDescription, what, file: file, line: line)
+        XCTAssertEqual(app.engine.lastError, LocationError.zonesUnknown.errorDescription, what, file: file, line: line)
     }
 
+    private let server = "https://example.test/v1/produce"
+
     func testTheSwitchWaitsForTheZones() async {
+        app.fixture.settings.produceURLString = server
+        await app.zones.sync()
         damageTheStoredZones()
         app = app.relaunched()
         app.engine.start()
         assertNoTrackingWithoutTheZones("the switch")
 
-        app.fixture.settings.produceURLString = "https://example.test/v1/produce"
         await app.zones.sync()
         app.engine.start()
         XCTAssertTrue(app.engine.isStreaming, "the zones have come from the server")
         XCTAssertNil(app.engine.lastError)
+    }
+
+    func testTheSwitchWaitsForTheOwnerWhenAZoneIsLost() async {
+        app.zones.add(zone(at: 35.0))   // and the server never had it
+        damageTheStoredZones()
+        app = app.relaunched()
+        app.fixture.settings.produceURLString = server
+        await app.zones.sync()
+        app.engine.start()
+        assertNoTrackingWithoutTheZones("after a sync")
+
+        app.zones.add(zone(at: 35.0))
+        app.zones.confirmList()
+        app.engine.start()
+        app.location.send(latitude: 35.0)
+        app.location.send(latitude: 35.1)
+        await waitUntil("the fix outside the zone is recorded") { app.engine.sessionFixCount == 1 }
+        XCTAssertEqual(app.engine.sessionDroppedCount, 1)
     }
 
     func testResumeWaitsForTheZones() {

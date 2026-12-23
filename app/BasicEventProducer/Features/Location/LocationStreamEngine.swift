@@ -133,7 +133,7 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         guard phase == .idle else { return }
         // A position inside a zone the phone does not know would be queued.
         guard zones.areKnown else {
-            lastError = LocationError.zonesUnreadable.errorDescription
+            lastError = LocationError.zonesUnknown.errorDescription
             return
         }
         let status = host.authorization(wakeManager)
