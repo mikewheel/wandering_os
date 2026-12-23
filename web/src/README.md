@@ -97,7 +97,8 @@ A delete hides the event and the bot's reply to it, and settles when the file ha
 
 | Part | Code |
 |---|---|
-| The time field's value, and the instant it names | `toLocalInputValue` and `fromLocalInputValue` in [lib/tripTime.ts](lib/tripTime.ts), at `trip.tzOffsetMin`, or in the browser's zone when the page has none (`null`) |
+| The time field's value, and the time it gives the event | `toLocalInputValue` and `pickedTime` in [lib/tripTime.ts](lib/tripTime.ts), at `trip.tzOffsetMin`, or in the browser's zone when the page has none (`null`) |
+| A value without seconds | `pickerSetsSeconds` in `lib/tripTime.ts` tells WebKit on iOS, whose picker sets whole minutes, from the other browsers by a CSS property. There the event keeps its own seconds; elsewhere the value names :00. |
 | The note under the field | `zoneLabel` and `readerTime` in `lib/tripTime.ts` |
 | Times the API refuses | `timeProblem` in `lib/tripTime.ts`: before the trip's start, after its end, or in the future |
 | The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only moves that carry an `originalEvent`, the owner's own, change the place; the picker's own `jumpTo` and `easeTo` do not. |
@@ -221,6 +222,6 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
 | `tripIndex.ts` | Loads the footer's trip list |
-| `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, the zone note, and the times the API refuses |
+| `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, whether the browser's picker sets seconds, the zone note, and the times the API refuses |
 
 `types.ts` has the shapes of `data.json` and `live.json`. To show a new event type, add it to `EvType` there; the compiler then points to the missing entries in `lib/colors.ts` and `lib/ownerRules.ts`.

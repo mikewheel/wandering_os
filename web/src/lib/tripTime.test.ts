@@ -3,6 +3,8 @@ import {
   browserOffsetMin,
   fromLocalInputValue,
   offsetLabel,
+  pickedTime,
+  pickerSetsSeconds,
   readerTime,
   timeProblem,
   toLocalInputValue,
@@ -136,6 +138,77 @@ describe('fromLocalInputValue', () => {
     for (const t of [NOTE_T, '2026-12-01T18:00:00.250Z', '2026-04-04T14:59:59.999Z']) {
       expect(fromLocalInputValue(toLocalInputValue(t, null), null, t)).toBe(t)
     }
+  })
+})
+
+describe('pickerSetsSeconds', () => {
+  it('is false in WebKit on iOS, the one engine that knows -webkit-touch-callout', () => {
+    expect(pickerSetsSeconds((property, value) => property === '-webkit-touch-callout' && value === 'none')).toBe(false)
+  })
+
+  it('is true in Chromium, Firefox and desktop Safari, and where CSS.supports is missing', () => {
+    expect(pickerSetsSeconds(() => false)).toBe(true)
+    // jsdom has no CSS object.
+    expect(pickerSetsSeconds()).toBe(true)
+  })
+})
+
+describe('pickedTime', () => {
+  const trip = { startedAt: '2026-06-26T16:30:00.000Z', endedAt: '2026-06-26T19:09:14.931Z', tzOffsetMin: -420 }
+  /** The trip while it is under way. */
+  const live = { ...trip, endedAt: null }
+  const now = Date.parse('2026-06-27T08:00:00.000Z')
+
+  it('takes a value without seconds as :00 where the picker sets seconds', () => {
+    expect(pickedTime('2026-06-26T11:15', NOTE_T, trip, now, true)).toBe('2026-06-26T18:15:00.469Z')
+    expect(pickedTime('2026-06-26T11:03', NOTE_T, trip, now, true)).toBe('2026-06-26T18:03:00.469Z')
+    expect(pickedTime('2026-06-26T11:15:20', NOTE_T, trip, now, true)).toBe('2026-06-26T18:15:20.469Z')
+  })
+
+  describe('from a picker that sets whole minutes', () => {
+    const picked = (value: string, original = NOTE_T, within: Parameters<typeof pickedTime>[2] = trip, at = now) =>
+      pickedTime(value, original, within, at, false)
+
+    it("keeps the event's own seconds and milliseconds, at the trip's offset or in the browser's zone", () => {
+      expect(picked('2026-06-26T11:15')).toBe('2026-06-26T18:15:41.469Z')
+      expect(picked('2026-06-26T11:02')).toBe('2026-06-26T18:02:41.469Z')
+      setBrowserZone('America/New_York')
+      expect(picked('2026-06-26T14:15', NOTE_T, { ...trip, tzOffsetMin: null })).toBe('2026-06-26T18:15:41.469Z')
+    })
+
+    it("gives back the event's own time for its own minute", () => {
+      expect(picked('2026-06-26T11:03')).toBe(NOTE_T)
+    })
+
+    it('takes a value with seconds as it is, such as the one the field opens with', () => {
+      expect(picked('2026-06-26T11:03:41')).toBe(NOTE_T)
+      expect(picked('2026-06-26T11:15:20')).toBe('2026-06-26T18:15:20.469Z')
+    })
+
+    it("takes :00 in the trip's last minute, or the present one, when its own seconds are past the end or now", () => {
+      // The trip ends at 12:09:14.
+      expect(picked('2026-06-26T12:09')).toBe('2026-06-26T19:09:00.469Z')
+      expect(picked('2026-06-26T12:09', '2026-06-26T18:03:09.250Z')).toBe('2026-06-26T19:09:09.250Z')
+      const at = Date.parse('2026-06-26T18:20:30.000Z')
+      expect(picked('2026-06-26T11:20', NOTE_T, live, at)).toBe('2026-06-26T18:20:00.469Z')
+      expect(picked('2026-06-26T11:19', NOTE_T, live, at)).toBe('2026-06-26T18:19:41.469Z')
+    })
+
+    it('leaves a minute outside the trip to be refused', () => {
+      for (const value of ['2026-06-26T09:29', '2026-06-26T12:10']) {
+        expect(timeProblem(picked(value)!, trip, now)).not.toBeNull()
+      }
+    })
+
+    it('gives back the own time of an event outside the trip for its own minute', () => {
+      // Seconds after the end, and before the start.
+      expect(picked('2026-06-26T12:09', '2026-06-26T19:09:41.469Z')).toBe('2026-06-26T19:09:41.469Z')
+      expect(picked('2026-06-26T08:58', '2026-06-26T15:58:12.000Z')).toBe('2026-06-26T15:58:12.000Z')
+    })
+
+    it('names no time for an empty field', () => {
+      expect(picked('')).toBeNull()
+    })
   })
 })
 

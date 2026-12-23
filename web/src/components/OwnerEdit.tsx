@@ -4,7 +4,7 @@ import { buildDeleteEnvelope, buildEditEnvelope, postEvent, type DeleteEnvelope,
 import type { OwnerChange } from '../lib/ownerChanges'
 import { canClearPlace, canMove, deleteLabel, deleteTitle, editLabel, fieldLabel } from '../lib/ownerRules'
 import { initialPickerCenter, samePlace, type LonLat } from '../lib/place'
-import { fromLocalInputValue, readerTime, timeProblem, toLocalInputValue, zoneLabel } from '../lib/tripTime'
+import { pickedTime, readerTime, timeProblem, toLocalInputValue, zoneLabel } from '../lib/tripTime'
 import type { Ev, LineString, TripMeta } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Dialog } from './Dialog'
@@ -115,7 +115,8 @@ function EditForm({
 
   // A value that names the same instant, such as one without its ":00"
   // seconds, is no change.
-  const pickedT = movable ? fromLocalInputValue(timeDraft, offset, event.t) : null
+  const now = Date.now()
+  const pickedT = movable ? pickedTime(timeDraft, event.t, trip, now) : null
   const timeChanged =
     movable && pickedT !== null && timeDraft !== opened.time && Date.parse(pickedT) !== Date.parse(event.t)
   const timeIssue = !movable
@@ -123,7 +124,7 @@ function EditForm({
     : pickedT === null
       ? 'Enter a date and time.'
       : timeChanged
-        ? timeProblem(pickedT, trip, Date.now())
+        ? timeProblem(pickedT, trip, now)
         : null
   const shownT = pickedT ?? event.t
   const reader = readerTime(shownT, offset)

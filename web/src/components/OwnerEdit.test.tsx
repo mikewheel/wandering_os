@@ -383,6 +383,20 @@ describe('EditEventDialog: time and place', () => {
     ])
   })
 
+  it("keeps the event's own seconds on the iPhone, whose picker sets whole minutes", async () => {
+    // WebKit on iOS is told by this property.
+    vi.stubGlobal('CSS', { supports: (property: string) => property === '-webkit-touch-callout' })
+    renderEdit(PLACED)
+    setTime('2026-06-26T10:41')
+    expect(save().disabled).toBe(false)
+    // Back at the photo's own minute: no change.
+    setTime('2026-06-26T09:41')
+    expect(save().disabled).toBe(true)
+    setTime('2026-06-26T10:41')
+    await act(async () => fireEvent.click(save()))
+    expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T17:41:05.250Z' })
+  })
+
   it('saves a new caption on a photo whose time lies outside the trip, and leaves its time alone', async () => {
     // A photo taken before the trip started, at 8:58 trip time.
     const early: Ev = { ...PLACED, t: '2026-06-26T15:58:12.000Z' }
