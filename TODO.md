@@ -26,7 +26,7 @@ Open work in priority order: sections first, then items within each section. Eac
    - a stay and live statistics appear while Flink runs (`just live-up`, then `just live-down`);
    - a note sent outside a trip appears under "Stray Captures" within a minute;
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working, both from the phone and from the website's owner mode;
-   - on the website in the Blog tab, the edit dialog stays above the keyboard, and a pull inside an open dialog does not reload the page;
+   - on the website in the Blog tab, the edit dialog stays above the keyboard and the tab bar, and a pull inside an open dialog does not reload the page;
    - a trip can be paused and resumed;
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
@@ -46,9 +46,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Privacy and security
 
-1. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
-2. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
-3. **MCP gives out a location captured outside every trip** · Claude. `where_at` in services/mcp/src/server.ts answers with events that belong to no trip, to anyone. The website shows such notes and photos as stray captures and leaves out a `location`, so MCP tells friends of a place the site does not publish. Privacy zones still apply. The graph holds one such event, from 2026-07-04. Finished when friends and anonymous callers get from `where_at` what the homepage shows, with a test.
+1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
+2. **MCP gives out a location captured outside every trip** · Claude. `where_at` in services/mcp/src/server.ts answers with events that belong to no trip, to anyone. The website shows such notes and photos as stray captures and leaves out a `location`, so MCP tells friends of a place the site does not publish. Privacy zones still apply. The graph holds one such event, from 2026-07-04. Finished when friends and anonymous callers get from `where_at` what the homepage shows, with a test.
 
 ## The iPhone app
 
@@ -73,19 +72,25 @@ Open work in priority order: sections first, then items within each section. Eac
 7. **A time picked on the iPhone may land on the minute** · Claude. The website's edit dialog reads a time without seconds as :00 seconds, because Chromium writes 10:30:00 as `10:30`. A picker that sets whole minutes, as Safari on the iPhone may, then puts every moved event at :00 seconds, and touching the picker and putting the same minute back counts as a change. The app keeps the event's own seconds. Finished when the Blog tab has been checked, and, if its picker sets whole minutes, the website keeps the event's own seconds there, with a test.
 8. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
 9. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`, and after the resume MCP gives it out again. Finished when the page follows the ledger while the graph is paused, and MCP leaves out every event whose delete is in the ledger, with tests.
+10. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
 
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
-3. **More browser tests in WebKit** · Claude. The iPhone app's Blog tab runs WebKit, and CI's WebKit run leaves out web/e2e/owner-edit.spec.ts (owner-mode edits, deletes, inserts, and time and place changes), because Playwright's WebKit hands a route no multipart body and the spec's mock API reads one. On Linux it also skips the voice note and video request tests, because WebKit plays media through GStreamer there. Finished when those specs run in WebKit in CI, for example with a mock API served on the preview origin.
-4. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of the 128 MB that infra/lib/api-stack.ts leaves them by default. None has run out so far. Finished when they have 256 MB in production.
-5. **A page kept from before a deploy can come up empty** · Claude. `web-deploy.yml` uploads index.html without a `Cache-Control` header and deletes the previous build's scripts at once. A browser that reuses its old index.html after it has dropped the scripts shows an empty page until a reload. Finished when index.html is served with `no-cache`, and the deploy keeps the previous build's scripts.
-6. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
+3. **The player tests in Safari's engine on CI** · Claude. The browser tests of voice note and video requests (web/e2e/media.spec.ts) skip WebKit on Linux, which plays media through GStreamer, so CI runs them in Chromium alone. They pass in WebKit on a Mac. Finished when web-ci runs them in WebKit on a macOS runner.
+4. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of their 128 MB. Pull request 149 gives each 256 MB and waits for the backend deploy after your trip. Finished when they have it in production.
+5. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
 
 ## Look and feel
 
 1. **Polish the UI** · Decide. Candidates and where the code is: [UI_POLISH.md](docs/plans/UI_POLISH.md).
+2. **Small faults of the website on a phone** · Claude. Finished when each is fixed, with a test where one can catch it:
+   - the popup of a stray capture on the homepage's map is cut off, by up to 147 px past the map's lower edge;
+   - in the edit dialog, the Time field is 21 px wider than its column on iOS;
+   - the map credit stays open over the edit dialog's small map until a drag folds it;
+   - "Use two fingers to move the map" covers a correct two-finger drag when the second finger lands a moment late;
+   - the arrows above the iPhone's keyboard leave an open dialog and reach the page's basemap menu.
 
 ## Claude and MCP
 
@@ -137,11 +142,21 @@ Open work in priority order: sections first, then items within each section. Eac
 7. **Check a whole batch before any ledger write** · Claude. `POST /v1/produce` writes each event's ledger rows as it goes, so a batch refused at a later event leaves the earlier events' rows behind. A `trip_delete` among them leaves its tombstone, which hides the trip before the delete is accepted. The app then sends the batch's events one at a time, and the ledger tracks which events reached Kafka, so nothing is lost. Finished when services/api/src/produce.ts validates every event of a batch before it writes anything, with a test.
 8. **`just publish --atlas` can list a trip before its `trip_start`** · Claude. `rebuildAtlas` in services/publisher/src/atlas.ts lists every trip in the graph and skips only withheld ones. A trip whose note reached the graph before its `trip_start` has no withheld reason yet, so a rebuild in that moment puts it on the atlas under its id, even when its `trip_start` holds it until it ends. The live-publisher waits for the `trip_start` instead. Finished when the rebuild leaves out a trip that has neither a stored `trip_start` nor a final-pass publish, with a test.
 9. **MCP reads the ledger with its own scan** · Claude. `createLedgerWithheldTripSource` in services/mcp/src/hiddenTrips.ts runs its own projected Scan of the ledger's STATE rows. `readTripStates` in services/shared, which the trips API uses, does the same read. Finished when MCP reads through `readTripStates` and its tests pass.
+10. **An id in upper case keeps a deleted event's files public** · Claude. `revisionOf` in services/shared/src/revisions.ts lowers the case of the id an `event_delete` names, and the envelope keeps the case of an event's own id. A photo sent with an upper-case id stays public after its delete. The app and the import tools send lower case. Finished when the envelope lowers the id too, with a test.
 
 ## Done recently
 
 - 2026-12-23 · The backend and the website run everything merged up to pull request 144, checked in production with test trips. The three July pages were published again, and "Maiden Voyage" plays its voice note
 - 2026-12-23 · Four Lucid diagrams show what their sources in docs/diagrams/src show
+- 2026-12-23 · On a phone the timeline of a live trip has the full width, with the LIVE pill below it. The pill used to cover Next, and Prev was cut off
+- 2026-12-23 · In the app's Blog tab the buttons at the end of the edit dialog stay above the tab bar, where a tap on Save or Cancel used to reach the bar instead. A field that the keyboard would cover scrolls into view
+- 2026-12-23 · A swipe over the small map in the website's edit dialog scrolls the dialog, where it used to give the event another place. Two fingers move the map, and a pinch keeps the place
+- 2026-12-23 · Re-publish of a hidden or held trip asks first, in the homepage's list and on the trip's own page, and a double-tap on it no longer confirms by accident
+- 2026-12-23 · Owner mode on the website can save: the API refused every insert, edit and delete, because the page sent the event as a file. The browser tests now read the form with the API's own parser
+- 2026-12-23 · The browser tests of owner-mode edits, deletes and inserts run in WebKit too, the engine of the app's Blog tab
+- 2026-12-23 · A web deploy keeps the scripts of earlier builds and has browsers check the page for changes on each load, so a page kept from before a deploy still works
+- 2026-12-23 · The footer of a trip page lists the published trips alone, without the two sample trips, one of which read as live
+- 2026-12-23 · A trip page or homepage that fails to load tells a visitor to reload it, and a trip page links to the homepage instead of to the sample trips
 - 2026-12-23 · `just diagrams` renders the architecture diagrams the same way every time, so a changed SVG means a changed source, and the test map lists the app's newer test suites
 - 2026-12-22 · The app asks the server about its trips: the Blog tab opens a held trip's page once the trip is released, and a trip deleted on another device stops recording and shows as deleted in the Outbox
 - 2026-12-22 · Deleting a question to `@bot` deletes its reply, also a reply stored before the question or by an older version, and a deleted trip's page comes down while the graph is paused

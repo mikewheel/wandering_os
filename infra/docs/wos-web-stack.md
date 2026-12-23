@@ -39,9 +39,9 @@ CloudFront uses the first matching pattern, in this order:
 | `*/live.json` | bucket | not cached |
 | `*/data.json` | bucket | 30 s |
 | `trips/index.json` | bucket | 30 s |
-| `trips/*/` | bucket | managed `CACHING_OPTIMIZED` policy; trip pages, rewritten to the viewer |
+| `trips/*/` | bucket | 1 s; trip pages, rewritten to the viewer's `index.html`, which carries `Cache-Control: no-cache` |
 | `trips/*` | bucket | 365 days; photos, voice notes, videos and video posters, whose keys contain the event id |
-| everything else | bucket | managed `CACHING_OPTIMIZED` policy |
+| everything else | bucket | managed `CACHING_OPTIMIZED` policy: 24 h, and 1 s for `index.html` |
 
 Files that change must match a pattern above `trips/*`, or they stay cached for a year. The synth test checks the order.
 
