@@ -978,10 +978,8 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const outsideIds = outside.map((event) => event.eventId)
 
     type Shown = Record<'eventId' | 'type' | 'createdAt' | 'text' | 'lat' | 'lon', unknown>
-    type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: Shown[] }
-    const shownOf = ({ eventId, type, createdAt, text, lat, lon }: Shown): Shown => ({
-      eventId, type, createdAt, text, lat, lon,
-    })
+    type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: (Shown & { dtSec: unknown })[] }
+    const secondsBetween = (a: string, b: string): number => Math.abs(Date.parse(a) - Date.parse(b)) / 1000
 
     const removeOutside = () =>
       harness.graph.transaction(async (run) => {
@@ -1024,7 +1022,10 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         for (const { eventId, createdAt } of outside) {
           const { nearestFix, nearbyEvents } = (await call('where_at', { iso_time: createdAt }, caller)) as WhereAt
           expect(nearestFix?.eventId).toBe(E.loc3) // months away, and in a visible trip
-          for (const event of nearbyEvents) nearby.set(event.eventId, shownOf(event))
+          for (const { dtSec, ...event } of nearbyEvents) {
+            expect(dtSec).toBe(secondsBetween(event.createdAt as string, createdAt))
+            nearby.set(event.eventId, event)
+          }
           const detail = await callRaw('get_event', { eventId }, caller)
           const text = (detail.content[0] as { text: string }).text
           if (detail.isError) expect(text).toBe(`no event ${eventId} is available`)
