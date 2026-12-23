@@ -389,6 +389,26 @@ test.describe('time and place', () => {
     ])
   })
 
+  test('owner mode: the time field fills its column on a phone', async ({ page }) => {
+    // On an iPhone, Safari gives this field sizes of its own. WebKit here does not.
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    for (const width of [320, 375, 402]) {
+      await page.setViewportSize({ width, height: 754 })
+      // The dialog follows the window a moment later, 16 px from either side.
+      await expect.poll(async () => (await dialog.boundingBox())!.width).toBe(width - 32)
+      const [caption, time] = await dialog.evaluate((panel) =>
+        ['textarea', 'input[type="datetime-local"]'].map((field) => {
+          const box = panel.querySelector(field)!.getBoundingClientRect()
+          return { x: box.x, width: box.width }
+        }),
+      )
+      expect(time, `${width} px`).toEqual(caption)
+    }
+  })
+
   test('owner mode: a photo given a new place moves its marker', async ({ page }) => {
     const sent = await mockProduce(page)
     await openCard(page, 2)
