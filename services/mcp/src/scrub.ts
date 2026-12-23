@@ -1,4 +1,5 @@
 import { STAY_ZONE_MARGIN_M, zoneVerdict, type PrivacyZone, type RunFn } from '@wos/shared'
+import type { DeletedNode } from './deletedEvents.js'
 
 /**
  * Privacy scrubbing (PRD §7.3) — every tool output passes through here.
@@ -307,6 +308,27 @@ export function containsHiddenTripValue(value: unknown, values: HiddenTripValues
  */
 export async function collectSyntheticValues(read: RunFn): Promise<HiddenTripValues> {
   return collectHiddenTripValues(await read('MATCH (e:Synthetic) RETURN properties(e) AS event'))
+}
+
+/**
+ * Properties whose value a deleted event has in common with events that
+ * remain: the session of its location stream, the kind of a workout, and on a
+ * bot reply the question it answers and the times of the events around the gap
+ * it asked about.
+ */
+const SHARED_VALUE_KEY_RE = /^(streamSessionId|activityType|replyTo|gapStart|gapEnd)$/
+
+/**
+ * The same value fingerprint for the deleted events that the graph still
+ * holds. Values they share with other events stay out of it: one deleted fix
+ * would otherwise take the rows of its whole stream along.
+ */
+export function collectDeletedEventValues(nodes: readonly DeletedNode[]): HiddenTripValues {
+  return collectHiddenTripValues(
+    nodes.map(({ properties }) =>
+      Object.fromEntries(Object.entries(properties).filter(([key]) => !SHARED_VALUE_KEY_RE.test(key))),
+    ),
+  )
 }
 
 /** Drop rows carrying hidden-subgraph values — the whole row, never a husk. */

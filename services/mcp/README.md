@@ -83,17 +83,18 @@ More example queries are in [docs/queries.md](../../docs/queries.md).
 2. `handler` accepts `POST` only and answers other methods with `405`.
 3. It resolves the caller's tier from the token.
 4. It builds a new MCP server and transport for the request with `createWosMcpServer`. There are no sessions or event streams; the response is one JSON body.
-5. The tool queries the graph, and the result goes through the hidden-trip filter and the privacy scrub.
+5. The tool queries the graph without the [deleted events](#deleted-events), and the result goes through the hidden-trip filter and the privacy scrub.
 
 | Reads | For | Cached |
 |---|---|---|
 | Graph database | All tools | No |
+| Graph database | The deleted events it still holds | Until the next ledger scan |
 | Zones table | Privacy scrub | 60 seconds |
-| Ledger table | Deleted and hidden trips, trips held until they end, and the trips `public` and `friend` may see | 60 seconds |
+| Ledger table | Deleted events; deleted and hidden trips; trips held until they end; the trips `public` and `friend` may see | 60 seconds |
 | SSM `/wos/tokens` | Tiers | 5 minutes |
 | Assets bucket | Presigned links | No |
 
-If the zones or the ledger's trip rows cannot be loaded, the call fails and returns no data.
+If the zones, the ledger or the deleted events in the graph cannot be loaded, the call fails and returns no data.
 
 The app uploads positions inside a zone with a decoy only once the server has had the zone for two minutes (`settleSeconds` in
 [ZoneSync.swift](../../app/BasicEventProducer/Features/PrivacyZones/ZoneSync.swift)). The zone cache's 60 seconds plus the Lambda's 29-second
@@ -116,7 +117,7 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 
 ### Deleted, hidden and held trips
 
-[src/hiddenTrips.ts](src/hiddenTrips.ts) finds these trips with one scan of the ledger's `STATE` rows. Every tool drops rows that carry the trip's id, alone or inside a Day key (`<tripId>#<date>`); the tools that take a trip or event id answer as for an unknown one, and `where_at` leaves the trip out of its search. `query_graph` also drops rows that carry a stored value of the trip, its events or its days, a `live` status included. For `public` and `friend`, `graph://stats` leaves out the trip's nodes and every edge that touches one.
+[src/hiddenTrips.ts](src/hiddenTrips.ts) picks these trips from the ledger's `STATE` rows, which [src/ledgerScan.ts](src/ledgerScan.ts) reads in one scan together with the deletes of single events. Every tool drops rows that carry the trip's id, alone or inside a Day key (`<tripId>#<date>`); the tools that take a trip or event id answer as for an unknown one, and `where_at` leaves the trip out of its search. `query_graph` also drops rows that carry a stored value of the trip, its events or its days, a `live` status included. For `public` and `friend`, `graph://stats` leaves out the trip's nodes and every edge that touches one.
 
 | Trip | Ledger state | `public`, `friend` | `owner` |
 |---|---|---|---|
@@ -128,10 +129,37 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 
 `public` and `friend` see only the trips whose `STATE` row the scan shows as visible, a list that `hiddenTripsFor` passes to their server as `visible()`. A server built for any tier but `owner`, or for no tier, from a trip source without that list withholds every trip, and each call that reads the trips logs the warning `no visible-trip list; every trip withheld`. The scan is cached for 60 seconds, so a new trip can take that long to reach them. A deleted trip is withheld from every tier within 60 seconds of its delete, and the graph-writer then removes it from the graph.
 
-`query_graph` compares stored values, so these reach the owner token from a hidden trip, and from a deleted trip until the graph-writer has removed it:
+### Deleted events
+
+An event is gone from every tool, on every tier, within about 60 seconds of the API's 202 for its `event_delete`, whether or not the graph has applied the delete. The API writes the delete to the ledger before it answers, and the cached ledger scan returns it. The graph-writer removes the event from the graph seconds later, or at the next `just replay` when the graph was unreachable.
+
+For each scan, [src/deletedEvents.ts](src/deletedEvents.ts) looks up in the graph what the graph-writer will remove:
+
+- the event, unless its type cannot be deleted
+- the bot replies to it
+- the stays around its capture time, when it was captured with coordinates. Until the graph-writer stores that time in the ledger (`fixT`), it comes from the event's node:
+  - After an edit of its place, the node no longer shows whether the event came with coordinates, so the event counts as if it had. The stays around one that came without return when the graph-writer applies the delete.
+  - After an edit of its time, the node has the new time. The stays around the old one go when the graph-writer applies the delete. While the graph has applied the first of two such edits and not the second, the stays around that first new time are left out.
+
+The lookup is one query while the ledger holds a delete, and a second one for the stays once a deleted event had coordinates. Every call until the next scan uses the result:
+
+| Tool | Effect |
+|---|---|
+| `get_timeline`, `get_route`, `get_stays`, `where_at` | The query leaves these nodes out, so a timeline page is full and `where_at` ranks what remains |
+| `get_event` | Answers as for an unknown id, without a link to the file. A link handed out before the delete works until it expires |
+| `list_trips`, `get_trip` | Counts, days, distance and summary come from the events that remain. A trip with a deleted fix or summary takes one more query for each |
+| `query_graph` | Drops rows that carry the id or a stored value of one of these nodes. Rows of another event with the same time, coordinate or text drop too. Values that events have in common, such as `streamSessionId` and `activityType`, are not compared |
+| `graph://stats` | Counts these nodes until the graph-writer removes them |
+
+An event that borrowed its place from a deleted fix has no coordinates until the graph-writer gives it the next fix.
+
+### Values `query_graph` lets through
+
+`query_graph` compares stored values, so these reach the owner token from a hidden trip, and from a deleted trip or event until the graph-writer has removed it:
 
 - Values a query computes from stored ones, at whatever precision or form it keeps: `toString(g.lat)` gives a position exactly and `round(g.lat, 4)` to about 10 m, `g.t + 1` gives a time, and `toUpper(t.name)` and `split(e.text, ' ')` give the trip's name and a note's words.
 - Stored numbers other than `t`, `endT`, `lat` and `lon`, such as `alt`, `hAcc` and `durationMin`; low-entropy values such as `tz` and `type`; and edge properties such as `TRACK.meters` and `dtSec`.
+- The `date` and `key` of a day whose only events were deleted. The days of a hidden or deleted trip are compared.
 - Aggregates such as `count()`, and the owner's `graph://stats`, which counts every trip.
 
 A query that computes values, on purpose or because the client rounds coordinates for display, reads a withheld trip's track, times, name and text. That is why the other tiers get no `query_graph`.
@@ -157,7 +185,7 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 | `WOS_GRAPH_SECRET_ARN` | Secret with the AuraDB address and credentials |
 | `WOS_NEPTUNE_ENDPOINT` | Cluster endpoint, in `neptune` mode |
 | `WOS_ZONES_TABLE` | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Ledger table: deleted, hidden and held trips, and the trips `public` and `friend` may see |
+| `WOS_LEDGER_TABLE` | Ledger table: deleted events; deleted, hidden and held trips; the trips `public` and `friend` may see |
 | `WOS_ASSETS_BUCKET` | Bucket that file links point to |
 | `WOS_TOKENS_PARAM` | SSM parameter with token hashes |
 | `WOS_MCP_PUBLIC` | `true` allows anonymous callers. Set by the CDK context value `mcpPublic`, default true |
@@ -171,4 +199,18 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 npm test --workspace services/mcp
 ```
 
-[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. The first also checks that no tool returns a bot reply once its question is deleted, including a reply the graph-writer stored before its question. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [test/hiddenTrips.int.test.ts](test/hiddenTrips.int.test.ts) runs the ledger scan for hidden, held and deleted trips against DynamoDB Local and needs Docker. [test/server-held.test.ts](test/server-held.test.ts) checks every tool's answer at each tier about a held trip and a trip the ledger scan does not know, and [test/server-deleted.test.ts](test/server-deleted.test.ts) about a deleted trip. [test/server-fail-closed.test.ts](test/server-fail-closed.test.ts) checks that a server for `public`, `friend` or no tier built without the list of visible trips withholds every trip and logs a warning. [test/server-roles.test.ts](test/server-roles.test.ts) checks which tools each tier can call, and [test/server-stats.test.ts](test/server-stats.test.ts) checks `graph://stats` at each tier. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.
+The suites named `*.int.test.ts` use containers. `ledgerScan` needs Docker for DynamoDB Local, and the others need Docker or `WOS_GRAPH_URI` for Neo4j 5.
+
+| Suite | Checks |
+|---|---|
+| [tools.int](test/tools.int.test.ts) | The answers of every tool. No tool returns a bot reply once its question is deleted, including a reply the graph-writer stored before its question |
+| [journey-july4.int](test/journey-july4.int.test.ts) | Events sent through the real API and graph-writer code, then queried with an MCP client |
+| [server-deleted-events.int](test/server-deleted-events.int.test.ts) | With a delete in the ledger only, every tool on every tier answers as it does once the graph-writer has applied the delete |
+| [server-deleted-events](test/server-deleted-events.test.ts) | A call fails when the deleted events cannot be looked up, and costs no extra query when there are none. `query_graph` drops the rows of a deleted event that leaves the graph during the call |
+| [server-deleted](test/server-deleted.test.ts), [server-held](test/server-held.test.ts) | The answers of every tool at each tier about a deleted trip, a held trip, and a trip the ledger scan does not know |
+| [server-fail-closed](test/server-fail-closed.test.ts) | A server for `public`, `friend` or no tier built without the list of visible trips withholds every trip and logs a warning |
+| [server-roles](test/server-roles.test.ts) | Which tools each tier can call |
+| [server-stats](test/server-stats.test.ts) | `graph://stats` at each tier |
+| [ledgerScan.int](test/ledgerScan.int.test.ts) | The ledger scan finds hidden, held and deleted trips, and deleted events |
+
+[src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.
