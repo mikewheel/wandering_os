@@ -62,6 +62,12 @@ const ACCESS_LOG_FORMAT = {
   integrationError: '$context.integrationErrorMessage',
 }
 
+/**
+ * Memory for every function here but ProduceFn. With their libraries loaded
+ * most use 114 to 120 MB, close to Lambda's default of 128 MB.
+ */
+const API_MEMORY_MB = 256
+
 /** WosApiStack (PRD §5.1): HTTP API + produce/uploads/consume/zones/health λs. */
 export class ApiStack extends Stack {
   readonly httpApi: apigwv2.HttpApi
@@ -126,6 +132,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'UploadsLogs'),
       environment: {
@@ -146,6 +153,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'ConsumeLogs'),
       environment: {
@@ -161,6 +169,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'ZonesLogs'),
       environment: {
@@ -181,6 +190,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(29), // API GW sync limit; the sweep lists+deletes pages
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'TripsLogs'),
       environment: {
@@ -242,6 +252,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(5),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'HealthLogs'),
       environment: {
@@ -260,6 +271,7 @@ export class ApiStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(60),
       retryAttempts: 0, // one error per failed check keeps the alarm threshold meaningful
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'DependencyCheckLogs'),
       environment: {
@@ -307,6 +319,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'LiveLogs'),
       environment: {
