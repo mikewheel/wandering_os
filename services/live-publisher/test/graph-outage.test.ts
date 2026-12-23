@@ -558,6 +558,26 @@ describe('a build from the archive that loses its marker write', () => {
     expect(await world.markers.listPending()).toEqual([])
   })
 
+  it('is logged without `pendingSince` and `retryAt`, because the row can hold other times', async () => {
+    const world = outageWorld({ store: seed() })
+    const anotherWriter = () => world.markers.markPending({ tripId: TRIP }, nowIso(world))
+    world.duringNextArchiveRead(anotherWriter)
+    await world.handler(batchOf(seed()[1]))
+    world.clock.advanceSec(60)
+    world.duringNextArchiveRead(anotherWriter)
+    await world.handler(FLUSH_PENDING_EVENT)
+
+    const lines = world.logs.filter((line) => line.msg === 'built from the archive, will be built again')
+    expect(lines).toMatchObject([
+      { tripId: TRIP, trigger: 'kafka' },
+      { tripId: TRIP, trigger: 'schedule' },
+    ])
+    for (const line of lines) {
+      expect(line).not.toHaveProperty('pendingSince')
+      expect(line).not.toHaveProperty('retryAt')
+    }
+  })
+
   it('gives up the claim when a tick started it, and the next tick builds the page', async () => {
     const world = outageWorld({ store: seed() })
     await world.handler(batchOf(seed()[1]))
