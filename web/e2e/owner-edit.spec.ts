@@ -6,6 +6,7 @@ import { pixelsApart } from '../src/lib/place'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
 import { NO_EVENT, producedEvent, type Envelope } from './produce'
+import { serveTiles } from './tiles'
 
 /**
  * Editing and deleting events from owner mode, against a mocked API and a
@@ -500,6 +501,24 @@ test.describe('time and place', () => {
         }),
       )
       .toBe('dark')
+  })
+
+  test("owner mode: the place map's credit starts folded, and its button opens and folds it", async ({ page }) => {
+    await serveTiles(page)
+    await mockProduce(page)
+    await openCard(page, 2, `${OWNER_URL}&style=osm`)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const credit = dialog.locator('.maplibregl-ctrl-attrib a')
+    const button = dialog.getByLabel('Toggle attribution')
+
+    await expect(credit).toHaveText('© OpenStreetMap contributors')
+    await expect(credit).toBeHidden()
+    await button.click()
+    await expect(credit).toBeVisible()
+    await button.click()
+    await expect(credit).toBeHidden()
+    await expect(dialog.getByRole('textbox', { name: 'Latitude' })).toHaveValue(PHOTO.coords![1].toFixed(6))
   })
 })
 

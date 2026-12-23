@@ -243,6 +243,10 @@ export function PlacePicker({
     map.keyboard.disableRotation()
     map.touchZoomRotate.disableRotation()
     map.touchZoomRotate.setZoomThreshold(PINCH_THRESHOLD)
+    // MapLibre opens a compact credit once, over the map. One that is marked
+    // compact from the start stays folded to its button, which opens it. The
+    // page has shown the same credit on the map behind the dialog.
+    container.querySelector('.maplibregl-ctrl-attrib')?.classList.add('maplibregl-compact')
     mapRef.current = map
     ;(window as unknown as { __wosPicker?: unknown }).__wosPicker = { map }
 
