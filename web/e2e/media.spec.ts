@@ -25,11 +25,11 @@ const video = readTrip('sf-video').events.find((e) => e.media?.kind === 'video')
 }
 
 /**
- * WebKit on Linux, which CI runs, plays media through GStreamer, and its
- * requests for media files differ: Playwright sees status 0 for the voice
- * note's file, and the video's file is requested before the video plays
- * despite `preload="none"`. WebKit on macOS passes both tests, so they skip
- * WebKit on Linux alone.
+ * WebKit on Linux plays media through GStreamer, and its requests for media
+ * files differ: Playwright sees status 0 for the voice note's file, and the
+ * video's file is requested before the video plays despite `preload="none"`.
+ * WebKit on macOS passes both tests, so they skip WebKit on Linux alone, and
+ * web-ci.yml runs this spec in WebKit on a Mac.
  */
 const GSTREAMER = 'WebKit on Linux requests media files through GStreamer'
 const loadsMediaThroughGStreamer = (browserName: string) => browserName === 'webkit' && process.platform === 'linux'
