@@ -11,7 +11,7 @@
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
 | [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end, hidden or deleted |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
-| [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
+| [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune; `runTransactionWork` and `oneAtATime`, which keep [the statements of a transaction](#statements-of-a-transaction) in order, also for a stand-in graph in a test |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
@@ -246,6 +246,27 @@ Without an envelope, `recordFields` reads the four ids from the record value, so
 | `neptune` | HTTPS `POST /openCypher`, signed with SigV4 | Statements commit one at a time |
 
 Keep queries to the subset of openCypher both support, without APOC procedures. Writes use `MERGE`, so a partly applied Neptune write is safe to retry.
+
+### Statements of a transaction
+
+The statements passed to `run` take effect in the order they were issued, whether or not the caller awaits them. On AuraDB the ones issued without waiting share a round trip, so await an answer only when a later statement depends on it:
+
+```ts
+await graph.transaction(async (run) => {
+  const [last] = await run(`MATCH … RETURN e.eventId AS eventId`, { tripId })
+  void run(`MERGE (e:Event {eventId:$eventId})`, { eventId })
+  void run(`MATCH … MERGE (p)-[:NEXT]->(e)`, { predId: last?.eventId, eventId })
+})
+```
+
+| Case | Result |
+|---|---|
+| A statement is still open when the function returns | The transaction waits for it before it commits |
+| A statement fails | The later ones do not run. They and the transaction reject with its error, also when the caller did not look at it |
+| AuraDB asks for a retry | The function runs again from the start, so it leaves variables outside it unchanged |
+| A statement is issued after the transaction has ended | It rejects, and nothing is sent |
+
+An `async` helper that awaits an answer has to be awaited too: its promise rejects when a statement fails, and Node ends the process on a rejection that nobody handles.
 
 ## Tokens
 

@@ -51,12 +51,70 @@ export interface GraphClient {
   /** Read-only query. Aura runs it inside executeRead — the server itself rejects writes (PRD §7.1). */
   read: RunFn
   /**
-   * A unit of graph work. Aura: one managed write transaction (atomic).
+   * A unit of graph work. Aura: one managed write transaction (atomic), run
+   * again from the start when the server asks for a retry.
    * Neptune: sequential autocommit statements — atomicity is per statement;
    * safe here because the partition key makes each trip single-writer.
+   *
+   * Statements run in the order they were issued, each after the one before
+   * has finished, whether or not the caller awaits them. On Aura the ones
+   * issued without waiting share a round trip. The transaction ends when all of
+   * them are answered. After one fails the later ones do not run, and they and
+   * the transaction reject with its error.
    */
   transaction<T>(fn: (run: RunFn) => Promise<T>): Promise<T>
   close(): Promise<void>
+}
+
+/**
+ * Run the work of one transaction, and settle once every statement it issued
+ * has settled. The first statement to fail decides the error, so that the
+ * driver sees a failure the caller did not look at, and can tell whether a
+ * retry may help. `send` has to run the statements in the order it gets them.
+ */
+export async function runTransactionWork<T>(
+  send: RunFn,
+  work: (run: RunFn) => Promise<T>,
+): Promise<T> {
+  const issued: Promise<void>[] = []
+  let failure: { cause: unknown } | undefined
+  let ended = false
+  const run: RunFn = (cypher, params) => {
+    if (ended) return Promise.reject(new Error('statement issued after its transaction had ended'))
+    const rows = failure ? Promise.reject(failure.cause) : send(cypher, params)
+    issued.push(
+      rows.then(
+        () => {},
+        (cause: unknown) => {
+          failure ??= { cause }
+        },
+      ),
+    )
+    return rows
+  }
+  let result: T | undefined
+  try {
+    result = await work(run)
+  } catch (cause) {
+    failure ??= { cause }
+  }
+  for (let settled = 0; settled < issued.length; ) {
+    settled = issued.length
+    await Promise.all(issued)
+  }
+  ended = true
+  if (failure) throw failure.cause
+  return result as T
+}
+
+/** Starts each statement after the one before has succeeded; once one fails, the rest fail with it, unsent. */
+export function oneAtATime(send: RunFn): RunFn {
+  let last: Promise<unknown> = Promise.resolve()
+  return (cypher, params) => {
+    const rows = last.then(() => send(cypher, params))
+    last = rows
+    return rows
+  }
 }
 
 class AuraClient implements GraphClient {
@@ -67,7 +125,11 @@ class AuraClient implements GraphClient {
     this.driver = neo4j.driver(
       config.uri,
       neo4j.auth.basic(config.user ?? 'neo4j', config.password ?? ''),
-      { disableLosslessIntegers: true },
+      {
+        disableLosslessIntegers: true,
+        // All rows at once: a result fetched in parts is still open when the next statement runs.
+        fetchSize: -1,
+      },
     )
     this.database = config.database
   }
@@ -85,13 +147,13 @@ class AuraClient implements GraphClient {
   async transaction<T>(fn: (run: RunFn) => Promise<T>): Promise<T> {
     const session = this.driver.session({ database: this.database })
     try {
-      return await session.executeWrite(async (tx) => {
-        const run: RunFn = async (cypher, params) => {
+      return await session.executeWrite((tx) =>
+        // tx.run sends a statement without waiting for the answer to the one before.
+        runTransactionWork(async (cypher, params) => {
           const result = await tx.run(cypher, params ?? {})
           return result.records.map((record) => record.toObject() as Record<string, unknown>)
-        }
-        return fn(run)
-      })
+        }, fn),
+      )
     } finally {
       await session.close()
     }
@@ -146,7 +208,10 @@ class NeptuneClient implements GraphClient {
   read: RunFn = (cypher, params) => this.execute(cypher, params)
 
   async transaction<T>(fn: (run: RunFn) => Promise<T>): Promise<T> {
-    return fn((cypher, params) => this.execute(cypher, params))
+    return runTransactionWork(
+      oneAtATime((cypher, params) => this.execute(cypher, params)),
+      fn,
+    )
   }
 
   async close(): Promise<void> {

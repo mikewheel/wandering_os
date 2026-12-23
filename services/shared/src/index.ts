@@ -105,6 +105,8 @@ export {
 export {
   graphConfigFromEnv,
   createGraphClient,
+  oneAtATime,
+  runTransactionWork,
   type GraphClient,
   type GraphConfig,
   type GraphMode,
