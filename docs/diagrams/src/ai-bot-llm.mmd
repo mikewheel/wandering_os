@@ -35,16 +35,16 @@ sequenceDiagram
         Resp->>Anthropic: STS identity token for the role, exchanged for<br/>an access token - then models.list (free)
         Note over Resp,Anthropic: a refused check fails the batch<br/>before any slot is reserved - the batch is retried
     end
-    Resp->>Resp: 7. parse mode - reply or interview
-    alt LLM path (steps 8-12)
-        Resp->>Resp: 8. graph read - trip header + last 20 events
-        Resp->>Resp: 9. scrub coords against privacy zones
-        Resp->>Resp: 10. photo - S3 get + downscale to 1568 px
-        Resp->>Inbox: 11. reserve BOTCAP slot (n < 30 per UTC day)
+    Resp->>Resp: 7. parse mode - reply or interview<br/>(the job ends here if the note was deleted)
+    Resp->>Inbox: 8. reserve BOTCAP slot (n < 30 per UTC day)
+    alt LLM path (steps 9-12)
+        Resp->>Resp: 9. graph read - trip header + last 20 events
+        Resp->>Resp: 10. scrub coords against privacy zones
+        Resp->>Resp: 11. photo - S3 get + downscale to 1568 px
         Resp->>Anthropic: 12. messages.create claude-sonnet-5,<br/>max_tokens 600
         Note over Resp,Anthropic: the SDK renews an expiring access token here -<br/>a refused renewal spends this job's slot,<br/>and the retry runs the check first
     else @bot interview (dashed orange branch)
-        Resp-->>Resp: no model call - rank gaps (silence > 90 min,<br/>jump > 2 km), ask one templated question -<br/>still uses a cap slot
+        Resp-->>Resp: no model call - rank gaps (silence > 90 min,<br/>jump > 2 km), ask one templated question
         Note over Resp: rejoins at step 13 -<br/>templated question as reply
     end
     Resp->>Resp: 13. POST bot_reply via /v1/produce (owner token)

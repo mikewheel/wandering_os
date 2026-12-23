@@ -3,6 +3,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
   batchFields,
+  createDdbDeletionCheck,
   createGraphClient,
   createLogger,
   decodeKafkaEvent,
@@ -104,6 +105,7 @@ const defaultContainer = async (): Promise<Container> => {
         graphRead: graph.read,
         provider,
         fetchImage: createS3ImageFetcher(new S3Client({}), env.WOS_ASSETS_BUCKET ?? ''),
+        isDeleted: createDdbDeletionCheck(ddb, env.WOS_LEDGER_TABLE ?? ''),
         reserveDailySlot: createDdbDailyCap(ddb, inboxTable, cap),
         claimCapNotice: createDdbCapNotice(ddb, inboxTable),
         listInboxAskedGaps: createInboxAskedGaps(ddb, inboxTable),
