@@ -370,14 +370,14 @@ final class EventProducer {
     }
 
     /// "Delete trip", once the owner has confirmed: queues the `trip_delete`,
-    /// stops the trip's uploads and sends the deletion as an automatic pass
-    /// does, so with auto-send off it waits for "Send all". Returns the send
-    /// it started, or nil when the trip cannot be deleted.
+    /// stops the trip's uploads and sends the deletion, beside a pass that is
+    /// already running. With auto-send off it waits for "Send all". Returns
+    /// the send it started, or nil when the trip cannot be deleted.
     @discardableResult
     func deleteTrip(_ tripID: UUID) -> Task<Void, Never>? {
-        guard store.deleteTrip(tripID) != nil else { return nil }
+        guard let deletion = store.deleteTrip(tripID) else { return nil }
         stopSending(tripID: tripID)
-        return startSend("Delete trip") { await self.resendDue() }
+        return startSend("Delete trip") { await self.trySend(deletion) }
     }
 
     /// Stops the file uploads of a deleted trip. Its unsent events stay on

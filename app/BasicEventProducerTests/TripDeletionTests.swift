@@ -13,6 +13,8 @@ final class TripDeletionTests: XCTestCase {
     /// Status returned for a request, by its envelopes. Throwing means no answer.
     private var reply: ([[String: Any]]) throws -> Int = { _ in 202 }
     private var replyBody = "{}"
+    /// Runs between a request and its answer.
+    private var beforeAnswer: @MainActor ([[String: Any]]) async -> Void = { _ in }
     /// JSON of each request's `event` or `events` part, in order.
     private var requests: [String] = []
     /// Files of the test's events, which live in the app's own blob folder.
@@ -36,7 +38,7 @@ final class TripDeletionTests: XCTestCase {
     private func makeProducer() -> EventProducer {
         EventProducer(settings: fixture.settings, store: store,
                       network: { [unowned self] in network },
-                      transport: { [unowned self] _, body, _ in try respond(to: body) },
+                      transport: { [unowned self] _, body, _ in try await respond(to: body) },
                       now: { [unowned self] in clock })
     }
 
@@ -46,10 +48,11 @@ final class TripDeletionTests: XCTestCase {
         producer = makeProducer()
     }
 
-    private func respond(to body: Data) throws -> (Data, URLResponse) {
+    private func respond(to body: Data) async throws -> (Data, URLResponse) {
         let parts = String(decoding: body, as: UTF8.self).components(separatedBy: "\r\n\r\n")
         let json = try XCTUnwrap(parts.dropFirst().first?.components(separatedBy: "\r\n").first)
         requests.append(json)
+        await beforeAnswer(try Self.envelopes(in: json))
         return (Data(replyBody.utf8), HTTPURLResponse.stub(try reply(Self.envelopes(in: json))))
     }
 
@@ -248,6 +251,28 @@ final class TripDeletionTests: XCTestCase {
         await producer.flushPending()
         XCTAssertEqual(sentTypes, ["trip_delete"])
         XCTAssertEqual(events(of: trip).count, 0)
+    }
+
+    /// A pass can be busy for minutes with the files of other trips. The send
+    /// that background time covers would then end at once, with nothing sent.
+    func testTheDeletionGoesOutBesideAPassThatIsRunning() async {
+        store.create(type: .note, text: "Untripped")
+        let trip = endedTrip()
+        var answer: CheckedContinuation<Void, Never>?
+        beforeAnswer = { envelopes in
+            guard envelopes.first?["text"] as? String == "Untripped" else { return }
+            await withCheckedContinuation { answer = $0 }
+        }
+        let pass = Task { await producer.resendDue() }
+        for _ in 0..<1_000 where answer == nil { await Task.yield() }
+        XCTAssertNotNil(answer, "the pass waits for the note's answer")
+
+        await producer.deleteTrip(trip.id)?.value
+
+        XCTAssertEqual(deletions.map(\.tripDeletionState), [.accepted])
+        answer?.resume()
+        await pass.value
+        XCTAssertEqual(sentTypes, ["note", "trip_delete"])
     }
 
     func testTheAppAsksForTimeToSendTheDeletion() async {
