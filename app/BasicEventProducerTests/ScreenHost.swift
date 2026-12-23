@@ -99,14 +99,23 @@ final class ScreenHost {
         try XCTUnwrap(views(UITextView.self).first, "no text field").insertText(text)
     }
 
+    /// The buttons at the end of the navigation bars, from both places a
+    /// navigation item keeps them. On iOS 26.5 SwiftUI's own are in the groups.
+    private var barButtons: [UIBarButtonItem] {
+        var buttons: [UIBarButtonItem] = []
+        for bar in views(UINavigationBar.self) {
+            for item in bar.items ?? [] {
+                buttons += item.rightBarButtonItems ?? []
+                for group in item.trailingItemGroups { buttons += group.barButtonItems }
+            }
+        }
+        return buttons
+    }
+
     /// Waits for the button at the end of the navigation bar to be enabled.
     @discardableResult
     func barButton(_ title: String) async throws -> UIBarButtonItem {
-        var button: UIBarButtonItem? {
-            views(UINavigationBar.self).flatMap { $0.items ?? [] }
-                .flatMap { ($0.rightBarButtonItems ?? []) + $0.trailingItemGroups.flatMap(\.barButtonItems) }
-                .first { $0.title == title }
-        }
+        var button: UIBarButtonItem? { barButtons.first { $0.title == title } }
         await settle(10) { button?.isEnabled == true }
         let found = try XCTUnwrap(button, "no button “\(title)”")
         XCTAssertTrue(found.isEnabled, "“\(title)” is disabled")
