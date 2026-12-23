@@ -84,7 +84,7 @@ The app keeps an event in its outbox until it gets a `202`, so retries are norma
 | Ledger row on retry | Result |
 |---|---|
 | `produced` | `202` with `duplicate: true` and the original `seq`. Nothing goes to Kafka |
-| `received` (the first attempt failed before Kafka) | The event is produced with its original `seq` and `receivedAt` |
+| `received` (the first attempt failed before Kafka) | The event is produced with its original `seq` and `receivedAt`, and a v0.1.0 event under the trip that was active at the first attempt |
 
 ### Editing and deleting an event
 

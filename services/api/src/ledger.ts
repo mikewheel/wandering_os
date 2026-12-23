@@ -31,13 +31,20 @@ export type PutOutcome =
    * ORIGINAL seq/receivedAt come back so the 202 echoes stable receipt
    * identifiers (the responder keys its inbox rows on seq)
    */
-  | { kind: 'duplicate-produced'; seq?: string; receivedAt?: string }
+  | ({ kind: 'duplicate-produced' } & Receipt)
   /**
    * the event was ledgered but never confirmed on the bus (a crash between the
    * conditional put and the Kafka send) — the retry must re-produce it, with
    * the ORIGINAL seq/receivedAt so replays stay byte-consistent
    */
-  | { kind: 'duplicate-unproduced'; seq?: string; receivedAt?: string }
+  | ({ kind: 'duplicate-unproduced' } & Receipt)
+
+/** What the first attempt wrote into the event's row. */
+interface Receipt {
+  seq?: string
+  receivedAt?: string
+  tripId?: string | null
+}
 
 export interface Ledger {
   /** Conditional put (PRD §5.4 step 4) with produce-repair semantics. */
@@ -124,10 +131,8 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
           const existing = await ddb.send(
             new GetCommand({ TableName: table, Key: { pk: `EV#${env.eventId}`, sk: 'META' } }),
           )
-          const receipt = {
-            seq: existing.Item?.seq as string | undefined,
-            receivedAt: existing.Item?.receivedAt as string | undefined,
-          }
+          const { seq, receivedAt, tripId } = (existing.Item ?? {}) as Receipt
+          const receipt: Receipt = { seq, receivedAt, tripId }
           if (existing.Item?.status === 'produced') return { kind: 'duplicate-produced', ...receipt }
           return { kind: 'duplicate-unproduced', ...receipt }
         }
