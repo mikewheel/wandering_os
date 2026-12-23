@@ -734,7 +734,8 @@ Timeline (redesigned 2026-07, owner-approved): a **dot rail** — one SVG circle
 - [ ] Re-publish of a trip that friends do not see asks first, on the page a hidden trip shows the owner, in the homepage's list and in the gear of a page loaded before the trip was hidden; Cancel sends nothing
 - [ ] Editing a stray from the homepage starts from its whole text, also when the atlas holds a 200-character excerpt
 - [ ] An event that arrives inside the debounce window is on its page within the window plus one schedule interval (1 min 45 s), with no further event
-- [ ] A trip that ends while the graph does not answer has a page from the archive at once, and every capture that the graph holds on it once the graph answers a tick, with no further event
+- [ ] A trip whose `trip_end` is in the graph when the graph stops answering has a page from the archive at once, and every capture that the graph holds on it once the graph answers a tick, with no further event
+- [ ] A page that is pending when an outage begins shows every archived event once the graph answers a tick, also those that the graph-writer gave up, and a trip whose `trip_end` is among them is `archived`
 - [ ] A trip started with "Publish while live" off has no page and no `trips/index.json` or atlas entry until its `trip_end`, which publishes it as `archived`; `POST /v1/trips/{tripId}/publish` releases it earlier. Until then MCP answers friends as if it did not exist (§7.3)
 - [ ] Homepage atlas (§9.7): every visible trip + every untripped whitelisted stray renders (location-less strays list temporally); `atlas/data.json` contains no `llm_exchange`, no zone-interior coordinates, no device metadata; a trip card clicks through to `/trips/<id>/`
 
