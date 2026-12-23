@@ -496,11 +496,15 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   // A failed poll returns null and we keep the last-good atlas on screen —
   // fixtures never replace real data mid-session.
   const live = loaded !== null && anyLive(loaded.atlas)
+  const polls = useRef({ started: 0, applied: 0 })
   useEffect(() => {
     if (!live) return
     const id = setInterval(async () => {
+      const seq = ++polls.current.started
       const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
-      if (!result) return
+      // An older poll that answers late must not undo a newer one.
+      if (!result || seq < polls.current.applied) return
+      polls.current.applied = seq
       setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
       const { pending, expired } = settleStrayChanges(result.atlas.strays, strayChangesRef.current, Date.now())
       commitStrayChanges(pending)

@@ -443,6 +443,25 @@ describe('AtlasView owner mode: strays', () => {
       expect(facts()).toBe('1 trip · 3 stray captures')
     })
 
+    it('keeps the newest atlas when an older poll answers after it', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await deleteStray('p1', 'Delete photo')
+
+      // The answer to one poll takes longer than the next poll, which no longer lists the stray.
+      const older = atlasBody
+      let answerOlder!: (atlas: object) => void
+      atlasBody = new Promise<object>((resolve) => (answerOlder = resolve))
+      await advance(30_000)
+      atlasBody = { ...older, strays: LONG_ATLAS.strays.filter((s) => s.eventId !== 'p1') }
+      await advance(30_000)
+      expect(rowOf('p1')).toBeNull()
+
+      await act(async () => answerOlder(older))
+      expect(rowOf('p1')).toBeNull()
+      expect(facts()).toBe('1 trip · 3 stray captures')
+    })
+
     it("shows a newer edit made elsewhere once the atlas has not shown the homepage's for three minutes", async () => {
       render(<AtlasView config={OWNER_CONFIG} />)
       await advance(0)
