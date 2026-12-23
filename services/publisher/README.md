@@ -28,6 +28,7 @@ just publish --atlas                      # rebuild the homepage map from every 
 1. **Check visibility.** For a trip marked hidden in the ledger, held until it ends, or deleted (a `deletedAt` tombstone on its row), delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop. The result says which (`reason: 'hidden' | 'held' | 'deleted'`).
 2. **Load privacy zones** from DynamoDB, uncached, and the trip's edits and deletes from the ledger.
 3. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)).
+   - The archive has no index by trip, so every archived event is read, fifty at a time.
    - Flink's stays are in the graph and not in the archive. A trip loaded from the archive keeps the stays that its page shows.
    - The archive drops every event of a trip that has an archived `trip_delete`, so a deleted trip cannot be published from it.
 4. **Apply the edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet.
