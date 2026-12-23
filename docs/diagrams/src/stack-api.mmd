@@ -48,7 +48,7 @@ flowchart TB
     msf@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence (MSF app, WosFlinkStack)", h: 48 }
   end
 
-  subgraph p5["5. Trips: the owner's trip list, publish + unpublish (hide-not-delete) for one trip, and one event's current text (owner-only)"]
+  subgraph p5["5. Trips: the owner's trip list, publish + unpublish (hide-not-delete) for one trip, and one event's current text, time and place (owner-only)"]
     direction LR
     ios5@{ icon: "logos:apple", form: "square", label: "iOS app + web owner mode", h: 48 }
     apigw5@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
@@ -109,7 +109,7 @@ flowchart TB
   tripsfn -- "publish: async invoke (Event) {tripId}" --> publisher
   tripsfn -- "unpublish: delete trips/{id}/*<br>edit trip list + homepage map" --> blog
   tripsfn -- "unpublish: one invalidation /trips/{id}/*" --> cfront
-  tripsfn -- "event text: reads events/*" --> archive5
+  tripsfn -- "event text + place: reads events/*" --> archive5
 
   sched -- "invokes" --> depcheck
   depcheck -- "lists topics" --> kafka6
