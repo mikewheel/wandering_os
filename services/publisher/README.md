@@ -68,7 +68,8 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
     "replyTo": null
   }, {
     "id": "6b22a9fe-…", "type": "audio", "t": "2026-06-26T17:02:11.480Z",
-    "text": "Sound of rain", "coords": [-122.398112, 37.786201], "asset": null, "replyTo": null,
+    "text": "Sound of rain", "coords": [-122.398112, 37.786201], "coordsFrom": "route",
+    "asset": null, "replyTo": null,
     "media": { "kind": "audio", "src": "assets/6b22a9fe-….m4a", "durationSec": 10.7 },
     "transcript": "…"
   }, {
@@ -83,6 +84,7 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
 
 - Coordinates are `[longitude, latitude]`.
 - `trip.tzOffsetMin` is the trip's UTC offset in minutes as its `trip_start` recorded it, or `null` when unknown, for a client that shows times in the trip's local time. The schema makes it optional, so a page without it stays valid.
+- `coordsFrom` is `"route"` when the event has no coordinates of its own and `coords` is the route's fix nearest its time, within 15 minutes. The key is left out for a place of the event's own, for an event without a place, and on pages published before it existed. A zone's decoy keeps it, and a place that a zone dropped has none. The viewer's [edit dialog](../../web/README.md#time-and-place) reads it.
 - A place set by an edit is published like a captured one: it joins the route, and the zones mask or remove it.
 - `asset` and `media` paths are relative to `trips/<id>/`.
 - `media` and `transcript` are present only when the event has them, so pages published before they existed stay valid. The caption of a voice note or video is `text`, and `transcript` is the transcript the app made of its sound.
@@ -183,7 +185,7 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts). For the CLI, expo
 npm test --workspace services/publisher
 ```
 
-- [test/golden.int.test.ts](test/golden.int.test.ts) publishes a trip from a Neo4j container, and reads the question of each bot reply from the graph's trip and stray queries, with and without the `REPLIES_TO` edge. It needs Docker or `WOS_GRAPH_URI`.
+- [test/golden.int.test.ts](test/golden.int.test.ts) publishes a trip from a Neo4j container, compares the places marked `coordsFrom` with those of the archive source, and reads the question of each bot reply from the graph's trip and stray queries, with and without the `REPLIES_TO` edge. It needs Docker or `WOS_GRAPH_URI`.
 - [test/assets.exif.test.ts](test/assets.exif.test.ts) writes GPS and camera tags into a photo and checks that they are gone afterwards. It needs `exiftool` (`brew install exiftool`).
 - [test/media.exif.test.ts](test/media.exif.test.ts) does the same for voice notes and videos, including the timed location track of an iPhone clip, and for a video whose cover art carries a place and a camera: neither its poster nor its stored copy keeps them. It also needs `exiftool`. Its sample files and the scripts that made them are in [test/fixtures](test/fixtures/README.md).
 - [src/scrub.ts](src/scrub.ts) and [src/media.ts](src/media.ts) must keep 100% branch coverage.

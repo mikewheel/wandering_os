@@ -43,6 +43,13 @@ export interface Ev {
   t: string
   text: string | null
   coords: [number, number] | null
+  /**
+   * `coords` is the route's point nearest the event's time, as the event has
+   * no place of its own. Absent for its own place, and on every event of a
+   * page published before the key existed. Owner mode alone uses it: a capture
+   * made inside a drop zone has it too, at the nearest fix outside the zone.
+   */
+  coordsFrom?: 'route'
   asset: Asset | null
   replyTo: string | null
   /** absent on events without a playable file, and on pages published before the key existed */

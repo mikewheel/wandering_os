@@ -19,8 +19,14 @@ describe('mappedActiveIndex', () => {
     expect(mappedActiveIndex(abc, ['a', 'x', 'b', 'c'].map(ev), 1)).toBe(2)
   })
 
-  it('returns null when the event vanished', () => {
-    expect(mappedActiveIndex(abc, ['a', 'c'].map(ev), 1)).toBeNull()
+  it('finds the next event still there when the active one is gone', () => {
+    expect(mappedActiveIndex(abc, ['a', 'c'].map(ev), 1)).toBe(1)
+    // An event listed before it left with it.
+    expect(mappedActiveIndex(['a', 'b', 'c', 'd'].map(ev), ['a', 'd'].map(ev), 2)).toBe(1)
+  })
+
+  it('returns null when the active event and all that followed it are gone', () => {
+    expect(mappedActiveIndex(abc, ['a', 'b'].map(ev), 2)).toBeNull()
   })
 
   it('returns null for an empty old list', () => {

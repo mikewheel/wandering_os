@@ -43,6 +43,8 @@ Browsers may call the API from the site's own domain, which owner mode on the ho
 | `event` | One JSON event, plus at most one file part under any name | `202 {eventId, duplicate, seq}` |
 | `events` | A JSON array, without file parts | `202 {accepted, duplicates}` |
 
+Send the JSON as a plain field. A part with a file name counts as the file, and `FormData` gives a `Blob` one, so an event sent as a `Blob` gets `400`.
+
 ```bash
 curl -sS https://api.travel.michaelwheeler.ai/v1/produce \
   -H "Authorization: Bearer $WOS_TOKEN" \

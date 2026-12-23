@@ -46,6 +46,10 @@ describe('published contract (PRD §9.2/§9.3) vs the committed viewer fixtures'
         if (event.type === 'photo') expect(event.asset).not.toBeNull()
         if (event.type === 'note') expect(event.asset).toBeNull()
       }
+      // photos have a place of their own, and every other event borrows the route's
+      for (const event of data.events) {
+        expect(event.coordsFrom, event.type).toBe(event.type === 'photo' ? undefined : 'route')
+      }
       // every bot_reply points at a published event
       const ids = new Set(data.events.map((e) => e.id))
       for (const event of data.events) {
@@ -203,6 +207,32 @@ describe('pause/resume + workout publish (JULY4 report S6/S9)', () => {
         }),
       ).not.toThrow()
     }
+  })
+})
+
+describe('the mark of a place from the route', () => {
+  const note = {
+    id: 'e1',
+    type: 'note',
+    t: '2026-07-08T00:52:13.859Z',
+    text: 'Sound of rain',
+    coords: [-122.4, 37.785],
+    asset: null,
+    replyTo: null,
+  }
+
+  it('is optional and has one value', () => {
+    expect(publishedEventSchema.parse(note)).toEqual(note)
+    const marked = { ...note, coordsFrom: 'route' }
+    expect(publishedEventSchema.parse(marked)).toEqual(marked)
+    for (const coordsFrom of ['zone', 'phone', '', true, null]) {
+      expect(publishedEventSchema.safeParse({ ...note, coordsFrom }).success).toBe(false)
+    }
+  })
+
+  it('goes with a place: an event without coordinates carries none', () => {
+    expect(publishedEventSchema.safeParse({ ...note, coords: null }).success).toBe(true)
+    expect(publishedEventSchema.safeParse({ ...note, coords: null, coordsFrom: 'route' }).success).toBe(false)
   })
 })
 

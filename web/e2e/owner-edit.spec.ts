@@ -12,8 +12,9 @@ import { NO_EVENT, producedEvent, type Envelope } from './produce'
  * data.json the test publishes by hand. `?api=/mock-api` keeps the requests
  * on the preview server's origin, where `page.route` answers them.
  *
- * sf-archived has 16 cards; card 2 is a geotagged photo, card 3 a note, and
- * card 9 a note taken at 11:03:41 trip time (UTC−07:00).
+ * sf-archived has 16 cards; card 2 is a photo with a place of its own, card 3
+ * a note, card 7 a photo whose caption asks the bot something, card 8 the
+ * bot's reply, and card 9 a note taken at 11:03:41 trip time (UTC−07:00).
  */
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
@@ -23,6 +24,8 @@ const OWNER_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
 const START = archived.events[0]!
 const PHOTO = archived.events[1]!
 const NOTE = archived.events[2]!
+const QUESTION = archived.events[6]!
+const REPLY = archived.events[7]!
 const FERRY = archived.events[8]!
 const CARDS = archived.events.length
 
@@ -192,6 +195,36 @@ test('owner mode: a deleted photo leaves the card, its marker and the line at on
   await expect(counter(page)).toHaveText(`Event 2 / ${CARDS - 1}`)
 })
 
+test("owner mode: a deleted question takes the bot's reply off the page with it", async ({ page }) => {
+  expect(REPLY).toMatchObject({ type: 'bot_reply', replyTo: QUESTION.id })
+  const sent = await mockProduce(page)
+  const site = await servePublished(
+    page,
+    withEvents(
+      archived.events.filter((e) => e !== QUESTION && e !== REPLY),
+      { trip: { ...archived.trip, stats: { ...archived.trip.stats, events: archived.trip.stats.events - 2 } } },
+    ),
+  )
+  await openCard(page, 7)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events} events`)
+  await page.getByRole('button', { name: 'Delete photo' }).click()
+  await page.getByRole('alertdialog', { name: 'Delete this photo?' }).getByRole('button', { name: 'Delete' }).click()
+
+  await expect(counter(page)).toHaveText(`Event 7 / ${CARDS - 2}`)
+  await expect(card(page)).toContainText(FERRY.text!)
+  await expect(markers(page)).toHaveCount(CARDS - 2)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events - 2} events`)
+  // The API gets one delete, for the question.
+  expect(sent.map((s) => s.envelope)).toEqual([
+    expect.objectContaining({ type: 'event_delete', meta: { targetEventId: QUESTION.id } }),
+  ])
+
+  site.publish()
+  await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+  await expect(counter(page)).toHaveText(`Event 7 / ${CARDS - 2}`)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events - 2} events`)
+})
+
 test('owner mode: a refused edit keeps the dialog open with the reason and the text', async ({ page }) => {
   await mockProduce(page, () => ({ status: 400, body: { error: 'a trip_end event cannot be edited' } }))
   await openCard(page, 3)
@@ -337,6 +370,38 @@ test.describe('time and place', () => {
         return box ? Math.hypot(box.x - before.x, box.y - before.y) : 0
       })
       .toBeGreaterThan(20)
+  })
+
+  test("owner mode: Remove place is for a photo's own place, and its place then follows the route", async ({ page }) => {
+    const sent = await mockProduce(page)
+    // The route's point nearest the photo's time is the spot it had.
+    const site = await servePublished(
+      page,
+      withEvents(archived.events.map((e) => (e.id === PHOTO.id ? { ...e, coordsFrom: 'route' } : e))),
+    )
+    await openCard(page, 2)
+    await expect(markers(page)).toHaveCount(CARDS)
+
+    const edit = page.getByRole('button', { name: 'Edit caption' })
+    await edit.click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const removePlace = dialog.getByRole('button', { name: 'Remove place' })
+    const followsRoute = dialog.getByText('The event has no place of its own, so it follows the route.')
+    await expect(followsRoute).toHaveCount(0)
+    await removePlace.click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(markers(page)).toHaveCount(CARDS - 1)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ type: 'event_edit', text: null, meta: { targetEventId: PHOTO.id, place: null } }),
+    ])
+
+    site.publish()
+    await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+    await expect(markers(page)).toHaveCount(CARDS)
+    await edit.click()
+    await expect(followsRoute).toBeVisible()
+    await expect(removePlace).toHaveCount(0)
   })
 
   test('owner mode: the map goes to a new place it does not show', async ({ page }) => {
@@ -542,6 +607,47 @@ test.describe('on a phone', () => {
       expect(box.x, name).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width, name).toBeLessThanOrEqual(375)
     }
+  })
+
+  test("owner mode: the edit dialog's buttons stay above the app's tab bar", async ({ page }) => {
+    // The app's tab bar floats over the end of its web view, and WebKit takes
+    // it off the root's clientHeight. No browser here has one.
+    const BAR_PX = 83
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.evaluate((bar) => {
+      Object.defineProperty(document.documentElement, 'clientHeight', { get: () => window.innerHeight - bar })
+    }, BAR_PX)
+
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit caption' })
+    await edit.evaluate((panel) => panel.scrollTo(0, panel.scrollHeight))
+    for (const name of ['Delete photo…', 'Save', 'Cancel']) {
+      const box = (await edit.getByRole('button', { name }).boundingBox())!
+      expect(box.y + box.height, name).toBeLessThanOrEqual(667 - BAR_PX)
+    }
+    // The backdrop still covers the page behind the bar.
+    expect(await edit.locator('..').boundingBox()).toEqual({ x: 0, y: 0, width: 375, height: 667 })
+  })
+
+  test('owner mode: a field stays in view when the keyboard makes the edit dialog shorter', async ({ page }) => {
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit caption' })
+    const latitude = edit.getByLabel('Latitude')
+    await edit.evaluate((panel) => panel.scrollTo(0, panel.scrollHeight))
+    await latitude.focus()
+
+    // No keyboard opens here. A shorter window changes the dialog the same way.
+    await page.setViewportSize({ width: 375, height: 351 })
+    await expect
+      .poll(async () => {
+        const panel = (await edit.boundingBox())!
+        const field = (await latitude.boundingBox())!
+        return field.y > panel.y && field.y + field.height < panel.y + panel.height
+      })
+      .toBe(true)
   })
 
   test('owner mode: Delete in the edit dialog asks over it, and confirming closes both', async ({ page }) => {
