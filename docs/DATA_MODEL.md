@@ -411,7 +411,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 |---|---|
 | `EV#<eventId>` / `META` | One event's progress, with its capture time and whether it came with coordinates |
 | `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label. `publishWhileLive: false` from a `trip_start` sent with the switch off, `holdReleasedAt` once the owner released that hold, and `deletedAt` for a deleted trip |
-| `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
+| `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once the trip has one, and the pending mark |
 | `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `newCreatedAt` and `place`, each with the `createdAt` and `seq` of the edit that set it (`editedAt`/`editSeq`, `timeEditedAt`/`timeEditSeq`, `placeEditedAt`/`placeEditSeq`); `deletedAt`; and with a delete [the capture time of the event](../services/shared/README.md#stays-and-deleted-location-points), `fixT` or `captureT`. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
 | `ATLAS` / `PUBLISH` | The live-publisher's marker for the homepage map: last update and the pending mark |
@@ -439,10 +439,11 @@ The live-publisher writes the two `PUBLISH` rows:
 | Field | Meaning |
 |---|---|
 | `lastPublishedAt` | Start of the last rebuild. The next 45 seconds are the debounce window |
-| `headEventId`, `stats`, `endedAt` | Trip marker only: newest event on the page, latest Flink statistics, and the end time once `trip_end` was seen |
-| `pendingSince` | When the page fell behind: the first batch the debounce skipped, or the start of a rebuild that found `rev` changed when it wrote the row. Present while a rebuild is due |
+| `headEventId`, `stats`, `endedAt` | Trip marker only: newest event on the page, latest Flink statistics, and the end time once a `trip_end` arrived or a page was built that has it |
+| `pendingSince` | When the page fell behind: the first batch the debounce skipped, or the start of a rebuild that found `rev` changed when it wrote the row, or that read the archive because the graph did not answer. Present while a rebuild is due |
 | `gsi1pk`, `gsi1sk` | `PUBLISH#PENDING` and the row's `pk`. Present together with `pendingSince` |
-| `retryAt` | Earliest time of the next rebuild attempt by the schedule. Set before each attempt and removed by a rebuild |
+| `retryAt` | Earliest time of the next rebuild attempt by the schedule. Set before each attempt, and kept when the attempt fails or the graph does not answer |
+| `fromArchive` | True on a pending page whose last rebuild read the archive because the graph did not answer. The next attempt compares the graph with the archive and builds the page from the graph if that has every archived event |
 | `rev` | Counter that every write to the row raises. A rebuild records its page as current only if `rev` is unchanged since it read the row |
 
 The index `gsi1` has two uses:

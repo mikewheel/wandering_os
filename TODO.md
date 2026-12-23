@@ -9,7 +9,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | Published site (travel.michaelwheeler.ai) | Works. Three trips from July. |
 | API (`/v1/health`) | Works. Reports Kafka, graph and triggers as true. |
 | Kafka | New Basic cluster on AWS us-east-1, created with Terraform. |
-| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, events still reach the S3 archive, and an edit, a delete or a publish builds the page from there. Lambda sends the graph-writer's failed batches to the dead-letter queue after 10 retries, and new captures in them reach the graph and a live page only through `just replay`. |
+| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, events still reach the S3 archive, and an edit, a delete or a publish builds the page from there. Once the graph answers again, the live-publisher builds such a page once more. Lambda sends the graph-writer's failed batches to the dead-letter queue after 10 retries, and the captures in them reach the graph, and most live pages, only through `just replay`. |
 | MCP server, `@bot` | Work. `@bot` signs in to Anthropic as its AWS role; no Anthropic key is stored. |
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
@@ -151,6 +151,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · A page built while the graph did not answer is built again once it does, and keeps the captures that the graph missed. Before, the page of a trip that ended at such a moment could lack its last captures until somebody published it again
 - 2026-12-23 · Owner mode: a live page keeps the keyboard focus when it takes the focused button away, an insert whose answer was lost drops its failure once the page shows the note, and Re-publish in the gear loads an ended trip's page again
 - 2026-12-23 · Homepage: the list of hidden and held trips drops a trip that was already deleted and gives names room on a narrow phone, and a late picture in a popup leaves the map where the reader dragged it
 - 2026-12-23 · `data.json` names the question of a bot's reply only when the page lists it

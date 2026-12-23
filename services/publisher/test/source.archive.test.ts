@@ -47,6 +47,13 @@ const envelopes: Envelope[] = [
   makeEnvelope({ eventId: eid(13), type: 'note', text: 'untripped', createdAt: at(60) }),
 ]
 
+/** A graph that does not answer. */
+const downGraph: TripSource = {
+  async load() {
+    throw new Error('Neo.ClientError: connection refused')
+  },
+}
+
 /** In-memory stand-in for the S3 archive: events/…/event.json objects. */
 function memoryArchive(all: Envelope[]): ArchiveReader {
   const objects = new Map(
@@ -121,11 +128,6 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
   })
 
   it('publishes end-to-end from the archive alone (graph down)', async () => {
-    const downGraph: TripSource = {
-      async load() {
-        throw new Error('Neo.ClientError: connection refused')
-      },
-    }
     const source = createFallbackTripSource(
       downGraph,
       createArchiveTripSource(memoryArchive(envelopes)),
@@ -166,11 +168,6 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     await expect(source.load('test-other')).resolves.toMatchObject({ tripId: 'test-other' })
 
     // graph down and no tombstone to read, as after a lost ledger
-    const downGraph: TripSource = {
-      async load() {
-        throw new Error('Neo.ClientError: connection refused')
-      },
-    }
     const writer = memoryWebWriter()
     await expect(
       publishTrip(TRIP, {
@@ -269,6 +266,49 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
   })
 })
 
+describe('what a snapshot says about the fallback', () => {
+  const archive = createArchiveTripSource(memoryArchive(envelopes))
+  const answeringGraph = (held: Envelope[]): TripSource => ({
+    load: async (tripId) => buildSnapshotFromEnvelopes(tripId, held),
+  })
+
+  it('is that it was used, when the graph did not answer', async () => {
+    expect(await createFallbackTripSource(downGraph, archive).load(TRIP)).toEqual({
+      ...(await archive.load(TRIP)),
+      fromFallback: true,
+    })
+  })
+
+  it('is nothing, when the graph answered', async () => {
+    const graph = answeringGraph(envelopes)
+    expect(await createFallbackTripSource(graph, archive).load(TRIP)).toEqual(await graph.load(TRIP))
+  })
+
+  it('is nothing, when the graph answered that it has no such trip', async () => {
+    const empty = answeringGraph([])
+    await expect(empty.load(TRIP)).rejects.toBeInstanceOf(TripNotFoundError)
+    expect(await createFallbackTripSource(empty, archive).load(TRIP)).toEqual(await archive.load(TRIP))
+  })
+
+  it('is nothing, when the archive is the only source', async () => {
+    expect(await archive.load(TRIP)).not.toHaveProperty('fromFallback')
+  })
+
+  it.each<[string, TripSource, boolean]>([
+    ['a graph that did not answer', downGraph, true],
+    ['a graph that answered', answeringGraph(envelopes), false],
+    ['a graph without the trip', answeringGraph([]), false],
+  ])('reaches the result of a publish over %s', async (_, graph, fromFallback) => {
+    const result = await publishTrip(TRIP, {
+      source: createFallbackTripSource(graph, archive),
+      loadZones: async () => [],
+      assets: { publishPhoto: async () => null },
+      writer: memoryWebWriter(),
+    })
+    expect(result).toMatchObject({ status: 'archived', fromFallback })
+  })
+})
+
 describe('reading the archive', () => {
   /** 100 notes of the trip and 100 outside every trip. */
   const many = Array.from({ length: 200 }, (_, i) =>
@@ -295,7 +335,7 @@ describe('reading the archive', () => {
 
   it.each<[string, (reader: ArchiveReader) => Promise<unknown[]>, number]>([
     ['a trip', async (reader) => (await createArchiveTripSource(reader).load(TRIP)).events, 100],
-    ['the strays', (reader) => createArchiveStraySource(reader).loadStrays(), 100],
+    ['the strays', async (reader) => (await createArchiveStraySource(reader).loadStrays()).strays, 100],
     ['the list of trips', (reader) => createArchiveTripLister(reader).listTripIds(), 1],
   ])('asks for twenty-five events at a time to load %s', async (_, load, found) => {
     const { reader, requests } = slowArchive(many)
