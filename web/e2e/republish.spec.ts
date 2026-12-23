@@ -81,8 +81,9 @@ interface MockAnswers {
 }
 
 /**
- * Answers `GET /v1/trips/<id>` with the trip, `POST /v1/produce` with 202 and
- * the publish with `status` and `body`, and returns the list of calls.
+ * Answers `GET /v1/trips/<id>` with the trip, or with 410 once
+ * `POST /v1/produce`, which answers 202, has had the trip's delete. Answers the
+ * publish with `status` and `body`, and returns the list of calls.
  */
 async function mockApi(
   page: Page,
@@ -92,10 +93,13 @@ async function mockApi(
   await page.route('**/mock-api/**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
+    const deleted = calls.some((call) => call.path === '/mock-api/v1/produce')
     calls.push({ method: request.method(), path, authorization: request.headers()['authorization'] })
     const answer =
       request.method() === 'GET'
-        ? { status: 200, body: trip }
+        ? deleted
+          ? { status: 410, body: { error: 'this trip was deleted' } }
+          : { status: 200, body: trip }
         : path === '/mock-api/v1/produce'
           ? { status: 202, body: { duplicate: false } }
           : { status, body }
@@ -285,7 +289,9 @@ test('a held trip: Re-publish asks first, naming the trip; Cancel sends nothing,
   expect(calls).toEqual([LOOKUP_CALL, PUBLISH_CALL])
 })
 
-test('a hidden trip: the owner deletes it from its page, which then links to the homepage', async ({ page }) => {
+test('a hidden trip: the owner deletes it from its page, which then links to the homepage, also on the next visit', async ({
+  page,
+}) => {
   const trip = await hiddenTrip(page)
   const calls = await mockApi(page)
   await page.goto(OWNER_PAGE)
@@ -305,6 +311,11 @@ test('a hidden trip: the owner deletes it from its page, which then links to the
   await expect(page.getByTestId('republish-status')).toHaveCount(0)
   expect(calls).toEqual([LOOKUP_CALL, { method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' }])
   expect(trip.dataRequests).toBe(1)
+
+  // The API answers 410 from then on.
+  await page.goto(OWNER_PAGE)
+  await expect(deleted).toHaveText('This trip was deleted. Go to the homepage')
+  await expect(page.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
 })
 
 test.describe('on a phone', () => {
@@ -338,6 +349,22 @@ test.describe('on a phone', () => {
       expect(box.x).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width).toBeLessThanOrEqual(375)
     }
+  })
+
+  test('a deleted trip: the link to the homepage is 44 px high', async ({ page }) => {
+    await hiddenTrip(page)
+    await mockApi(page)
+    await page.goto(OWNER_PAGE)
+    await tripAnswered(page)
+    await page.getByRole('button', { name: 'Delete trip…' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete trip' }).click()
+
+    const home = page.getByRole('link', { name: 'Go to the homepage' })
+    await expect(home).toBeFocused()
+    expect((await home.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await page.goto(OWNER_PAGE)
+    await expect(page.getByText('This trip was deleted.')).toBeVisible()
+    expect((await home.boundingBox())!.height).toBeGreaterThanOrEqual(44)
   })
 })
 

@@ -286,4 +286,11 @@ test('owner mode: the gear and its panel have 44 px controls on a phone', async 
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(375)
   }
+
+  // The link that takes the place of the trip's buttons after a delete.
+  await panel.getByRole('button', { name: 'Delete trip…' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete trip' }).click()
+  const home = panel.getByRole('link', { name: 'Go to the homepage' })
+  await expect(home).toBeFocused()
+  expect((await home.boundingBox())!.height).toBeGreaterThanOrEqual(44)
 })

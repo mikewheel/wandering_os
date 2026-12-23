@@ -331,7 +331,7 @@ export function TripAdminActions({
 /** The way on from the page of a trip that is deleted. */
 export function HomeLink({ ref }: { ref?: Ref<HTMLAnchorElement> }) {
   return (
-    <a ref={ref} href={homeHref(location.search, import.meta.env.BASE_URL)}>
+    <a ref={ref} className="home-link" href={homeHref(location.search, import.meta.env.BASE_URL)}>
       Go to the homepage
     </a>
   )

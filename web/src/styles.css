@@ -1283,9 +1283,11 @@ button:disabled {
   .atlas-owner button {
     min-height: 44px;
   }
-  /* The name is the row's way to the trip's page. Its underline is drawn
-     under the text, where a link's bottom border would follow the taller box. */
-  .atlas-owner-name a {
+  /* The name is the row's way to the trip's page, and .home-link the way on
+     from a deleted trip. The underline is drawn under the text, where a link's
+     bottom border would follow the taller box. */
+  .atlas-owner-name a,
+  .home-link {
     display: flex;
     align-items: center;
     min-height: 44px;
@@ -1295,8 +1297,16 @@ button:disabled {
     text-decoration-thickness: 1px;
     text-underline-offset: 3px;
   }
-  .atlas-owner-name a:hover {
+  .atlas-owner-name a:hover,
+  .home-link:hover {
     text-decoration-color: var(--start);
+  }
+  /* On a line of its own, as wide as its text. */
+  .home-link {
+    width: fit-content;
+  }
+  .load-error-owner .home-link {
+    margin-inline: auto;
   }
 }
 
