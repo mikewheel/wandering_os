@@ -12,22 +12,21 @@ editing a `.mmd` file, render its SVG and commit both.
 
 ## Commands
 ```bash
-# one diagram
-npx -y -p @mermaid-js/mermaid-cli@11.16.0 -p @mermaid-js/layout-elk@0.2.2 mmdc \
-  -i docs/diagrams/src/<f>.mmd -o docs/diagrams/<f>.svg --iconPacks @iconify-json/logos
-
-# all of them
-for f in docs/diagrams/src/*.mmd; do
-  npx -y -p @mermaid-js/mermaid-cli@11.16.0 -p @mermaid-js/layout-elk@0.2.2 mmdc \
-    -i "$f" -o "docs/diagrams/$(basename "${f%.mmd}").svg" --iconPacks @iconify-json/logos
-done
+just diagrams <f>                        # one diagram: docs/diagrams/src/<f>.mmd to docs/diagrams/<f>.svg
+just diagrams                            # all of them
+just diagrams --out <folder> [<f> ...]   # writes the SVGs to another folder
 ```
 
 ## Gotchas
-- Keep `--iconPacks` and both pinned versions. Other combinations draw a question mark in place of each product icon.
-- Give the SVG the same base name as its source, because other docs embed it by path.
+- Render on a Mac, where an unchanged source renders to the same bytes: after `just diagrams`, `git status` lists only the SVGs whose sources changed, and any other SVG that changes was out of date with its source.
+- Mermaid sizes text with the fonts of the machine it runs on, and the diagrams ask for Trebuchet MS, which macOS ships. On Linux, in a cloud session for example, the diagrams come out laid out differently, and those changes come from the fonts. Commit no SVG rendered there.
+- Render with `just diagrams` only. [tools/src/diagrams.ts](../../../tools/src/diagrams.ts) pins mmdc, Mermaid, the ELK layout, Puppeteer and the icon set, seeds the frames behind icons and renames Iconify's random ids. Other versions can fail to load the icons or move the layout, and a hand-run `mmdc` draws new frame paths and ids on every run.
+- A diagram with an icon drawn as a question mark stops the run. Check the icon name, and that unpkg.com can be reached.
+- A table label wider than the diagram's `wrappingWidth` wraps its cells. Safari and the GitHub iOS app (WebKit) share the width out among the columns differently from the Chromium that sized the node, and can push the table's last row out of view. Give the cells of every column but one `white-space:nowrap`, as the workspace and XCTest tables in test-map.mmd do.
+- When a merge conflicts in an SVG, resolve the `.mmd` sources, run `just diagrams` and commit its SVGs, in place of merging SVG text.
+- A renamed source renders to an SVG of the new name, and `just diagrams` leaves the old SVG in place. Delete the old SVG and update the docs that embed it by path.
 - Make the same change in the Lucid original (below).
-- The first run downloads a headless Chromium. CI does not render diagrams.
+- The first run downloads the packages and a headless Chromium, which takes several minutes. CI does not render diagrams.
 
 ## Lucid originals
 The first comment in each `.mmd` file names its Lucid document, page and document id. Edit the page in place, so the links in `docs/diagrams/README.md` keep working.
