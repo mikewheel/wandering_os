@@ -562,8 +562,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   // What became of the owner's last change, where its row does not say it. It
   // replaces the line about expired changes until one more expires.
   const [strayOutcome, setStrayOutcome] = useState('')
-  // Set when a stray leaves with the buttons that had the focus, which the heading then takes. A page
-  // that the owner has scrolled on since they closed the dialog stays where it is.
+  // Set when the buttons that had the focus can have left with their stray. The heading takes the focus
+  // when no control has it. A page that the owner has scrolled on since they closed the dialog stays
+  // where it is.
   const [headingFocus, setHeadingFocus] = useState<{ scroll: boolean } | null>(null)
   const [popup, setPopup] = useState<OpenPopup | null>(null)
   const strayHeadingRef = useRef<HTMLHeadingElement>(null)
@@ -658,6 +659,8 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     commitStrayChanges(recordStrayChange(strayChangesRef.current, change))
     if (change.kind !== 'delete') {
       setStrayOutcome(onScreen ? '' : straySavedStatus(stray))
+      // The button that opened the edit is gone when an atlas had left the stray out for a while.
+      if (onScreen) setHeadingFocus({ scroll: false })
       return
     }
     setStrayOutcome(strayDeletedStatus(stray))

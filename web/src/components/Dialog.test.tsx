@@ -498,10 +498,10 @@ describe('Dialog off the screen', () => {
   const onClose = vi.fn()
   beforeEach(() => onClose.mockReset())
 
-  function HidingHost({ hidden, busy = false }: { hidden: boolean; busy?: boolean }) {
+  function HidingHost({ hidden, busy = false, card = true }: { hidden: boolean; busy?: boolean; card?: boolean }) {
     return (
       <>
-        <button type="button">Open</button>
+        {card && <button type="button">Open</button>}
         <Dialog role="dialog" title="Edit note" hidden={hidden} busy={busy} onClose={onClose}>
           <textarea aria-label="Note" disabled={busy} />
           <button type="button">Close</button>
@@ -534,6 +534,12 @@ describe('Dialog off the screen', () => {
     expect(fireEvent.keyDown(opener, { key: 'Tab' })).toBe(true) // left to the browser
     fireEvent.keyDown(opener, { key: 'Escape' })
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('lets go of the focus when its opener has left the page', () => {
+    const { rerender } = showTyped()
+    rerender(<HidingHost hidden card={false} />)
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('comes back as it was, with the focus and the keys', () => {

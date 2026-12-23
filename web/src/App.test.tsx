@@ -793,6 +793,11 @@ describe('Viewer: a dialog closed while its request runs', () => {
       await advance(POLL_MS)
       expect(counterText()).toBe(`Event ${live.events.length - 1} / ${live.events.length - 1}`)
     }
+    const bringHeadBack = async () => {
+      site.published = live
+      await advance(POLL_MS)
+      expect(counterText()).toMatch(` / ${live.events.length}`)
+    }
 
     it('keeps the question of a delete on top when a poll takes its event off the page, and closes the form with it', async () => {
       await openTrip(LIVE_PAGE)
@@ -865,19 +870,75 @@ describe('Viewer: a dialog closed while its request runs', () => {
       expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
     })
 
-    it('gives the card the focus on Cancel when the event has left the page and come back under its edit dialog', async () => {
-      await openTrip(LIVE_PAGE)
-      press('Edit caption')
-      fireEvent.change(caption(), { target: { value: CAPTION } })
-      await takeHeadAway()
-      expect(screen.queryByRole('textbox', { name: 'Caption' })).toBeNull()
-      site.published = live
-      await advance(POLL_MS)
-      expect(caption().value).toBe(CAPTION)
-      expect(document.activeElement).toBe(caption())
-      answerDialog('Cancel')
-      expect(dialogs()).toEqual([])
-      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+    describe('when the button that opened a dialog has left with its event', () => {
+      const confirmDelete = () => {
+        waitToConfirm()
+        answerDialog('Delete')
+      }
+      /** Opens each dialog from the card, and sends its request. */
+      const DIALOGS = {
+        edit: {
+          open: () => press('Edit caption'),
+          send: () => {
+            fireEvent.change(caption(), { target: { value: CAPTION } })
+            answerDialog('Save')
+          },
+        },
+        delete: { open: () => press('Delete photo'), send: confirmDelete },
+        'delete asked in the edit dialog': { open: openFormAndAsk, send: confirmDelete },
+        // The button of an insert leaves with the event after the gap.
+        insert: {
+          open: () => {
+            fireEvent.click(navButton('Previous event'))
+            press('+ insert here (after this card)')
+          },
+          send: () => {
+            fireEvent.change(backdated(), { target: { value: 'The missing quarter hour.' } })
+            answerDialog('Insert')
+          },
+        },
+      }
+
+      it.each(['Cancel', 'Save'])('gives the card the focus on %s in the edit dialog once the event is back', async (button) => {
+        await openTrip(LIVE_PAGE)
+        DIALOGS.edit.open()
+        fireEvent.change(caption(), { target: { value: CAPTION } })
+        await takeHeadAway()
+        expect(screen.queryByRole('textbox', { name: 'Caption' })).toBeNull()
+        await bringHeadBack()
+        expect(caption().value).toBe(CAPTION)
+        expect(document.activeElement).toBe(caption())
+        answerDialog(button)
+        await advance(0)
+        expect(dialogs()).toEqual([])
+        expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+      })
+
+      describe.each(['edit', 'delete', 'delete asked in the edit dialog', 'insert'] as const)('the dialog of the %s', (kind) => {
+        it.each([
+          ['runs', 'gone'],
+          ['runs', 'back'],
+          ['has just failed', 'gone'],
+          ['has just failed', 'back'],
+        ] as const)('gives the card the focus when it is closed while its request %s and the event is %s', async (request, event) => {
+          await openTrip(LIVE_PAGE)
+          const answer = holdEvent()
+          DIALOGS[kind].open()
+          if (event === 'back') {
+            await takeHeadAway()
+            await bringHeadBack()
+          }
+          DIALOGS[kind].send()
+          await advance(0)
+          if (event === 'gone') await takeHeadAway()
+          if (request === 'has just failed') await answer.drop()
+          const focus = vi.spyOn(screen.getByTestId('event-card'), 'focus')
+          answerDialog(request === 'runs' ? 'Close' : 'Cancel')
+          expect(dialogs()).toEqual([])
+          expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+          expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+        })
+      })
     })
 
     it('gives the card the focus on Cancel when the insert button has left with the event after the gap', async () => {

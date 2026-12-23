@@ -19,6 +19,9 @@ const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public'
 const archived = JSON.parse(readFileSync(join(fixturesDir, 'sf-archived', 'data.json'), 'utf8')) as TripData
 const TRIP = { id: archived.trip.id, name: archived.trip.name }
 const TRIP_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
+const live = JSON.parse(readFileSync(join(fixturesDir, 'sf-live', 'data.json'), 'utf8')) as TripData
+/** Just after the last event of sf-live, which counts as live for 6 hours after it. */
+const LIVE_NOW = Date.parse('2026-07-02T16:45:41.886Z')
 const HIDDEN = {
   tripId: TRIP.id,
   name: TRIP.name,
@@ -29,12 +32,11 @@ const HIDDEN = {
   holdReleasedAt: null,
 }
 
-/** The strays of the sample atlas, which the homepage shows. */
-const strays = (
-  JSON.parse(readFileSync(join(fixturesDir, 'atlas', 'data.json'), 'utf8')) as {
-    strays: { eventId: string; type: EvType; t: string; text: string }[]
-  }
-).strays
+/** The sample atlas, which the homepage shows. */
+const atlas = JSON.parse(readFileSync(join(fixturesDir, 'atlas', 'data.json'), 'utf8')) as {
+  strays: { eventId: string; type: EvType; t: string; text: string }[]
+}
+const { strays } = atlas
 const HOME_URL = '/?api=/mock-api&token=owner-secret'
 
 /** What owner mode makes of a 503 from `POST /v1/produce`. */
@@ -386,6 +388,55 @@ test("a trip's page: a delete asked in the edit dialog takes the dialog along, a
   expect(api.calls).toHaveLength(1)
 })
 
+test("a trip's page: the card takes the focus once the button that opened a dialog has left with its event", async ({
+  page,
+}) => {
+  const photo = live.events.at(-1)!
+  const without = live.events.slice(0, -1)
+  const api = await heldApi(page)
+  let events = live.events
+  await page.route('**/fixtures/sf-live/data.json', (route) => route.fulfill({ json: { ...live, events } }))
+  await page.clock.install({ time: LIVE_NOW })
+  await page.goto('/?trip=fixtures/sf-live&api=/mock-api&token=owner-secret')
+  const card = page.locator('.card-pane')
+  const shown = page.getByTestId('event-card')
+  const status = card.getByRole('status')
+  const counter = page.getByTestId('event-counter')
+  const form = page.getByRole('dialog', { name: 'Edit caption' })
+  await expect(counter).toHaveText(new RegExp(` / ${events.length}$`))
+  await page.clock.pauseAt(LIVE_NOW + 60_000)
+  // One poll, within the 35 s that a request has for its answer.
+  const poll = async (next: TripData['events']) => {
+    events = next
+    await page.clock.runFor(30_000)
+    await expect(counter).toHaveText(new RegExp(` / ${next.length}$`))
+  }
+
+  await card.getByRole('button', { name: 'Edit caption' }).click()
+  await form.getByRole('textbox', { name: 'Caption' }).fill('Gulls on every table.')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await poll(without)
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(form).toHaveCount(0)
+  await expect(shown).toBeFocused()
+  await expect(status).toHaveText(`Saving ${eventName(photo)}…`)
+  await api.answer(503)
+  await expect(status).toHaveText('')
+
+  // The event comes back with a new button, which opens the form again and then leaves too.
+  await poll(live.events)
+  await expect(status).toHaveText(`Edit of ${eventName(photo)} failed: ${BROKEN}`)
+  await card.getByRole('button', { name: 'Next event' }).click()
+  await card.getByRole('button', { name: 'Edit caption' }).click()
+  await poll(without)
+  await poll(live.events)
+  await form.getByRole('button', { name: 'Save' }).click()
+  await api.answer(202, { duplicate: false })
+  await expect(form).toHaveCount(0)
+  await expect(shown).toBeFocused()
+  await expect(status).toHaveText('Saved. The public page updates within a minute.')
+})
+
 test("a stray on the homepage: a delete asked in the popup goes on after both are closed, and the list says how it went", async ({
   page,
 }) => {
@@ -474,4 +525,53 @@ test('a stray on the homepage: an edit goes on after its dialog is closed, and a
   expect(api.calls).toHaveLength(2)
   expect(api.calls[0]!.event).toMatchObject({ type: 'event_edit', tripId: null, text, meta: { targetEventId: note.eventId } })
   expect(api.calls[1]).toEqual(api.calls[0])
+})
+
+test('a stray on the homepage: the heading takes the focus once the button that opened a dialog has left with its stray', async ({
+  page,
+}) => {
+  const note = strays.find((s) => s.type === 'note')!
+  const without = strays.filter((s) => s !== note)
+  const whole = { eventId: note.eventId, tripId: null, type: 'note', text: note.text, edited: false, deleted: false }
+  const api = await heldApi(page, { '/v1/trips': { trips: [] }, [`/v1/events/${note.eventId}`]: whole })
+  let listed = strays
+  await page.route('**/atlas/data.json', (route) => route.fulfill({ json: { ...atlas, strays: listed } }))
+  await page.clock.install({ time: LIVE_NOW })
+  await page.goto(HOME_URL)
+  const list = page.getByRole('region', { name: 'Stray captures' })
+  const heading = list.getByRole('heading', { name: 'Stray captures' })
+  const line = list.locator('.atlas-stray-status')
+  const edit = list.locator(`li[data-event-id="${note.eventId}"]`).getByRole('button', { name: 'Edit note' })
+  const form = page.getByRole('dialog', { name: 'Edit note' })
+  await expect(list.getByRole('listitem')).toHaveCount(strays.length)
+  await page.clock.pauseAt(LIVE_NOW + 60_000)
+  // One poll, within the 35 s that a request has for its answer.
+  const poll = async (next: typeof strays) => {
+    listed = next
+    await page.clock.runFor(30_000)
+    await expect(list.getByRole('listitem')).toHaveCount(next.length)
+  }
+
+  await edit.click()
+  await form.getByRole('textbox', { name: 'Note' }).fill('Oakland ferry dock, and the last boat out.')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await poll(without)
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(form).toHaveCount(0)
+  await expect(heading).toBeFocused()
+  await expect(line).toHaveText(`Saving ${eventName(note)}…`)
+  await expect(line).toBeInViewport()
+  await api.answer(503)
+  await expect(line).toHaveText('')
+
+  // The stray comes back with a new button, which opens the form again and then leaves too.
+  await poll(strays)
+  await expect(line).toHaveText(`Edit of ${eventName(note)} failed: ${BROKEN}`)
+  await edit.click()
+  await poll(without)
+  await poll(strays)
+  await form.getByRole('button', { name: 'Save' }).click()
+  await api.answer(202, { duplicate: false })
+  await expect(form).toHaveCount(0)
+  await expect(heading).toBeFocused()
 })
