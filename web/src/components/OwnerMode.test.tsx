@@ -645,10 +645,13 @@ describe('OwnerGear: Re-publish after Unpublish', () => {
     expect(methods()).toEqual(['DELETE'])
   }
 
-  it('asks before it puts a live trip back on the site, also after the panel closed', async () => {
-    await unpublishFromGear({ ended: false })
+  it.each([
+    ['is live', false, 'It will show on the site while it is live.'],
+    ['has ended', true, 'It will show on the site.'],
+  ])('asks before it puts a trip that %s back on the site, also after the panel closed', async (_state, ended, body) => {
+    await unpublishFromGear({ ended })
     await press(republish())
-    expect(question()!.textContent).toContain('It will show on the site while it is live.')
+    expect(question()!.querySelector('p')!.textContent).toBe(body)
     fireEvent.click(within(question()!).getByRole('button', { name: 'Cancel' }))
 
     fireEvent.click(gear())
@@ -675,13 +678,6 @@ describe('OwnerGear: Re-publish after Unpublish', () => {
     await press(republish())
     expect(question()).not.toBeNull()
     expect(methods()).toEqual(['DELETE'])
-  })
-
-  it('brings back a trip that has ended with one press', async () => {
-    await unpublishFromGear({ ended: true })
-    await press(republish())
-    expect(question()).toBeNull()
-    expect(methods()).toEqual(['DELETE', 'POST'])
   })
 })
 

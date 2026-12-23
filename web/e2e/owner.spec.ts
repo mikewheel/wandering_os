@@ -207,6 +207,43 @@ test.describe('on a page that is busy when the question opens', () => {
   })
 })
 
+test.describe('on a phone held sideways', () => {
+  // The question's Cancel can open over the gear panel's Re-publish here.
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true })
+
+  test('owner mode: after an Unpublish, a double-tap on Cancel does not publish the trip again', async ({ page }) => {
+    const calls = await mockApi(page)
+    await page.goto(OWNER_URL)
+    await (await openGearPanel(page)).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Unpublish' }).click()
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    const panel = page.locator('.owner-panel')
+    const republish = panel.getByRole('button', { name: 'Re-publish' })
+    const remove = panel.getByRole('button', { name: 'Delete trip…' })
+    const cancel = deleteQuestion(page).getByRole('button', { name: 'Cancel' })
+
+    // Scroll until the question's Cancel opens over Re-publish.
+    await remove.click()
+    const over = (await cancel.boundingBox())!
+    await cancel.click()
+    await expect(deleteQuestion(page)).toHaveCount(0)
+    const under = (await republish.boundingBox())!
+    await page.evaluate((by) => window.scrollBy(0, by), under.y - over.y)
+    await remove.click()
+    const left = Math.max(over.x, under.x)
+    const right = Math.min(over.x + over.width, under.x + under.width)
+    expect(right - left).toBeGreaterThan(10)
+    const x = (left + right) / 2
+    const y = over.y + over.height / 2
+    await page.touchscreen.tap(x, y)
+    await expect(deleteQuestion(page)).toHaveCount(0)
+    await page.touchscreen.tap(x, y)
+
+    await expect(page.getByRole('alertdialog', { name: `Publish ${archived.trip.name} now?` })).toBeVisible()
+    expect(calls.map((call) => call.method)).toEqual(['DELETE'])
+  })
+})
+
 test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', async ({ page }) => {
   const calls = await mockApi(page)
   await page.setViewportSize({ width: 375, height: 667 })

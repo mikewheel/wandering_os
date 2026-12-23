@@ -486,7 +486,7 @@ export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip
 export const tripHasEnded = (trip: OwnerTrip): boolean => trip.status === 'archived' && trip.withheld !== 'held'
 
 /** What the question before Re-publish says publishing does. Null is a trip that the page knows nothing about. */
-export function publishBody(trip: OwnerTrip | null): string {
+export function publishBody(trip: Pick<OwnerTrip, 'status' | 'withheld'> | null): string {
   if (trip === null) return 'It will show on the site at once, even if it is still live.'
   if (trip.withheld === 'held') {
     return 'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.'

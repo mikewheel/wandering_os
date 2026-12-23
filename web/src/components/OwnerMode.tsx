@@ -7,6 +7,7 @@ import {
   midpointIso,
   postEvent,
   postInsert,
+  publishBody,
   requestPublish,
   requestUnpublish,
   type InsertEnvelope,
@@ -47,8 +48,8 @@ export interface TripAdminActionsProps {
   /** Offer Unpublish beside Re-publish. Defaults to true. */
   offerUnpublish?: boolean
   /**
-   * Re-publish asks first, for a trip that friends may not see now. After an
-   * Unpublish it asks for a live trip without this too.
+   * Re-publish asks first, for a trip that friends may not see now. Without
+   * this it asks after an Unpublish only.
    */
   confirmPublish?: boolean
   /** What that question says publishing does. Defaults to what it does to a live trip. */
@@ -112,10 +113,11 @@ const DELETED_NOTE = "Deleted. The trip's page and its homepage entry go within 
  * the trip has ended, Delete trip…; Unpublish stays on the trip page. That
  * screen reports each request it gets through `onPublish`.
  *
- * - Re-publish of a trip that friends do not see asks first
- *   (`confirmPublish`): it shows them the trip, and ends a hold for good.
- *   Re-publish of a live trip after an Unpublish asks too, also when the
- *   Unpublish failed, which can be after it hid the trip.
+ * - Re-publish of a trip that friends do not see asks first: it shows them
+ *   the trip, and ends a hold for good. The page says so (`confirmPublish`),
+ *   or an Unpublish was sent from here, even one that failed, which can be
+ *   after it hid the trip. The button can lie under the Cancel of another
+ *   question, where the second tap of a double-tap lands.
  * - Delete, for a trip that has ended, sends a `trip_delete` after a
  *   confirmation. The envelope is built once, so a retry reaches the API as
  *   a duplicate. Once the API accepts it, the row says so and links to the
@@ -246,7 +248,7 @@ export function TripAdminActions({
   }
   const close = () => setConfirming(null)
   const name = tripName ?? 'this trip'
-  const publishAsks = confirmPublish || (unpublished && ended === false)
+  const publishAsks = confirmPublish || unpublished
 
   return (
     <div className="owner-trip-admin">
@@ -433,6 +435,7 @@ export function OwnerGear({
               tripId={tripId}
               tripName={tripName}
               ended={ended}
+              publishBody={publishBody({ withheld: 'hidden', status: ended ? 'archived' : 'live' })}
               apiBase={apiBase}
               token={token}
               record={recordRef.current}
