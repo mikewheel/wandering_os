@@ -704,6 +704,24 @@ final class TripDeletionTests: XCTestCase {
         XCTAssertEqual(sentTypes, ["event_edit"])
     }
 
+    /// The same for an event taken off this phone meanwhile, which could not
+    /// be deleted from here once the trip is back.
+    func testAnEventDeletedEverywhereWhileTheDeletionWaitsLeavesThePageIfTheTripComesBack() async throws {
+        let trip = endedTrip()
+        let deletion = try await deleteOffline(trip)
+        let photo = sentPhoto(of: trip)
+        let target = photo.wireID
+        let queued = try XCTUnwrap(store.deleteEverywhere([photo]).first)
+        fixture.settings.autoSend = false
+        await producer.send(queued)
+        XCTAssertEqual(requests, [], "it stays here with the trip")
+
+        store.delete(deletion)
+        await producer.send(queued)
+        XCTAssertEqual(sentTypes, ["event_delete"])
+        XCTAssertEqual((sent.first?["meta"] as? [String: Any])?["targetEventId"] as? String, target)
+    }
+
     func testAnEditMadeWhileTheDeletionWaitsLeavesWithTheTrip() async throws {
         let trip = endedTrip()
         let deletion = try await deleteOffline(trip)

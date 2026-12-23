@@ -95,7 +95,7 @@ struct EventDetailView: View {
                 }
                 if event.tripDeletionState != .accepted {
                     Button(role: .destructive) {
-                        pendingDeletion = PendingDeletion([event], tripDeleted: tripMark != nil)
+                        pendingDeletion = PendingDeletion([event], tripMark: tripMark)
                     } label: {
                         Label(deleteLabel, systemImage: "trash")
                     }
@@ -121,7 +121,7 @@ struct EventDetailView: View {
 
     private var deleteLabel: String {
         if event.type == .tripDelete { return "Discard deletion" }
-        return event.type.isRevision && tripMark == nil ? "Discard change" : "Delete"
+        return event.type.isRevision && tripMark != .confirmed ? "Discard change" : "Delete"
     }
 
     @ViewBuilder private var attachment: some View {

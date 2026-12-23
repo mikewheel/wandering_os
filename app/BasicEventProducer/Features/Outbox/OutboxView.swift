@@ -158,21 +158,22 @@ struct OutboxView: View {
     /// default behind a "Sent · N" or "Trip deleted · N" header with a
     /// per-section "Clear sent" menu (PRD §4.1), which is local-only. While the
     /// trip's deletion waits there is nothing to clear: the events leave once
-    /// the server has it.
+    /// the server has it. One of them can still be deleted, here or everywhere,
+    /// in case the trip comes back.
     @ViewBuilder private func sentSection(for group: TripGroup) -> some View {
         let isExpanded = expandedSent.contains(group.id)
-        let label = group.isDeleted ? "Trip deleted" : "Sent"
+        let label = group.mark == nil ? "Sent" : "Trip deleted"
         Section {
             if isExpanded {
                 ForEach(group.sent) { row in
-                    rowLink(row, tripDeleted: group.isDeleted)
+                    rowLink(row, tripDeleted: group.mark != nil)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if group.isDeleted {
+                            if let mark = group.mark {
                                 // Its unsent events exist only here, so this asks first.
-                                Button("Remove from phone") {
-                                    pendingDeletion = PendingDeletion(OutboxSectioning.events(of: row), tripDeleted: true)
+                                Button(mark == .waiting ? "Delete" : "Remove from phone") {
+                                    pendingDeletion = PendingDeletion(OutboxSectioning.events(of: row), tripMark: mark)
                                 }
-                                .tint(.gray)
+                                .tint(mark == .waiting ? .red : .gray)
                             } else {
                                 Button("Remove from phone") {
                                     store.delete(OutboxSectioning.events(of: row))
@@ -205,12 +206,12 @@ struct OutboxView: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                if !group.deletionWaits {
+                if group.mark != .waiting {
                     sectionMenu(label) {
                         Button("Clear sent", systemImage: "trash", role: .destructive) {
                             let events = group.sent.flatMap(OutboxSectioning.events(of:))
-                            if group.isDeleted {
-                                pendingDeletion = PendingDeletion(events, tripDeleted: true)
+                            if let mark = group.mark {
+                                pendingDeletion = PendingDeletion(events, tripMark: mark)
                             } else {
                                 pendingClear = events
                             }
@@ -220,9 +221,9 @@ struct OutboxView: View {
                 }
             }
         } footer: {
-            if group.deletionWaits {
-                Text("The server has not confirmed this trip's deletion yet. Once it has, these events leave this phone, except any saved after you deleted the trip. None of them is sent.")
-            } else if isExpanded, group.isDeleted {
+            if group.mark == .waiting {
+                Text("The server has not confirmed this trip's deletion yet. None of these events is sent meanwhile. Once the server has the deletion, they leave this phone, except any saved after you deleted the trip.")
+            } else if isExpanded, group.mark == .confirmed {
                 Text("This trip was deleted, so none of these events is sent. “Clear sent” removes them all from this phone.")
             } else if isExpanded {
                 Text("“Remove from phone” clears only the copy here. “Delete everywhere” also takes the event off the published page.")
@@ -257,10 +258,8 @@ struct OutboxView: View {
         let id: String
         let tripId: UUID?
         let title: String
-        /// The trip was deleted, so every row is in `sent`.
-        let isDeleted: Bool
-        /// The trip was deleted on this phone, and the server has not confirmed it.
-        let deletionWaits: Bool
+        /// Set when the trip is marked deleted. Every row is then in `sent`.
+        let mark: TripDeletedMark?
         /// Rows still in flight (pending/sending/failed), session-collapsed.
         let active: [OutboxRow]
         /// Fully sent rows, tucked into a collapsed section.
@@ -278,14 +277,13 @@ struct OutboxView: View {
             byTrip[event.tripId, default: []].append(event)
         }
         return order.map { tripId in
-            let isDeleted = trips.isDeleted(tripId)
+            let mark = trips.deletedMark(of: tripId)
             let partition = OutboxSectioning.partition(OutboxGrouping.rows(for: byTrip[tripId] ?? []),
-                                                       tripDeleted: isDeleted)
+                                                       tripDeleted: mark != nil)
             return TripGroup(id: tripId?.uuidString ?? "untripped",
                              tripId: tripId,
                              title: title(for: tripId),
-                             isDeleted: isDeleted,
-                             deletionWaits: tripId.map(trips.waitingDeletions.contains) ?? false,
+                             mark: mark,
                              active: partition.active,
                              sent: partition.sent)
         }

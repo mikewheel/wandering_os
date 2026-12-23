@@ -6,8 +6,10 @@ import Foundation
 /// phone, the published page and the AI tools. An event that was never sent
 /// exists only here, so it has one choice. A stream session can mix sent and
 /// unsent fixes, so the wording names the split. The events of a deleted trip
-/// can only be removed from this phone. The deletion of a trip can be discarded
-/// until the server may have it, and after that the dialog only says why not.
+/// can only be removed from this phone. While the trip's deletion waits they
+/// keep both choices, because the trip can come back. The deletion of a trip can
+/// be discarded until the server may have it, and after that the dialog only
+/// says why not.
 struct OutboxDeleteConfirmation: Equatable {
     enum Subject: Equatable {
         case capture
@@ -15,7 +17,7 @@ struct OutboxDeleteConfirmation: Equatable {
         case tripMarker
         /// A queued edit or deletion.
         case change
-        /// Any event of a deleted trip.
+        /// Any event of a trip the server has deleted.
         case deletedTrip
         /// The deletion of a trip, which the server does not have.
         case tripDeletion
@@ -29,18 +31,22 @@ struct OutboxDeleteConfirmation: Equatable {
     /// An upload was tried and not confirmed, so the server may have the event.
     let unconfirmedCount: Int
     let sentCount: Int
+    /// The events' trip is being deleted, and can still come back.
+    let tripDeletionWaits: Bool
 
-    init(subject: Subject = .capture, neverSentCount: Int, unconfirmedCount: Int, sentCount: Int) {
+    init(subject: Subject = .capture, neverSentCount: Int, unconfirmedCount: Int, sentCount: Int,
+         tripDeletionWaits: Bool = false) {
         self.subject = subject
         self.neverSentCount = neverSentCount
         self.unconfirmedCount = unconfirmedCount
         self.sentCount = sentCount
+        self.tripDeletionWaits = tripDeletionWaits
     }
 
-    init(events: [Event], tripDeleted: Bool = false) {
+    init(events: [Event], tripMark: TripDeletedMark? = nil) {
         let sent = events.filter { $0.status == .sent }.count
         let neverSent = events.filter { !$0.mayHaveReachedServer }.count
-        let subject: Subject = if tripDeleted {
+        let subject: Subject = if tripMark == .confirmed {
             .deletedTrip
         } else if events.contains(where: { $0.type == .tripDelete }) {
             events.allSatisfy(\.canBeRemoved) ? .tripDeletion : .unansweredTripDeletion
@@ -52,7 +58,8 @@ struct OutboxDeleteConfirmation: Equatable {
             .tripMarker
         }
         self.init(subject: subject, neverSentCount: neverSent,
-                  unconfirmedCount: events.count - sent - neverSent, sentCount: sent)
+                  unconfirmedCount: events.count - sent - neverSent, sentCount: sent,
+                  tripDeletionWaits: tripMark == .waiting)
     }
 
     var totalCount: Int { neverSentCount + unconfirmedCount + sentCount }
@@ -112,8 +119,10 @@ struct OutboxDeleteConfirmation: Equatable {
                 ? "This trip was deleted, so only the copy on this phone is left to remove."
                 : "This trip was deleted, so only the copies on this phone are left to remove.")
         } else {
-            lines.append("“\(removeLabel)” leaves \(them) on the published page"
-                + (sentCount == 0 ? " if the server received \(them)." : "."))
+            let received = sentCount == 0 ? " if the server received \(them)" : ""
+            lines.append(tripDeletionWaits
+                ? "This trip is being deleted. If it comes back, “\(removeLabel)” leaves the \(totalCount == 1 ? "event" : "events") on the published page\(received)."
+                : "“\(removeLabel)” leaves \(them) on the published page\(received).")
         }
         if subject == .tripMarker { lines.append("A trip's start and end can't be deleted from the page.") }
         if atRiskCount > 0 {

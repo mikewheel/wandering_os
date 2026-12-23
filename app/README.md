@@ -224,8 +224,6 @@ events on the phone, those never sent, and those the server has not confirmed. "
   the same id after a relaunch, and the server answers it as a repeat.
 - An event saved into the trip after the question was answered, such as a library photo from the trip's dates, stays on the phone when the
   others leave, because the question did not count it. "Clear sent" removes it.
-- An edit or deletion of one of the trip's events made while the `trip_delete` waits is queued with the trip. It goes out if the trip comes
-  back. The edit sheet, the event's screen and the capture screen of a library item say so.
 
 [TripDeletion.swift](BasicEventProducer/Core/TripDeletion.swift) holds these rules.
 
@@ -255,15 +253,22 @@ A trip is marked deleted when the server reports it deleted, or when its deletio
 - The producer sends none of the trip's unsent events, its last fixes included, and stops the uploads of its files, those that iOS holds
   until the network returns included. What went out before the phone learned of the deletion is archived by the server and ignored everywhere
   else.
-- Once the server has deleted the trip, edits and deletions of its events change the phone only.
 - The Outbox lists the trip's events, with its unsent edits and deletions, in one collapsed "Trip deleted · N" section whose rows read
-  "Trip deleted", and the event screen's Send button is off. "Clear sent" removes all of them after a confirmation. It is absent while the
-  trip's deletion waits, because the events leave by themselves once the server has it.
+  "Trip deleted", and the event screen's Send button is off.
 - A library photo or video from the trip's dates joins the trip and stays on the phone with its other events. The capture screen names the
   trip as deleted, or as being deleted while its deletion waits.
 - A capture stays with the trip that was under way when its screen opened, if that trip is marked deleted by the time the capture is saved
   and no other trip is under way. With no trip it would be sent, and show among the stray captures on the homepage. Capture screens read the
   trip with [`@OpenedTrip`](BasicEventProducer/Features/Trips/OpenedTrip.swift).
+
+While its deletion waits, the trip can still come back, with what changed on the phone meanwhile. The edit sheet, the event's screen, the
+capture screen of a library item and the question before an event is removed say so.
+
+| On the phone | While the deletion waits | Once the server has deleted the trip |
+| --- | --- | --- |
+| Editing one of its events | Queues the edit with the trip. It goes out if the trip comes back | Changes the phone only |
+| Deleting one of its events | "Delete everywhere" queues the `event_delete` with the trip. "Remove from this phone" leaves the event on the published page if the trip comes back | Removes the copy on the phone, the only one left |
+| "Clear sent" in the section's menu | Absent, because the events leave by themselves once the server has the deletion | Removes all of them after a confirmation |
 
 ### Photos and videos from the library
 
