@@ -244,8 +244,11 @@ export async function publish(argv: string[]): Promise<void> {
 
 const invokedDirectly = process.argv[1]?.endsWith('publish.ts')
 if (invokedDirectly) {
-  publish(process.argv.slice(2)).catch((err) => {
-    console.error(err instanceof Error ? err.message : err)
-    process.exitCode = 1
-  })
+  publish(process.argv.slice(2))
+    .catch((err) => {
+      console.error(err instanceof Error ? err.message : err)
+      process.exitCode = 1
+    })
+    // The driver leaves the connection of a graph that never answered open, which keeps the process alive.
+    .finally(() => setTimeout(() => process.exit(), 1_000).unref())
 }
