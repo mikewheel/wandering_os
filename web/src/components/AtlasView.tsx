@@ -403,13 +403,14 @@ function AtlasMap({
         movedByHand = false
         easeToPopup(map, coords, height)
       }
-      // The popup has a new size, as when its thumbnail loads or the owner's buttons arrive.
+      // The popup or the map has a new size. The map stays where the reader has moved it since the popup opened.
+      // A popup grows when its thumbnail loads or the owner's buttons arrive.
       const fit = () => {
         const before = height
         height = sizePopup(map, shown)
-        if (height !== before) ease()
+        if (height !== before && !movedByHand) ease()
       }
-      // The map has a new size, as when a phone is turned. It stays where the reader has moved it since.
+      // The map changes its size when a phone is turned.
       const fitMap = () => {
         height = sizePopup(map, shown)
         if (!movedByHand) ease()

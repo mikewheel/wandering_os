@@ -249,7 +249,8 @@ test('a picture that is low by itself keeps its height, and a small one its size
   }
 })
 
-test('a picture that arrives after its popup has closed leaves the map where it is', async ({ page }) => {
+/** Serves a note, and a photo whose picture waits until the test calls the function returned. */
+async function mockLatePhoto(page: Page): Promise<() => void> {
   await mockSite(page, () => [
     { ...ofType('note'), eventId: 'note', coords: [-122.27, 37.8] },
     { ...ofType('photo'), eventId: 'late-photo', coords: [-122.43, 37.8], thumb: 'assets/late.jpg' },
@@ -260,6 +261,35 @@ test('a picture that arrives after its popup has closed leaves the map where it 
     await sent
     await route.fulfill({ contentType: 'image/svg+xml', body: picture([320, 240]) })
   })
+  return send
+}
+
+test('a picture that arrives after the reader has dragged the map leaves the map where it is', async ({ page }) => {
+  const send = await mockLatePhoto(page)
+  await page.goto(VISITOR_URL)
+  await rowOf(page, 'late-photo').click()
+  await expect(closeButton(page)).toBeFocused()
+  await mapAtRest(page)
+  const opened = await mapCenter(page)
+  const canvas = (await page.locator('.map-canvas').boundingBox())!
+  await page.mouse.move(canvas.x + 60, canvas.y + 300)
+  await page.mouse.down()
+  await page.mouse.move(canvas.x + 160, canvas.y + 300, { steps: 5 })
+  await page.mouse.up()
+  await mapAtRest(page)
+  const dragged = await mapCenter(page)
+  expect(dragged[0]).toBeLessThan(opened[0])
+
+  const heightOf = async () => (await popupOf(page).boundingBox())!.height
+  const before = await heightOf()
+  send()
+  await expect.poll(heightOf).toBeGreaterThan(before)
+  await mapAtRest(page)
+  expect(await mapCenter(page)).toEqual(dragged)
+})
+
+test('a picture that arrives after its popup has closed leaves the map where it is', async ({ page }) => {
+  const send = await mockLatePhoto(page)
   await page.goto(VISITOR_URL)
   await rowOf(page, 'late-photo').click()
   const late = (await popupOf(page).locator('.atlas-popup-thumb').elementHandle())!
