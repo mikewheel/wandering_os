@@ -149,7 +149,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
 | `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |
-| `tools` | Replay, publish, trace, token management, photo import, smoke test |
+| `tools` | Replay, publish, trace, token management, photo import, smoke test, diagram renders |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, the owner's list of hidden and held trips, deleting a trip, the question before publishing a held trip, edits and deletes of strays from their whole text, dialog focus, the owner's edit, move and delete rules against `services/shared`, trip time at the trip's UTC offset, the place picker, owner changes shown before the public page has them |

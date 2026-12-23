@@ -105,6 +105,10 @@ import-photos *ARGS:
 cost-report:
     tools/bin/cost-report.sh
 
+# Render docs/diagrams/src/*.mmd to docs/diagrams/*.svg, or only the diagrams named (--out <folder> writes elsewhere)
+diagrams *ARGS:
+    npx tsx tools/src/diagrams.ts "$@"
+
 # Build, install, launch on the connected iPhone
 flash CONFIG="Release":
     tools/flash.sh {{CONFIG}}
