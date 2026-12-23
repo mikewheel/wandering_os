@@ -815,6 +815,8 @@ button:disabled {
   display: grid;
   place-items: center;
   padding: 1rem;
+  /* The app's tab bar covers the end of its web view. */
+  padding-bottom: calc(1rem + var(--viewport-covered, 0px));
 }
 .composer {
   width: min(480px, 100%);
@@ -849,7 +851,7 @@ button:disabled {
      and a scroll that reaches its end stops there. The shell stops the page
      itself from scrolling while a dialog is open. */
   max-height: calc(100vh - 2rem);
-  max-height: calc(min(var(--viewport-height, 100dvh), 100dvh) - 2rem);
+  max-height: calc(min(var(--viewport-height, 100dvh), 100dvh) - var(--viewport-covered, 0px) - 2rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }

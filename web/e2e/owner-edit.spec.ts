@@ -544,6 +544,27 @@ test.describe('on a phone', () => {
     }
   })
 
+  test("owner mode: the edit dialog's buttons stay above the app's tab bar", async ({ page }) => {
+    // The app's tab bar floats over the end of its web view, and WebKit takes
+    // it off the root's clientHeight. No browser here has one.
+    const BAR_PX = 83
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.evaluate((bar) => {
+      Object.defineProperty(document.documentElement, 'clientHeight', { get: () => window.innerHeight - bar })
+    }, BAR_PX)
+
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit caption' })
+    await edit.evaluate((panel) => panel.scrollTo(0, panel.scrollHeight))
+    for (const name of ['Delete photo…', 'Save', 'Cancel']) {
+      const box = (await edit.getByRole('button', { name }).boundingBox())!
+      expect(box.y + box.height, name).toBeLessThanOrEqual(667 - BAR_PX)
+    }
+    // The backdrop still covers the page behind the bar.
+    expect(await edit.locator('..').boundingBox()).toEqual({ x: 0, y: 0, width: 375, height: 667 })
+  })
+
   test('owner mode: Delete in the edit dialog asks over it, and confirming closes both', async ({ page }) => {
     const sent = await mockProduce(page)
     await openCard(page, 3)

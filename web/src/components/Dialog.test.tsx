@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode, useRef, useState, type FormEvent } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog } from './Dialog'
 
 // Tests set styles on <html> as a page would. Unmount first, so that a dialog
@@ -508,39 +508,72 @@ describe('Dialog and the page behind it', () => {
     expect(root.style.getPropertyValue('overscroll-behavior')).toBe('contain')
   })
 
-  it('fits the backdrop to the visual viewport, which the phone keyboard shrinks', () => {
-    // A phone in portrait: the keyboard opens, and later the visible part of
-    // the page pans down under pinch zoom.
-    const viewport = Object.assign(new EventTarget(), {
-      offsetLeft: 0,
-      offsetTop: 0,
-      width: 375,
-      height: 667,
+  describe('in a browser with a visual viewport', () => {
+    // A phone in portrait. jsdom lays nothing out: `clientHeight` is 0 there.
+    const page = { clientHeight: 667 }
+    let viewport: EventTarget & Record<'offsetLeft' | 'offsetTop' | 'width' | 'height' | 'scale', number>
+
+    beforeEach(() => {
+      page.clientHeight = 667
+      viewport = Object.assign(new EventTarget(), {
+        offsetLeft: 0,
+        offsetTop: 0,
+        width: 375,
+        height: 667,
+        scale: 1,
+      })
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+      Object.defineProperty(root, 'clientHeight', { configurable: true, get: () => page.clientHeight })
     })
-    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
-    const removeListener = vi.spyOn(viewport, 'removeEventListener')
-    try {
-      openDialog()
+
+    afterEach(() => {
+      cleanup()
+      Reflect.deleteProperty(window, 'visualViewport')
+      Reflect.deleteProperty(root, 'clientHeight')
+    })
+
+    const change = (to: Partial<Record<'offsetLeft' | 'offsetTop' | 'width' | 'height' | 'scale', number>>) => {
+      const type = 'height' in to ? 'resize' : 'scroll'
+      Object.assign(viewport, to)
+      viewport.dispatchEvent(new Event(type))
+    }
+    const fitted = (...sides: string[]) => {
       const backdrop = screen.getByRole('dialog').parentElement!
-      const fitted = () =>
-        ['top', 'left', 'width', 'height'].map((side) =>
-          backdrop.style.getPropertyValue(`--viewport-${side}`),
-        )
-      expect(fitted()).toEqual(['0px', '0px', '375px', '667px'])
+      return sides.map((side) => backdrop.style.getPropertyValue(`--viewport-${side}`))
+    }
 
-      viewport.height = 351
-      viewport.dispatchEvent(new Event('resize'))
-      expect(fitted()).toEqual(['0px', '0px', '375px', '351px'])
+    it('fits the backdrop to what the phone keyboard and pinch zoom leave visible', () => {
+      const removeListener = vi.spyOn(viewport, 'removeEventListener')
+      openDialog()
+      expect(fitted('top', 'left', 'width', 'height')).toEqual(['0px', '0px', '375px', '667px'])
 
-      Object.assign(viewport, { offsetLeft: 40.5, offsetTop: 120, width: 187.5, height: 175.5 })
-      viewport.dispatchEvent(new Event('scroll'))
-      expect(fitted()).toEqual(['120px', '40.5px', '187.5px', '175.5px'])
+      change({ height: 351 })
+      expect(fitted('top', 'left', 'width', 'height')).toEqual(['0px', '0px', '375px', '351px'])
+
+      change({ width: 187.5, height: 175.5, scale: 2 })
+      change({ offsetLeft: 40.5, offsetTop: 120 })
+      expect(fitted('top', 'left', 'width', 'height')).toEqual(['120px', '40.5px', '187.5px', '175.5px'])
 
       fireEvent.click(cancel())
       expect(removeListener.mock.calls.map(([type]) => type).sort()).toEqual(['resize', 'scroll'])
-    } finally {
-      Reflect.deleteProperty(window, 'visualViewport')
-    }
+    })
+
+    it("keeps clear of the app's tab bar, which covers the end of its web view", () => {
+      // The Blog tab: the web view is 758 px high, the bar covers the last 83,
+      // and only the root's clientHeight leaves them out.
+      page.clientHeight = 675
+      viewport.height = 758
+      openDialog()
+      expect(fitted('height', 'covered')).toEqual(['758px', '83px'])
+
+      // The keyboard covers the bar.
+      change({ height: 420 })
+      expect(fitted('height', 'covered')).toEqual(['420px', '0px'])
+
+      // Under a pinch zoom the bar takes fewer of the page's pixels.
+      change({ height: 379, scale: 2 })
+      expect(fitted('height', 'covered')).toEqual(['379px', '41.5px'])
+    })
   })
 
   it('leaves the backdrop to the window where the browser has no visual viewport', () => {

@@ -154,6 +154,10 @@ export function Dialog({
       backdrop.style.setProperty('--viewport-left', `${viewport.offsetLeft}px`)
       backdrop.style.setProperty('--viewport-width', `${viewport.width}px`)
       backdrop.style.setProperty('--viewport-height', `${viewport.height}px`)
+      // The app's tab bar floats over the end of its web view. Of the heights
+      // WebKit gives the page, only the root's clientHeight leaves it out.
+      const uncovered = document.documentElement.clientHeight / viewport.scale
+      backdrop.style.setProperty('--viewport-covered', `${Math.max(0, viewport.height - uncovered)}px`)
     }
     fit()
     viewport.addEventListener('resize', fit)
