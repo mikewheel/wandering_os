@@ -330,6 +330,9 @@ test('a hidden trip: the owner deletes it from its page, which then links to the
   await expect(home).toHaveAttribute('href', '/?api=%2Fmock-api')
   await expect(page.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
   await expect(page.getByTestId('republish-status')).toHaveCount(0)
+  // The hint to reload goes, as a reload finds nothing.
+  await expect(page.getByRole('alert')).toContainText("Couldn't load")
+  await expect(page.getByRole('alert')).not.toContainText('Reload the page')
   expect(calls).toEqual([
     LOOKUP_CALL,
     {
@@ -345,6 +348,8 @@ test('a hidden trip: the owner deletes it from its page, which then links to the
   await page.goto(OWNER_PAGE)
   await expect(deleted).toHaveText('This trip was deleted. Go to the homepage')
   await expect(page.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
+  await expect(page.getByRole('alert')).toContainText("Couldn't load")
+  await expect(page.getByRole('alert')).not.toContainText('Reload the page')
 })
 
 test.describe('on a phone', () => {

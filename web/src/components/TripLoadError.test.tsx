@@ -10,6 +10,7 @@ import { TripLoadError } from './TripLoadError'
 const API = 'https://api.example.com'
 const TRIP = 'sf-jul-2026'
 const FAILURE = `Couldn't load “trips/${TRIP}” — HTTP 403 for /trips/${TRIP}/data.json`
+const HINT = 'Reload the page to try again, or see all trips.'
 const OWNER_TEXT =
   'If you unpublished this trip, Re-publish brings it back. It also publishes a trip that has no page yet.'
 const WAITING = 'Re-publish accepted. The trip shows here as soon as its page is ready.'
@@ -95,7 +96,7 @@ afterEach(() => {
 function renderScreen({ token = null, apiBase = API }: { token?: string | null; apiBase?: string } = {}) {
   if (token) localStorage.setItem(OWNER_TOKEN_KEY, token)
   return render(
-    <TripLoadError tripId={TRIP} apiBase={apiBase} reload={reload}>
+    <TripLoadError tripId={TRIP} apiBase={apiBase} reload={reload} hint={<p>{HINT}</p>}>
       <p>{FAILURE}</p>
     </TripLoadError>,
   )
@@ -109,6 +110,8 @@ async function renderOwnerScreen() {
 }
 
 const buttonNames = () => screen.getAllByRole('button').map((b) => b.textContent)
+/** What went wrong, and the hint to reload while the screen has one. */
+const alertText = () => screen.getByRole('alert').textContent
 const republish = () => screen.getByRole('button', { name: 'Re-publish' })
 const waitStatus = () => screen.getByTestId('republish-status')
 const publishCalls = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/publish'))
@@ -137,10 +140,10 @@ async function publishNow() {
 }
 
 describe('TripLoadError for a visitor without a token', () => {
-  it('shows the failure as an alert, with the gear and nothing else of owner mode', () => {
+  it('shows the failure and the hint as an alert, with the gear and nothing else of owner mode', () => {
     renderScreen()
 
-    expect(screen.getByRole('alert').textContent).toContain(FAILURE)
+    expect(alertText()).toBe(FAILURE + HINT)
     expect(buttonNames()).toEqual(['⚙'])
     expect(screen.getByRole('button', { name: 'Owner mode' })).toBeTruthy()
     expect(screen.queryByText(/Re-publish/)).toBeNull()
@@ -150,7 +153,7 @@ describe('TripLoadError for a visitor without a token', () => {
   it('shows nothing of owner mode but the gear on a page with no API address', () => {
     renderScreen({ apiBase: '' })
 
-    expect(screen.getByRole('alert').textContent).toContain(FAILURE)
+    expect(alertText()).toBe(FAILURE + HINT)
     expect(buttonNames()).toEqual(['⚙'])
     expect(screen.queryByText(/Re-publish|unpublished|API address/)).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
@@ -174,9 +177,8 @@ describe('TripLoadError for the owner, with an API base', () => {
   it('says what the owner can do and offers Re-publish, without Unpublish', async () => {
     await renderOwnerScreen()
 
-    expect(screen.getByRole('alert').textContent).toContain(FAILURE)
+    expect(alertText()).toBe(FAILURE + HINT)
     expect(screen.getByText(OWNER_TEXT)).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).not.toContain(OWNER_TEXT)
     expect(buttonNames()).toEqual(['⚙', 'Re-publish', 'Delete trip…'])
     expect(waitStatus().getAttribute('role')).toBe('status')
     expect(waitStatus().textContent).toBe('')
@@ -512,15 +514,25 @@ describe('TripLoadError: what the API says about the trip', () => {
     const deletedAnswer = () => new Response('{"error":"this trip was deleted"}', { status: 410 })
     const GONE = 'This trip was deleted. Go to the homepage'
 
-    it('says so in place of Re-publish, with a link to the homepage', async () => {
+    it('says so in place of Re-publish and the hint to reload, with a link to the homepage', async () => {
       tripLookup.mockImplementation(async () => deletedAnswer())
       await renderOwnerScreen()
 
-      expect(screen.getByRole('alert').textContent).toContain(FAILURE)
+      expect(alertText()).toBe(FAILURE)
       expect(screen.getByRole('status').textContent).toBe(GONE)
       expect(screen.getByRole('link', { name: 'Go to the homepage' }).getAttribute('href')).toBe('/')
       expect(screen.queryByText(OWNER_TEXT)).toBeNull()
       expect(buttonNames()).toEqual(['⚙'])
+    })
+
+    it('gives the hint back when the owner signs out, as a visitor sees no line about the delete', async () => {
+      tripLookup.mockImplementation(async () => deletedAnswer())
+      await renderOwnerScreen()
+      fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+      expect(screen.queryByText(/deleted/)).toBeNull()
+      expect(alertText()).toBe(FAILURE + HINT)
     })
 
     it('waits for a question that is open when the answer arrives', async () => {
@@ -546,10 +558,11 @@ describe('TripLoadError: what the API says about the trip', () => {
     expect(screen.getByText('To delete this trip, end it on the phone first.')).toBeTruthy()
   })
 
-  it('deletes a trip that has ended, and says so in place of Re-publish and the wait', async () => {
+  it('deletes a trip that has ended, and says so in place of Re-publish, the wait and the hint to reload', async () => {
     await renderOwnerScreen()
     await publishNow()
     expect(waitStatus().textContent).toBe(WAITING)
+    expect(alertText()).toBe(FAILURE + HINT)
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
     const dialog = screen.getByRole('alertdialog', { name: 'Delete SF · Jul 2026?' })
@@ -565,6 +578,7 @@ describe('TripLoadError: what the API says about the trip', () => {
     )
     expect(screen.queryByText(OWNER_TEXT)).toBeNull()
     expect(screen.queryByTestId('republish-status')).toBeNull()
+    expect(alertText()).toBe(FAILURE)
     expect(buttonNames()).toEqual(['⚙'])
     // the looks for the trip stop
     await advance(10 * 60_000)

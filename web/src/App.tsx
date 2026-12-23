@@ -405,16 +405,6 @@ export default function App() {
       <>
         <p className="kicker">Wandering OS</p>
         <p>{error}</p>
-        {tripId === null ? (
-          <p className="load-hint">
-            Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
-            <a href="?trip=fixtures/sf-live">the live fixture</a>.
-          </p>
-        ) : (
-          <p className="load-hint">
-            Reload the page to try again, or see <a href={import.meta.env.BASE_URL}>all trips</a>.
-          </p>
-        )}
       </>
     )
     // A trip page offers owner mode here: after Unpublish this is the trip's own page.
@@ -431,7 +421,16 @@ export default function App() {
       return (
         <>
           {announcer}
-          <TripLoadError tripId={tripId} apiBase={config.apiBase} reload={reload}>
+          <TripLoadError
+            tripId={tripId}
+            apiBase={config.apiBase}
+            reload={reload}
+            hint={
+              <p className="load-hint">
+                Reload the page to try again, or see <a href={import.meta.env.BASE_URL}>all trips</a>.
+              </p>
+            }
+          >
             {failure}
           </TripLoadError>
         </>
@@ -440,6 +439,10 @@ export default function App() {
     return (
       <div className="load-state" role="alert">
         {failure}
+        <p className="load-hint">
+          Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
+          <a href="?trip=fixtures/sf-live">the live fixture</a>.
+        </p>
       </div>
     )
   }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { formatTripDates } from '../lib/format'
 import { OwnerRequestError, publishBody, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
@@ -23,6 +23,8 @@ export interface TripLoadErrorProps {
   reload: () => Promise<() => void>
   /** What went wrong, as the page words it for any trip that fails to load. */
   children: ReactNode
+  /** What the reader can try next, such as a reload. It goes once the owner's part says that the trip was deleted. */
+  hint?: ReactNode
 }
 
 /**
@@ -50,7 +52,8 @@ export interface TripLoadErrorProps {
  *   saying to end it on the phone first. After a delete the screen says so
  *   in place of Re-publish, stops looking for the trip, and ignores a look
  *   that still finds it. A 410 says the trip was deleted before, and the
- *   screen says that in place of everything the owner could do.
+ *   screen says that in place of everything the owner could do. Both leave
+ *   out `hint`, as a reload finds no trip, and link to the homepage.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on
@@ -59,8 +62,10 @@ export interface TripLoadErrorProps {
  * load, on a network error for example. web/README.md says how to finish a
  * takedown that stopped halfway.
  */
-export function TripLoadError({ tripId, apiBase, reload, children }: TripLoadErrorProps) {
+export function TripLoadError({ tripId, apiBase, reload, children, hint }: TripLoadErrorProps) {
   const [token, setToken] = useState<string | null>(() => loadOwnerToken())
+  // The owner's part of the screen says that the trip was deleted.
+  const [tripDeleted, setTripDeleted] = useState(false)
   const onToken = (t: string | null) => {
     storeOwnerToken(t)
     setToken(t)
@@ -78,10 +83,17 @@ export function TripLoadError({ tripId, apiBase, reload, children }: TripLoadErr
       <div className="load-state">
         <div className="load-error-text" role="alert">
           {children}
+          {!tripDeleted && hint}
         </div>
         {token &&
           (apiBase ? (
-            <OwnerRepublish tripId={tripId} apiBase={apiBase} token={token} reload={reload} />
+            <OwnerRepublish
+              tripId={tripId}
+              apiBase={apiBase}
+              token={token}
+              reload={reload}
+              onTripDeleted={setTripDeleted}
+            />
           ) : (
             <p className="load-error-owner">
               If you unpublished this trip, Re-publish brings it back. This page has no API address
@@ -98,10 +110,12 @@ interface OwnerRepublishProps {
   apiBase: string
   token: string
   reload: () => Promise<() => void>
+  /** Hears true once the trip is known to be deleted, and false when that no longer holds or this part leaves. */
+  onTripDeleted: (deleted: boolean) => void
 }
 
 /** Re-publish, then the wait for the trip, told in a polite status line; and Delete for a trip that has ended. */
-function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps) {
+function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: OwnerRepublishProps) {
   // The trip as the API has it: undefined until it answers, null when the request fails.
   const [trip, setTrip] = useState<OwnerTrip | null | undefined>(undefined)
   // The API answered that the trip was deleted.
@@ -138,6 +152,14 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
       stopped = true
     }
   }, [apiBase, token, tripId])
+
+  // A layout effect, so that the hint to reload and the line about the delete change in one paint.
+  const tripDeleted = gone || deleted
+  useLayoutEffect(() => {
+    if (!tripDeleted) return
+    onTripDeleted(true)
+    return () => onTripDeleted(false)
+  }, [tripDeleted, onTripDeleted])
 
   useEffect(() => {
     if (wait !== 'waiting') return

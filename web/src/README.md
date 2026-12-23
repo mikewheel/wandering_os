@@ -65,6 +65,8 @@ A delete accepted from `TripAdminActions` (`onDeleted`) ends the wait and hides 
 
 When `requestTrip` answers 410, a line that the trip was deleted and a link to the homepage (`HomeLink`) replace `TripAdminActions` and everything around it.
 
+`App` passes the line that suggests a reload as `hint`, apart from the error. `TripLoadError` leaves it out after a delete and after a 410 (`onTripDeleted`), and shows it again when the owner signs out.
+
 ## The owner's trip list on the homepage
 
 `AtlasView` keeps the owner token, as `Viewer` does. With a token and an API base it renders `OwnerTripList` ([components/OwnerTripList.tsx](components/OwnerTripList.tsx)) between the map and the side panel, keyed by the token, so a new token starts a new list.

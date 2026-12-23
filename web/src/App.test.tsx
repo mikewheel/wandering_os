@@ -67,6 +67,8 @@ const site = {
   held: null as Promise<TripData> | null,
   /** The trip as the API has it, for the owner's screen of a trip that fails to load. */
   ownerTrip: null as OwnerTrip | null,
+  /** The id of a trip that the API says was deleted. */
+  deletedTrip: null as string | null,
   /** The API answers the next event it gets only once this resolves. */
   heldEvent: null as Promise<void> | null,
 }
@@ -85,6 +87,9 @@ const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
   if (url === `${location.origin}/mock-api/v1/produce`) {
     await site.heldEvent
     return json(202, { duplicate: false })
+  }
+  if (site.deletedTrip && url === `${location.origin}/mock-api/v1/trips/${site.deletedTrip}`) {
+    return json(410, { error: 'this trip was deleted' })
   }
   if (site.ownerTrip) {
     const trip = `${location.origin}/mock-api/v1/trips/${site.ownerTrip.tripId}`
@@ -123,6 +128,7 @@ beforeEach(() => {
   site.failing = false
   site.held = null
   site.ownerTrip = null
+  site.deletedTrip = null
   site.heldEvent = null
 })
 afterEach(() => {
@@ -446,7 +452,7 @@ describe('a trip that fails to load', () => {
     render(<App />)
     await advance(0)
     const alert = screen.getByRole('alert')
-    const links = within(alert).getAllByRole('link').map((a) => a.getAttribute('href'))
+    const links = within(alert).queryAllByRole('link').map((a) => a.getAttribute('href'))
     return { text: alert.textContent, links }
   }
 
@@ -455,6 +461,14 @@ describe('a trip that fails to load', () => {
     expect(text).toContain('Couldn\'t load “trips/no-such-trip”')
     expect(text).toContain('Reload the page to try again, or see all trips.')
     expect(links).toEqual(['/'])
+  })
+
+  it('offers no reload to an owner whom the API tells that the trip was deleted', async () => {
+    site.deletedTrip = 'no-such-trip'
+    const { text, links } = await openMissing('/trips/no-such-trip/?api=/mock-api')
+    expect(text).toBe('Wandering OSCouldn\'t load “trips/no-such-trip” — HTTP 404 for /trips/no-such-trip/data.json')
+    expect(links).toEqual([])
+    expect(screen.getByText(/^This trip was deleted\./)).toBeTruthy()
   })
 
   it('points to the sample trips on any other path', async () => {
