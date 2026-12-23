@@ -48,7 +48,6 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Privacy and security
 
 1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
-2. **MCP tells friends that a privacy zone hides a place** · Claude. `get_event` and the counts of `get_trip` keep the graph's `Geo` label of an event whose coordinates a zone removed, so a friend or an anonymous caller can tell that a zone hides where it was. The coordinates stay out. Events outside the trips no longer show it. Finished when an event of a trip loses the label with its coordinates in both answers, with a test.
 
 ## Live pages
 
@@ -150,6 +149,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · MCP leaves out the altitude and accuracy of an event inside a privacy zone. Before, `get_event` gave them out beside the empty place or the decoy
 - 2026-12-23 · Of the events outside every trip, MCP shows friends the stray captures that the homepage shows, and as much of each. Before, it also gave out a location
 - 2026-12-23 · In MCP a timeline neither loses nor repeats an event between two pages, a route keeps its last point, and a query of the owner returns nothing of a trip that is deleted while it runs
 - 2026-12-23 · MCP and the trips API read trips and deletes from the ledger through one reader, and the smoke test after a deploy fails when MCP does not return its event
