@@ -21,8 +21,10 @@ each service, and every view reads them through SwiftUI's `@Environment`. During
 - `ConnectivityMonitor` starts watching the network.
 - `InboxService` starts its polling timer.
 
-[App/AppDelegate.swift](BasicEventProducer/App/AppDelegate.swift) receives iOS's wake-up when the uploads of a closed app finish, and passes
-it to `AttachmentUploader`.
+[App/AppDelegate.swift](BasicEventProducer/App/AppDelegate.swift) runs at every launch, also when iOS launches the app in the background and no
+view appears. It starts location tracking again when the app stopped during a trip with tracking on
+([Tracking after a relaunch](#tracking-after-a-relaunch)). It also receives iOS's wake-up when the uploads of a closed app finish, and passes it
+to `AttachmentUploader`.
 
 [App/RootView.swift](BasicEventProducer/App/RootView.swift) then shows five tabs. Each time the app comes to the foreground, it
 resends what is due, syncs privacy zones, polls for replies and asks the server about the active trip.
@@ -172,7 +174,7 @@ The edit sheet ([EditEventSheet.swift](BasicEventProducer/Features/Outbox/EditEv
   that time show only after a later rebuild or the final "Re-publish". Fixes can still arrive after the marker in two cases:
   - fixes whose send failed go out again after their backoff;
   - with auto-send off, the fixes stay `pending` until you send them, while `trip_end` goes out at once.
-- Tracking switched on with no trip active runs until you switch it off.
+- Tracking switched on with no trip active runs until you switch it off or the app stops.
 - The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
 
 The pause, resume and end markers are saved at the tap with the tap's time, and carry the phone's place when one can be had. Every place a
@@ -193,6 +195,34 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
   capture with "Include Location" or "I'm staying here" takes over the request meanwhile (`LocationService` serves one request at a time).
 - "I'm staying here" asks again when a marker or the End sheet takes over its request, so the lodging zone still gets its fix. When it gets
   none, an alert says that no zone was created.
+
+### Tracking after a relaunch
+
+`LocationStreamEngine` stores whether tracking is on. When the app stopped with tracking on, the next launch decides:
+
+| At the launch | Tracking |
+| --- | --- |
+| A trip is under way | Goes on, also if it was switched on before the trip started |
+| The trip is paused | Off. Resuming the trip starts it again |
+| No trip is under way | Off |
+| The app may no longer use the location | Off, and the Location screen says why |
+| The privacy zones stored on the phone cannot be read | Off, and the Location screen says why |
+
+After a launch that left it off, tracking stays off until you switch it on or resume the trip, whatever changes in the meantime.
+
+| What stopped the app | What launches it |
+| --- | --- |
+| A swipe in the app switcher, or a restart of the phone | You, by opening it. Nothing is recorded until then |
+| iOS, for example for memory, or a crash | iOS, in the background, for the next position |
+
+- Every launch begins a new tracking session with its own `streamSessionId`. The trip's page joins the last position before the gap and the
+  first one after it with a straight line.
+- A session begins with a position at most 60 s old. CoreLocation can first hand over the last one it knew, from before the app was closed.
+- When iOS has no answer on the location permission, for example because "Allow Once" has run out, the launch asks for it.
+- When the privacy zones stored on the phone cannot be read, for example because an older version of the app was installed, the switch and
+  "Resume" leave tracking off too, until a sync has brought every zone from the server.
+- A launch that starts tracking also asks the server about the trip, and the app asks again when the network returns. Once the server answers
+  that the trip was deleted on the website, tracking stops and the phone sends nothing more of it.
 
 ### Deleting a trip
 
@@ -238,7 +268,7 @@ owner released or deleted a trip on the website.
 
 | Trip | Asked |
 | --- | --- |
-| The active trip | When the app comes to the foreground, when the Blog tab opens, and on the Blog tab's pull to refresh |
+| The active trip | When the app comes to the foreground, when a launch starts tracking again, when the network returns during tracking, when the Blog tab opens, and on the Blog tab's pull to refresh |
 | Each other trip with events on the phone | When the Outbox opens, once per launch |
 
 | Answer | On the phone |
@@ -326,7 +356,7 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | `POST <produce URL>`, multipart part `events` (JSON array), no file parts | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
-| `GET …/v1/trips/<tripId>` | On foreground, when the Blog tab opens or refreshes, and once per launch for each other trip in the Outbox | Learn whether the owner released or deleted the trip on the website |
+| `GET …/v1/trips/<tripId>` | On foreground, when a launch starts tracking again, when the network returns during tracking, when the Blog tab opens or refreshes, and once per launch for each other trip in the Outbox | Learn whether the owner released or deleted the trip on the website |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
 
@@ -427,7 +457,7 @@ During a trip started with Publish while live off, the Blog tab opens the home p
 server reports that the owner released it on the website.
 
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
-`Application Support/inbox.json`. Settings, trips and zones are in `UserDefaults`.
+`Application Support/inbox.json`. Settings, trips, zones and whether tracking is on are in `UserDefaults`.
 
 When you add a property to `Event`, make it optional or give it a default, so existing stores still open. `EventType` raw values are stored with
 each event and must stay the same.
@@ -470,7 +500,7 @@ runtimes or none.
 | Files over 4 MiB: upload links, progress, cancelling | `LargeAttachmentTests` |
 | Edits, deletions | `EventRevisionTests`, `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
-| Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
+| Location | `LocationServiceTests`, `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, and what a launch does with it) |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxScreenTests` (deleting an unsent event with a swipe, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |

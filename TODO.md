@@ -40,9 +40,9 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158, 159 and 161 list;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that each pull request lists;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity;
-   - `just flash` with the app changes that have merged since, with the checks that pull request 153 lists.
+   - `just flash` with the app changes that have merged since, with the checks that each pull request lists.
 
    Finished when they pass and the three test trips are deleted.
 
@@ -58,13 +58,48 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
-3. **Tracking stays off after the app is closed during a trip** · Claude. Swiping the app closed, a restart of the phone, or iOS ending the app stops location tracking, and the next launch leaves it off: only the "Track location" switch and Resume start it (LocationStreamEngine.swift). The trip's line then has a gap until someone notices. Finished when a launch during an active, unpaused trip starts tracking again if it was on, with a test, and iOS may relaunch the app in the background for it.
-4. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
+3. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
    - `@bot`'s replies about a deleted trip stay in the Inbox;
    - after Cancel on the swipe-delete of a trip's only unsent event, the trip's section stays in the Outbox without a row until the list refreshes;
    - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
    - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
    - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
+4. **Places while the phone cannot read its privacy zones** · Claude. When the list of zones stored on the phone cannot be read, tracking waits until a sync has brought them back. A single location, the place attached to a note or a photo and the trip's markers do not wait: they are sent with no zone applied, and the Privacy zones screen says "No zones yet". Finished when they leave the place out until the zones are back and the screen says why, with a test.
+5. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
+
+   Background:
+   - **Recorded positions** make the trip's line. iOS pauses them by itself while the phone is at rest and goes on when it moves, which saves battery without camping.
+   - **Camping** waits for iOS to report a move of 500 metres or more, which costs next to no battery. The app also listens for walking and driving, but iOS passes that on only while the app is awake.
+   - **The question after a night's stay** offers a privacy zone around the place, so that positions at a hotel or at a friend's home never leave the phone. It needs a camp of more than six hours.
+
+   Options:
+   1. **Remove camping.** The pause that iOS makes stays, and the question comes after a night without movement.
+      - Pros: the line goes on with the first metres after a stop, as it does now; the question works; less code.
+      - Cons: a long rest may use more battery than camping would. Nobody has measured it.
+   2. **Make camping last.** The app ignores the position that iOS sends at the start.
+      - Pros: the least battery at every stop; the question works.
+      - Cons: after each stop of five minutes the line can lack the next 500 metres.
+   3. **Camp only after an hour of rest.**
+      - Pros: a night costs next to no battery, and the line stays whole after a short stop; the question works.
+      - Cons: after a long rest the line can still lack the first 500 metres; two ways to wait have to be kept working.
+
+   Recommended: option 1, because iOS already pauses at rest and a whole line is what a trip is recorded for. The battery use on your next trip shows whether that is enough.
+
+6. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
+
+   Background:
+   - **Tracking** goes on while other apps are in front, and iOS starts the app again when it has ended the app itself. After a swipe in the app switcher it waits until you open the app.
+   - **A notification** can be planned ahead: iOS shows it at its time, also when the app no longer runs. The app has to ask once for the permission to send notifications.
+
+   Options:
+   1. **A notification ten minutes after a swipe.** While it tracks, the app keeps moving a planned "Tracking has stopped. Open the app to go on." ten minutes ahead, and takes it back when the phone comes to rest.
+      - Pros: a gap stays short.
+      - Cons: one more permission; a swipe while the phone is at rest still goes unnoticed.
+   2. **Leave it.**
+      - Pros: nothing to build, and no notification that could come by mistake.
+      - Cons: a gap lasts until you happen to open the app.
+
+   Recommended: option 1, because a swipe is easy to make and a missed part of the line cannot be recorded later.
 
 ## Backfill past places
 
@@ -76,10 +111,8 @@ Open work in priority order: sections first, then items within each section. Eac
 1. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
 2. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
 3. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
-4. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
-5. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`. After an edit of a deleted event's time or place, its page and MCP can also show a stay around it, or leave out one that remains, until the graph has the delete. Finished when the page follows the ledger while the graph is paused, and the API stores an event's capture time with its delete, with tests.
-6. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
-7. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
+4. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
+5. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
    - the gear's Re-publish asks nothing on a page that was loaded before the trip was hidden elsewhere, so one tap publishes it again;
    - after Delete trip… in the gear, the page behind it still offers to edit the trip's cards, and a change that was waiting ends in the advice to Re-publish;
    - Enter held down on a confirm button counts again with each repeat, so a press that came too early still confirms;
@@ -97,13 +130,6 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Look and feel
 
 1. **Polish the UI** · Decide. Candidates and where the code is: [UI_POLISH.md](docs/plans/UI_POLISH.md).
-2. **Small faults of the website on a phone** · Claude. Finished when each is fixed, with a test where one can catch it:
-   - in the owner's popup of a stray capture the basemap menu covers the first line of the text, and a popup taller than the map loses its top on a small phone;
-   - in the edit dialog, the Time field is 21 px wider than its column on iOS;
-   - the map credit stays open over the edit dialog's small map until a drag folds it;
-   - "Use two fingers to move the map" covers a correct two-finger drag when the second finger lands a moment late;
-   - the arrows above the iPhone's keyboard leave an open dialog and reach the page's basemap menu;
-   - an arrow key pressed within about a tenth of a second after a trip page draws is lost, on a computer too.
 
 ## Claude and MCP
 
@@ -153,6 +179,13 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · Location tracking starts again when the app opens during a trip after it was closed, the phone restarted or iOS ended it. When iOS ended the app, iOS also starts it again for the next move
+- 2026-12-23 · A reply of `@bot` about a question or trip you deleted no longer comes back when the app is installed anew, and the bot leaves a question unanswered that you deleted before its turn
+- 2026-12-23 · A page shows an edit or delete that the graph does not have yet, also while the graph is paused, and a publish no longer puts an old time or place back
+- 2026-12-23 · A page that is built while the graph is paused takes about ten seconds instead of two minutes: a publish gives up on the graph after five to eight seconds, and it reads the archived events twenty-five at a time
+- 2026-12-23 · On a phone the whole popup of a stray capture shows on the homepage's map, with Edit and Delete in view and the basemap menu clear of it, and a tap in the list brings the map onto the screen
+- 2026-12-23 · In the website's edit dialog on an iPhone the Time field keeps to its column, the map credit starts folded, "Use two fingers" no longer covers a correct gesture, and the arrows above the keyboard stay in the dialog
+- 2026-12-23 · The arrow keys move through a trip page's events as soon as the page shows
 - 2026-12-23 · An email arrives when a publish from the website or the app has failed three times and Lambda gives up on it. Before, only the function's log showed it
 - 2026-12-23 · The tests that run against a Neo4j of your own remove what they wrote, so a second run on the same graph passes, and the tests against a container have two minutes each, also on a busy machine
 - 2026-12-23 · The alarm on failing page rebuilds also fires when the live-publisher does not start, as after a deploy with a broken bundle, or runs out of memory, and the dashboard lists such runs of every function

@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   type ReactNode,
   type RefObject,
@@ -31,6 +32,9 @@ const openPanels: HTMLElement[] = []
 /** The inline styles of `<html>` from before the first open dialog locked the page. */
 let unlockedPage: { overflow: string; gutter: string; overscroll: string } | null = null
 
+/** The children of `<body>` that the open dialogs have made inert. */
+const madeInert = new Set<Element>()
+
 /**
  * Registers an open dialog and returns the function that unregisters it.
  * The first dialog to open locks the page behind, and the last to close
@@ -41,10 +45,30 @@ let unlockedPage: { overflow: string; gutter: string; overscroll: string } | nul
 function registerOpen(panel: HTMLElement): () => void {
   if (openPanels.length === 0) lockPage()
   openPanels.push(panel)
+  updateInert()
   return () => {
     const at = openPanels.lastIndexOf(panel)
     if (at !== -1) openPanels.splice(at, 1)
     if (openPanels.length === 0) unlockPage()
+    updateInert()
+  }
+}
+
+/**
+ * Makes everything behind the dialog on top `inert`: the page, and a dialog
+ * under another one. Nothing in there takes focus or shows to a screen
+ * reader. The arrows above the iPhone's keyboard, which move focus without a
+ * key press, then stay in the dialog.
+ */
+function updateInert(): void {
+  for (const el of madeInert) el.removeAttribute('inert')
+  madeInert.clear()
+  const top = openPanels.at(-1)
+  if (!top) return
+  for (const el of document.body.children) {
+    if (el.contains(top) || el.hasAttribute('inert')) continue
+    el.setAttribute('inert', '')
+    madeInert.add(el)
   }
 }
 
@@ -92,6 +116,8 @@ function unlockPage(): void {
  * - Escape calls `onClose`, unless `busy` is set.
  * - A dialog can open another, such as a confirmation over a form. Tab and
  *   Escape act on the one that opened last.
+ * - What lies behind the dialog on top is `inert` until it closes: the page,
+ *   and a dialog that opened another. Nothing there takes focus.
  * - The page behind does not scroll or bounce while any dialog is open.
  * - While `busy` disables the focused control, focus waits on the panel, so
  *   key presses keep reaching the dialog, and returns to the control after.
@@ -122,25 +148,29 @@ export function Dialog({
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
-  // Focus in on open, back to the opener on close.
-  useEffect(() => {
+  // Focus moves in, and then what lies behind is locked, the opener included.
+  // As a layout effect this holds from the first paint of the dialog until the
+  // update that takes it away. A passive effect runs after the paint, so a tap
+  // on the page just after the dialog has gone would do nothing.
+  const openerRef = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel) return
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     ;(initialFocus?.current ?? tabbableIn(panel)[0] ?? panel).focus()
-    return () => {
-      if (opener?.isConnected) opener.focus()
-    }
+    return registerOpen(panel)
     // Runs once per mount: the opener is whatever had focus at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Locks the page while any dialog is open, and tells the key handler below
-  // which dialog is on top.
-  useEffect(() => {
-    const panel = panelRef.current
-    return panel ? registerOpen(panel) : undefined
-  }, [])
+  // Focus goes back to the opener. This waits until the closed dialogs have
+  // left the page, so that an opener inside one of them is passed over.
+  useEffect(
+    () => () => {
+      if (openerRef.current?.isConnected) openerRef.current.focus()
+    },
+    [],
+  )
 
   // The backdrop covers the visible part of the page. On a phone the keyboard
   // and pinch zoom shrink it, which 100dvh does not follow, so the panel would

@@ -219,6 +219,49 @@ describe('idempotency (PRD §5.4 step 4) + produce-repair', () => {
     expect(produced).toBe(true)
   })
 
+  it('finds the row that an overlapping request has only just written', async () => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) throw conditionalFailure()
+      return {}
+    })
+    // a replica that lags behind answers a read without ConsistentRead
+    ddbMock.on(GetCommand).callsFake((input) =>
+      input.ConsistentRead ? { Item: { status: 'produced', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' } } : {},
+    )
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
+    const result = await createProduceHandler(deps)(post(body))
+    expect(parseBody(result)).toMatchObject({ duplicate: true, seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' })
+    expect(sent).toHaveLength(0)
+  })
+
+  describe('a v0.1.0 event repeated after another trip became the active one', () => {
+    const EVENT_ID = 'e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c'
+    const repeatOf = async (row: Record<string, unknown>) => {
+      ddbMock.on(PutCommand).callsFake((input) => {
+        if ((input.Item?.pk as string)?.startsWith('EV#')) throw conditionalFailure()
+        return {}
+      })
+      ddbMock.on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'ACTIVE', sk: 'TRIP' } }).resolves({ Item: { tripId: 'trip-b' } })
+      ddbMock
+        .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${EVENT_ID}`, sk: 'META' } })
+        .resolves({ Item: { status: 'received', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV', ...row } })
+      const { deps, sent } = makeDeps()
+      const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
+      expect((await createProduceHandler(deps)(post(body))).statusCode).toBe(202)
+      return sent[0]![0]!.tripId
+    }
+
+    // a delete is filed under the trip in the ledger row, so the event has to be sent under it too
+    it('is sent under the trip of its first attempt', async () => {
+      expect(await repeatOf({ tripId: 'trip-a' })).toBe('trip-a')
+    })
+
+    it('stays outside every trip when no trip was active then', async () => {
+      expect(await repeatOf({ tripId: null })).toBeNull()
+    })
+  })
+
   it('marks fresh events produced after the send', async () => {
     const { deps } = makeDeps()
     const handler = createProduceHandler(deps)

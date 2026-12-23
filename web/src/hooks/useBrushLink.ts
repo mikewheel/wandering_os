@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, type RefObject } from 'react'
 import {
   brushReducer,
   initialBrush,
@@ -77,8 +77,10 @@ export function useBrushLink(
   // Writer: keyboard card nav (←/→, Home/End) — anywhere except form fields,
   // the scrubber, which is its own writer, and voice note and video players,
   // whose arrow keys seek; and never while a modal dialog is open, wherever
-  // focus is.
-  useEffect(() => {
+  // focus is. A layout effect, so that the page listens by the time it is
+  // drawn: the other effects of a trip page run after that, and the one that
+  // builds the map runs first and takes a while.
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
       if (document.querySelector('[aria-modal="true"]')) return

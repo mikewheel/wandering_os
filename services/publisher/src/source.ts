@@ -3,28 +3,30 @@ import {
   deletedFixTimesIn,
   envelopeSchema,
   geoOf,
-  haversineMeters,
   holdsDeletedFix,
   stayWindowOf,
+  type CanonicalType,
   type Envelope,
   type GraphClient,
   type Logger,
 } from '@wos/shared'
+import { byCapture, project, type TripRow } from './projection.js'
 import { PUBLISHED_EVENT_TYPES, type PublishedEventType } from './schema.js'
 
-/**
- * A trip, as the publisher needs it — provider-agnostic so the same core
- * publishes from the graph (primary) or straight from the S3 archive
- * (fallback): publishing never *requires* the graph to be up (PRD §9.2,
- * §16.7 #5).
- */
-export interface TrackFix {
-  /** eventId, so a deleted fix can be taken off the route */
-  id?: string
-  lat: number
-  lon: number
+/** What the overlay of edits and deletes (revisions.ts) needs of any event of a trip. */
+export interface TripEvent {
+  id: string
+  type: CanonicalType
   /** epoch ms */
   t: number
+  /** order of receipt, which decides between events of one moment */
+  seq: string | null
+}
+
+/** A point of the route: an event with coordinates of its own. */
+export interface TrackFix extends TripEvent {
+  lat: number
+  lon: number
 }
 
 export interface SnapshotStay {
@@ -40,6 +42,7 @@ export interface SnapshotEvent {
   type: PublishedEventType
   /** ISO createdAt */
   t: string
+  seq: string | null
   text: string | null
   lat: number | null
   lon: number | null
@@ -54,6 +57,12 @@ export interface SnapshotEvent {
   transcript?: string | null
 }
 
+/**
+ * A trip, as the publisher needs it — provider-agnostic so the same core
+ * publishes from the graph (primary) or straight from the S3 archive
+ * (fallback): publishing never *requires* the graph to be up (PRD §9.2,
+ * §16.7 #5).
+ */
 export interface TripSnapshot {
   tripId: string
   name: string | null
@@ -68,12 +77,22 @@ export interface TripSnapshot {
   trackMeters: number
   stays: SnapshotStay[]
   /**
+   * Set by a source that does not hold every stay of the trip. Flink's stays
+   * are in the graph and not in the archive.
+   */
+  staysIncomplete?: boolean
+  /**
    * Capture times, in epoch ms, of deleted events with coordinates that the
    * source has already left out of `track`. The archive source fills it.
    */
   deletedFixTimes?: number[]
   /** content events in (t, seq) order */
   events: SnapshotEvent[]
+  /**
+   * The events that are neither on the route nor content, such as sensor
+   * readings and a `location` without coordinates, in (t, seq) order.
+   */
+  others: TripEvent[]
   /** every event of the trip, raw ticks included — stats.events source */
   totalEvents: number
 }
@@ -88,9 +107,6 @@ export class TripNotFoundError extends Error {
   }
 }
 
-/** Non-Geo content events anchor to the nearest fix within 15 min (PRD §6.1). */
-const AT_WINDOW_MS = 900_000
-
 const PUBLISHED_TYPE_SET = new Set<string>(PUBLISHED_EVENT_TYPES)
 
 // ---------------------------------------------------------------------------
@@ -99,14 +115,36 @@ const PUBLISHED_TYPE_SET = new Set<string>(PUBLISHED_EVENT_TYPES)
 
 const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
+/** An empty text is no text: the graph-writer stores none. */
+const textOf = (v: unknown): string | null => str(v) || null
+/** The text of the newest summary, whose events are in order of capture. */
+export const summaryOf = (events: SnapshotEvent[]): string | null =>
+  events.findLast((event) => event.type === 'trip_summary')?.text ?? null
+/** The fields of `TripEvent` in a row of the graph. */
+const tripEventOf = (row: Record<string, unknown>): TripEvent => ({
+  id: row.id as string,
+  type: row.type as CanonicalType,
+  t: row.t as number,
+  seq: str(row.seq),
+})
+
+/**
+ * Cypher: puts the id of the question that the event in `e` answers in
+ * `question`, null when no edge names one, and keeps the variables in `kept`.
+ * A graph that holds the question twice gives the reply an edge to each.
+ */
+const withQuestion = (kept: string): string =>
+  `OPTIONAL MATCH (e)-[:REPLIES_TO]->(q:Event)
+         WITH ${kept}, min(q.eventId) AS question`
 
 /**
  * Reads the projection the graph-writer maintains (PRD §6): route from the
  * trip's :Geo members, km from the writer-computed TRACK edge weights, content
  * events with coords from self or the AT anchor, and for a bot reply its
- * question, from REPLIES_TO or else the `replyTo` the reply node keeps. An
- * event with coordinates of its own keeps them and has no `anchorId`, also
- * when graph writes that overlapped left it an AT edge.
+ * question, from REPLIES_TO or else the `replyTo` the reply node keeps. Graph
+ * writes that overlapped can leave an event more edges than it should have. An
+ * event with coordinates of its own keeps them and has no `anchorId`, and one
+ * with two anchors takes the nearer in time.
  * Queries stay inside the openCypher common subset (aura + neptune).
  */
 export function createGraphTripSource(graph: GraphClient): TripSource {
@@ -115,7 +153,7 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
       const [trip] = await graph.read(
         `MATCH (t:Trip {tripId:$tripId})
          RETURN t.name AS name, t.startedAt AS startedAt, t.endedAt AS endedAt,
-                t.summary AS summary, t.status AS status, t.tz AS tz`,
+                t.status AS status, t.tz AS tz`,
         { tripId },
       )
       if (!trip) throw new TripNotFoundError(tripId)
@@ -124,7 +162,8 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
         `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
          WHERE NOT g:Stay
          WITH g ORDER BY g.t, g.seq
-         RETURN g.eventId AS id, g.lat AS lat, g.lon AS lon, g.t AS t`,
+         RETURN g.eventId AS id, g.type AS type, g.t AS t, g.seq AS seq,
+                g.lat AS lat, g.lon AS lon`,
         { tripId },
       )
       const [meters] = await graph.read(
@@ -142,20 +181,25 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
       const eventRows = await graph.read(
         `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
          WHERE e.type IN $types
-         OPTIONAL MATCH (e)-[:AT]->(g:Geo)
-         OPTIONAL MATCH (e)-[:REPLIES_TO]->(q:Event)
-         WITH e, g, q ORDER BY e.t, e.seq
+         OPTIONAL MATCH (e)-[at:AT]->(g:Geo)
+         WITH e, g, at.dtSec AS anchorSec ORDER BY anchorSec, g.t, g.eventId
+         WITH e, head(collect(g)) AS g
+         ${withQuestion('e, g')}
+         WITH e, g, question ORDER BY e.t, e.seq
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
-                e.text AS text, coalesce(e.lat, g.lat) AS lat,
+                e.seq AS seq, e.text AS text, coalesce(e.lat, g.lat) AS lat,
                 coalesce(e.lon, g.lon) AS lon,
                 CASE WHEN e.lat IS NULL OR e.lon IS NULL THEN g.eventId END AS anchorId,
-                e.s3Key AS s3Key, coalesce(q.eventId, e.replyTo) AS replyTo,
+                e.s3Key AS s3Key, coalesce(question, e.replyTo) AS replyTo,
                 e.transcript AS transcript`,
         { tripId, types: [...PUBLISHED_EVENT_TYPES] },
       )
-      const [count] = await graph.read(
-        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event) RETURN count(e) AS n`,
-        { tripId },
+      const otherRows = await graph.read(
+        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
+         WHERE NOT e:Geo AND NOT e:Stay AND NOT e.type IN $types
+         WITH e ORDER BY e.t, e.seq
+         RETURN e.eventId AS id, e.type AS type, e.t AS t, e.seq AS seq`,
+        { tripId, types: [...PUBLISHED_EVENT_TYPES] },
       )
 
       const endedAt = str(trip.endedAt)
@@ -165,21 +209,37 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
           : endedAt !== null
             ? 'archived'
             : 'live'
+      const track = trackRows.map((row) => ({
+        ...tripEventOf(row),
+        lat: row.lat as number,
+        lon: row.lon as number,
+      }))
+      const events = eventRows.map((row) => ({
+        id: row.id as string,
+        type: row.type as PublishedEventType,
+        t: row.createdAt as string,
+        seq: str(row.seq),
+        text: textOf(row.text),
+        lat: num(row.lat),
+        lon: num(row.lon),
+        anchorId: str(row.anchorId),
+        s3Key: str(row.s3Key),
+        replyTo: str(row.replyTo),
+        transcript: str(row.transcript),
+      }))
+      const others = otherRows.map(tripEventOf)
+      // content with coordinates of its own is on the route as well
+      const ids = new Set([...track, ...events, ...others].map(({ id }) => id))
 
       return {
         tripId,
         name: str(trip.name),
         startedAt: str(trip.startedAt),
         endedAt,
-        summary: str(trip.summary),
+        summary: summaryOf(events),
         status,
         tzOffsetMin: num(trip.tz),
-        track: trackRows.map((row) => ({
-          id: row.id as string,
-          lat: row.lat as number,
-          lon: row.lon as number,
-          t: row.t as number,
-        })),
+        track,
         trackMeters: (meters?.meters as number | undefined) ?? 0,
         stays: stayRows.map((row) => {
           const start = row.createdAt as string
@@ -194,19 +254,9 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
             durationMin,
           }
         }),
-        events: eventRows.map((row) => ({
-          id: row.id as string,
-          type: row.type as PublishedEventType,
-          t: row.createdAt as string,
-          text: str(row.text),
-          lat: num(row.lat),
-          lon: num(row.lon),
-          anchorId: str(row.anchorId),
-          s3Key: str(row.s3Key),
-          replyTo: str(row.replyTo),
-          transcript: str(row.transcript),
-        })),
-        totalEvents: (count?.n as number | undefined) ?? 0,
+        events,
+        others,
+        totalEvents: ids.size + stayRows.length,
       }
     },
   }
@@ -216,6 +266,13 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
 // S3-archive source
 // ---------------------------------------------------------------------------
 
+/**
+ * How long a publish tries to reach the graph before it reads the archive
+ * instead, in milliseconds. The driver alone would wait for 30
+ * seconds or more, and an edit or delete reaches the page only after that.
+ */
+export const GRAPH_WAIT_MS = 5_000
+
 /** The archive as the source needs it — S3 in production, in-memory in tests. */
 export interface ArchiveReader {
   /** keys of `events/…/event.json` objects */
@@ -223,7 +280,38 @@ export interface ArchiveReader {
   get(key: string): Promise<string>
 }
 
-const seqOf = (env: Envelope): string => env.seq ?? ''
+/**
+ * Events read from the archive at a time. The AWS SDK opens 50 connections,
+ * but has retries for only 35 requests that fail at the same moment.
+ */
+const ARCHIVE_READS = 25
+
+/** Every archived envelope, in the order of the keys. The first failure ends the reading. */
+async function readArchive(reader: ArchiveReader): Promise<Envelope[]> {
+  const keys: string[] = []
+  for await (const key of reader.listEventKeys()) keys.push(key)
+  const envelopes: Envelope[] = []
+  let next = 0
+  const readOn = async () => {
+    try {
+      while (next < keys.length) {
+        const i = next++
+        envelopes[i] = envelopeSchema.parse(JSON.parse(await reader.get(keys[i]!)))
+      }
+    } catch (err) {
+      next = keys.length
+      throw err
+    }
+  }
+  await Promise.all(Array.from({ length: ARCHIVE_READS }, readOn))
+  return envelopes
+}
+
+/** When an event was captured, and its order of receipt. */
+const captureOf = (env: Envelope) => ({ t: Date.parse(env.createdAt), seq: env.seq ?? null })
+
+const inOrder = (envelopes: Envelope[]): Envelope[] =>
+  [...envelopes].sort((a, b) => byCapture(captureOf(a), captureOf(b)))
 
 /** The stay in a stay event, or null when the event has no position. It ends at `meta.end`. */
 export function stayOf(env: Envelope): SnapshotStay | null {
@@ -239,17 +327,6 @@ export function stayOf(env: Envelope): SnapshotStay | null {
   }
 }
 
-/** The fix nearest in time within 15 min; on a tie the earlier one, as the graph-writer does. */
-export function nearestFix(track: TrackFix[], t: number): TrackFix | undefined {
-  let best: TrackFix | undefined
-  for (const fix of track) {
-    const dt = Math.abs(fix.t - t)
-    if (dt > AT_WINDOW_MS) continue
-    if (!best || dt < Math.abs(best.t - t)) best = fix
-  }
-  return best
-}
-
 /** The app's transcript of a voice note or video, kept as the graph-writer keeps it. */
 function transcriptOf(env: Envelope): string | null {
   const transcript = env.meta.transcript
@@ -258,6 +335,26 @@ function transcriptOf(env: Envelope): string | null {
     transcript !== ''
     ? transcript
     : null
+}
+
+const rowOf = (env: Envelope): TripRow => {
+  const event = { id: env.eventId, type: env.type, ...captureOf(env) }
+  const place = geoOf(env)
+  if (!PUBLISHED_TYPE_SET.has(env.type)) return { ...event, place }
+  return {
+    ...event,
+    place,
+    shown: {
+      id: env.eventId,
+      type: env.type as PublishedEventType,
+      t: env.createdAt,
+      seq: event.seq,
+      text: textOf(env.text),
+      s3Key: str(env.meta.s3Key),
+      replyTo: env.type === 'bot_reply' ? str(env.meta.replyTo) : null,
+      transcript: transcriptOf(env),
+    },
+  }
 }
 
 /**
@@ -273,71 +370,28 @@ export function buildSnapshotFromEnvelopes(
 ): TripSnapshot {
   const inTrip = all.filter((env) => env.tripId === tripId)
   const fixTimes = deletedFixTimesIn(inTrip)
-  const envelopes = applyRevisions(inTrip)
-    .filter((env) => env.type !== 'stay' || !holdsDeletedFix(stayWindowOf(env), fixTimes))
-    .sort((a, b) => {
-      const dt = Date.parse(a.createdAt) - Date.parse(b.createdAt)
-      return dt !== 0 ? dt : seqOf(a) < seqOf(b) ? -1 : seqOf(a) > seqOf(b) ? 1 : 0
-    })
+  const envelopes = inOrder(
+    applyRevisions(inTrip).filter(
+      (env) => env.type !== 'stay' || !holdsDeletedFix(stayWindowOf(env), fixTimes),
+    ),
+  )
   if (envelopes.length === 0) throw new TripNotFoundError(tripId)
-
-  const track: TrackFix[] = []
-  const stays: SnapshotStay[] = []
-  let trackMeters = 0
-  for (const env of envelopes) {
-    if (env.type === 'stay') {
-      const stay = stayOf(env)
-      if (stay) stays.push(stay)
-      continue
-    }
-    const geo = geoOf(env)
-    if (!geo) continue
-    const previous = track.at(-1)
-    if (previous) {
-      trackMeters += haversineMeters(previous.lat, previous.lon, geo.lat, geo.lon)
-    }
-    track.push({ id: env.eventId, lat: geo.lat, lon: geo.lon, t: Date.parse(env.createdAt) })
-  }
-
-  const events: SnapshotEvent[] = envelopes
-    .filter((env) => PUBLISHED_TYPE_SET.has(env.type))
-    .map((env) => {
-      const geo = geoOf(env)
-      const anchor = geo ? undefined : nearestFix(track, Date.parse(env.createdAt))
-      return {
-        id: env.eventId,
-        type: env.type as PublishedEventType,
-        t: env.createdAt,
-        text: env.text,
-        lat: (geo ?? anchor)?.lat ?? null,
-        lon: (geo ?? anchor)?.lon ?? null,
-        anchorId: anchor?.id ?? null,
-        s3Key: typeof env.meta.s3Key === 'string' ? env.meta.s3Key : null,
-        replyTo:
-          env.type === 'bot_reply' && typeof env.meta.replyTo === 'string'
-            ? env.meta.replyTo
-            : null,
-        transcript: transcriptOf(env),
-      }
-    })
 
   const start = envelopes.find((env) => env.type === 'trip_start')
   const end = envelopes.find((env) => env.type === 'trip_end')
-  const summary = envelopes.find((env) => env.type === 'trip_summary')
+  const projection = project(envelopes.filter((env) => env.type !== 'stay').map(rowOf))
 
   return {
     tripId,
     name: start?.text ?? null,
-    startedAt: start?.createdAt ?? envelopes[0]!.createdAt,
+    startedAt: start?.createdAt ?? null,
     endedAt: end?.createdAt ?? null,
-    summary: summary?.text ?? null,
+    summary: summaryOf(projection.events),
     status: end ? 'archived' : 'live',
     tzOffsetMin: start?.tzOffsetMin ?? envelopes[0]!.tzOffsetMin,
-    track,
-    trackMeters,
-    stays,
+    ...projection,
+    stays: envelopes.flatMap((env) => (env.type === 'stay' ? (stayOf(env) ?? []) : [])),
     deletedFixTimes: fixTimes,
-    events,
     totalEvents: envelopes.length,
   }
 }
@@ -351,12 +405,8 @@ export function buildSnapshotFromEnvelopes(
 export function createArchiveTripSource(reader: ArchiveReader): TripSource {
   return {
     async load(tripId) {
-      const envelopes: Envelope[] = []
-      for await (const key of reader.listEventKeys()) {
-        const envelope = envelopeSchema.parse(JSON.parse(await reader.get(key)))
-        if (envelope.tripId === tripId) envelopes.push(envelope)
-      }
-      return buildSnapshotFromEnvelopes(tripId, envelopes)
+      const snapshot = buildSnapshotFromEnvelopes(tripId, await readArchive(reader))
+      return { ...snapshot, staysIncomplete: true }
     },
   }
 }
@@ -371,6 +421,7 @@ export interface StrayEvent {
   type: PublishedEventType
   /** ISO createdAt */
   t: string
+  seq: string | null
   text: string | null
   lat: number | null
   lon: number | null
@@ -389,28 +440,26 @@ export interface StraySource {
  * writer.ts), so coordinates come from the event itself or nowhere.
  */
 export function strayEventsFromEnvelopes(all: Envelope[]): StrayEvent[] {
-  return applyRevisions(all)
-    // Synthetic (smoke) events are `meta.smoke:true` — never publish them,
-    // so `publish --from-archive` also excludes any leaked post-deploy smoke.
-    .filter((env) => env.tripId === null && env.meta.smoke !== true && PUBLISHED_TYPE_SET.has(env.type))
-    .sort((a, b) => {
-      const dt = Date.parse(a.createdAt) - Date.parse(b.createdAt)
-      return dt !== 0 ? dt : seqOf(a) < seqOf(b) ? -1 : seqOf(a) > seqOf(b) ? 1 : 0
-    })
-    .map((env) => {
-      const geo = geoOf(env)
-      const replyTo = env.type === 'bot_reply' ? str(env.meta.replyTo) : null
-      return {
-        id: env.eventId,
-        type: env.type as PublishedEventType,
-        t: env.createdAt,
-        text: env.text,
-        lat: geo?.lat ?? null,
-        lon: geo?.lon ?? null,
-        s3Key: typeof env.meta.s3Key === 'string' ? env.meta.s3Key : null,
-        ...(replyTo === null ? {} : { replyTo }),
-      }
-    })
+  // Synthetic (smoke) events are `meta.smoke:true` — never publish them,
+  // so `publish --from-archive` also excludes any leaked post-deploy smoke.
+  const strays = applyRevisions(all).filter(
+    (env) => env.tripId === null && env.meta.smoke !== true && PUBLISHED_TYPE_SET.has(env.type),
+  )
+  return inOrder(strays).map((env) => {
+    const geo = geoOf(env)
+    const replyTo = env.type === 'bot_reply' ? str(env.meta.replyTo) : null
+    return {
+      id: env.eventId,
+      type: env.type as PublishedEventType,
+      t: env.createdAt,
+      seq: env.seq ?? null,
+      text: textOf(env.text),
+      lat: geo?.lat ?? null,
+      lon: geo?.lon ?? null,
+      s3Key: str(env.meta.s3Key),
+      ...(replyTo === null ? {} : { replyTo }),
+    }
+  })
 }
 
 /**
@@ -428,11 +477,11 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
          WHERE e.type IN $types AND NOT e:Synthetic
          OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
          WITH e, t WHERE t IS NULL
-         OPTIONAL MATCH (e)-[:REPLIES_TO]->(q:Event)
-         WITH e, q ORDER BY e.t, e.seq
+         ${withQuestion('e')}
+         WITH e, question ORDER BY e.t, e.seq
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
-                e.text AS text, e.lat AS lat, e.lon AS lon, e.s3Key AS s3Key,
-                coalesce(q.eventId, e.replyTo) AS replyTo`,
+                e.seq AS seq, e.text AS text, e.lat AS lat, e.lon AS lon, e.s3Key AS s3Key,
+                coalesce(question, e.replyTo) AS replyTo`,
         { types: [...PUBLISHED_EVENT_TYPES] },
       )
       return rows.map((row) => {
@@ -441,7 +490,8 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
           id: row.id as string,
           type: row.type as PublishedEventType,
           t: row.createdAt as string,
-          text: str(row.text),
+          seq: str(row.seq),
+          text: textOf(row.text),
           lat: num(row.lat),
           lon: num(row.lon),
           s3Key: str(row.s3Key),
@@ -456,11 +506,7 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
 export function createArchiveStraySource(reader: ArchiveReader): StraySource {
   return {
     async loadStrays() {
-      const envelopes: Envelope[] = []
-      for await (const key of reader.listEventKeys()) {
-        envelopes.push(envelopeSchema.parse(JSON.parse(await reader.get(key))))
-      }
-      return strayEventsFromEnvelopes(envelopes)
+      return strayEventsFromEnvelopes(await readArchive(reader))
     },
   }
 }
@@ -512,8 +558,7 @@ export function createArchiveTripLister(reader: ArchiveReader): TripLister {
     async listTripIds() {
       const ids = new Set<string>()
       const deleted = new Set<string>()
-      for await (const key of reader.listEventKeys()) {
-        const envelope = envelopeSchema.parse(JSON.parse(await reader.get(key)))
+      for (const envelope of await readArchive(reader)) {
         if (envelope.tripId === null) continue
         ids.add(envelope.tripId)
         if (envelope.type === 'trip_delete') deleted.add(envelope.tripId)

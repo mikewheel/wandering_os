@@ -79,6 +79,15 @@ const makePorts = (): { ports: WriterPorts; runs: string[] } => {
   }
 }
 
+/** A graph that refuses every call, as AuraDB does while it is paused. */
+const unreachable = (calls: string[] = []): GraphClient => {
+  const refuse = (call: string) => async () => {
+    calls.push(call)
+    throw new Error('ServiceUnavailable: no routing servers available')
+  }
+  return { read: refuse('read'), transaction: refuse('transaction'), close: async () => {} }
+}
+
 describe('graph-writer handler (derived-topic contract, PRD §11.1)', () => {
   it('skips live_stats.v1 records and writes stay envelopes', async () => {
     const { ports, runs } = makePorts()
@@ -259,19 +268,6 @@ describe('a trip_delete goes to the live-publisher before the graph is touched',
     createdAt: '2026-06-04T09:00:00.000Z',
     text: null,
   }
-  const down = () => new Error('ServiceUnavailable: no routing servers available')
-  /** A graph that refuses every call, as AuraDB does while it is paused. */
-  const unreachable = (calls: string[]): GraphClient => ({
-    read: async () => {
-      calls.push('read')
-      throw down()
-    },
-    transaction: async () => {
-      calls.push('transaction')
-      throw down()
-    },
-    close: async () => {},
-  })
 
   it('forwards it, its tombstone stored, before any record of the batch is written, then removes the trip', async () => {
     const { ports, runs } = makePorts()
@@ -386,6 +382,105 @@ describe('a trip_delete goes to the live-publisher before the graph is touched',
       topic: 'wos.events.v1',
       offset: 0,
     })
+  })
+})
+
+describe('the edits and deletes of a batch that cannot be written go to the live-publisher all the same', () => {
+  const revision = (n: number, over: Partial<Envelope>): Envelope => ({
+    ...note(n),
+    eventId: `0197d2a6-0000-4000-8000-00000000040${n}`,
+    text: null,
+    ...over,
+  })
+  const edit = revision(1, { type: 'event_edit', text: 'fixed', meta: { targetEventId: note(1).eventId } })
+  const move = revision(2, { type: 'event_edit', meta: { targetEventId: note(1).eventId, place: null } })
+  const deletion = revision(3, { type: 'event_delete', meta: { targetEventId: note(2).eventId } })
+  const json = (envelopes: Envelope[]) => envelopes.map((env) => JSON.stringify(env))
+  const lines: Record<string, unknown>[] = []
+  const log = createLogger('graph-writer', (line) => lines.push(JSON.parse(line) as Record<string, unknown>))
+  /** The handler over `graph`, and what each delivery forwarded. */
+  const over = (graph: GraphClient, prepare?: () => Promise<void>) => {
+    const { ports } = makePorts()
+    const forwarded: string[][] = []
+    const forward = async (records: KafkaRecord[]) => {
+      forwarded.push(records.map((record) => record.value))
+    }
+    lines.length = 0
+    const handler = createGraphWriterHandler({ ports: { ...ports, graph }, forward, prepare, log })
+    return { handler, forwarded, ports }
+  }
+
+  it('duplicate delivery: every retry of a batch the graph refuses forwards the same ones, in batch order', async () => {
+    const { handler, forwarded, ports } = over(unreachable())
+    const batch = kafkaEvent(json([note(1), edit, note(2), move, deletion]), 'wos.events.v1')
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      await expect(handler(batch)).rejects.toThrow('ServiceUnavailable')
+    }
+    expect(forwarded).toEqual(Array(3).fill(json([edit, move, deletion])))
+    for (const env of [edit, move, deletion]) expect(await ports.ledger.hasGraphed(env.eventId)).toBe(false)
+  })
+
+  it('forwards them after the records stored before the failure, the one that failed included', async () => {
+    const down = unreachable()
+    const { ports: up } = makePorts()
+    let calls = 0
+    const { handler, forwarded } = over({
+      ...up.graph,
+      // the graph stops answering after the first note
+      transaction: (work) => ((calls += 1) === 1 ? up.graph : down).transaction(work),
+      read: (cypher, params) => (calls === 0 ? up.graph : down).read(cypher, params),
+    })
+    await expect(
+      handler(kafkaEvent(json([note(1), deletion, note(2), edit]), 'wos.events.v1')),
+    ).rejects.toThrow('ServiceUnavailable')
+    expect(forwarded).toEqual([json([note(1), deletion, edit])])
+  })
+
+  it('forwards them again with the whole batch once it is written', async () => {
+    const down = unreachable()
+    const { ports: up } = makePorts()
+    let graph = down
+    const { handler, forwarded } = over({
+      transaction: (work) => graph.transaction(work),
+      read: (cypher, params) => graph.read(cypher, params),
+      close: async () => {},
+    })
+    const batch = [note(1), edit, deletion]
+    await expect(handler(kafkaEvent(json(batch), 'wos.events.v1'))).rejects.toThrow('ServiceUnavailable')
+    graph = up.graph
+    await handler(kafkaEvent(json(batch), 'wos.events.v1'))
+    expect(forwarded).toEqual([json([edit, deletion]), json(batch)])
+  })
+
+  it('forwards them when the batch fails before its first write, or on a record nobody can read', async () => {
+    const { ports } = makePorts()
+    const unprepared = over(ports.graph, async () => {
+      throw new Error('no connection')
+    })
+    await expect(unprepared.handler(kafkaEvent(json([note(1), edit]), 'wos.events.v1'))).rejects.toThrow('no connection')
+    expect(unprepared.forwarded).toEqual([json([edit])])
+
+    const poisoned = over(ports.graph)
+    const values = ['not json', '{"schema":9}', ...json([deletion, note(1)])]
+    await expect(poisoned.handler(kafkaEvent(values, 'wos.events.v1'))).rejects.toThrow()
+    expect(poisoned.forwarded).toEqual([json([deletion])])
+  })
+
+  it('names each one it forwarded ahead of the graph in the log, and none that it wrote', async () => {
+    const failing = over(unreachable())
+    await expect(failing.handler(kafkaEvent(json([note(1), deletion]), 'wos.events.v1'))).rejects.toThrow()
+    expect(lines.map((line) => line.msg)).toEqual(['batch', 'record failed', 'revision forwarded'])
+    expect(lines[2]).toMatchObject({
+      level: 'info',
+      eventId: deletion.eventId,
+      type: 'event_delete',
+      topic: 'wos.events.v1',
+      offset: 1,
+    })
+
+    const { ports } = makePorts()
+    await over(ports.graph).handler(kafkaEvent(json([note(1), deletion]), 'wos.events.v1'))
+    expect(lines.map((line) => line.msg)).not.toContain('revision forwarded')
   })
 })
 

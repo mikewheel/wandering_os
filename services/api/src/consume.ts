@@ -3,9 +3,12 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb'
 import {
   bearerFrom,
+  createDdbDeletionCheck,
   createLogger,
   isSeq,
+  questionOf,
   verifyToken,
+  type Envelope,
   type TokenEntry,
 } from '@wos/shared'
 import { loadTokensFromSsm } from './auth.js'
@@ -19,11 +22,23 @@ const MAX_LIMIT = 50
 export interface ConsumeDeps {
   ddb: DynamoDBDocumentClient
   loadTokens: () => Promise<TokenEntry[]>
-  env: { inboxTable: string }
+  env: { inboxTable: string; ledgerTable: string }
 }
 
-/** GET /v1/consume?cursor=<ulid>&limit=50 → {items, nextCursor} (PRD §5.6). Owner only. */
+/**
+ * GET /v1/consume?cursor=<ulid>&limit=50 → {items, nextCursor} (PRD §5.6). Owner only.
+ *
+ * A reply stays in the table for 30 days, and the owner can delete it, its
+ * question or its trip meanwhile. Such a reply is left out, and `nextCursor`
+ * moves past it.
+ */
 export function createConsumeHandler(deps: ConsumeDeps) {
+  const isDeleted = createDdbDeletionCheck(deps.ddb, deps.env.ledgerTable)
+  const isGone = ({ tripId, eventId, type, meta }: Envelope): Promise<boolean> => {
+    const question = questionOf(type, meta.replyTo)
+    return isDeleted(tripId, eventId, ...(question === undefined ? [] : [question]))
+  }
+
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
     try {
       const token = verifyToken(
@@ -51,7 +66,9 @@ export function createConsumeHandler(deps: ConsumeDeps) {
           ScanIndexForward: true,
         }),
       )
-      const items = (result.Items ?? []).map((item) => item.envelope)
+      const replies = (result.Items ?? []).map((item) => item.envelope as Envelope)
+      const gone = await Promise.all(replies.map(isGone))
+      const items = replies.filter((_, index) => !gone[index])
       const last = result.Items?.at(-1)?.sk as string | undefined
       return json(200, { items, nextCursor: last ?? cursor ?? null })
     } catch (err) {
@@ -67,7 +84,10 @@ const defaultDeps = (): ConsumeDeps => {
   defaults ??= {
     ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
     loadTokens: loadTokensFromSsm,
-    env: { inboxTable: process.env.WOS_INBOX_TABLE ?? '' },
+    env: {
+      inboxTable: process.env.WOS_INBOX_TABLE ?? '',
+      ledgerTable: process.env.WOS_LEDGER_TABLE ?? '',
+    },
   }
   return defaults
 }

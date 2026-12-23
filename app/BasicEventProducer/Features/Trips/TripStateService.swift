@@ -3,8 +3,9 @@ import Observation
 
 /// Learns from `GET /v1/trips/{tripId}` what the owner did to a trip on the
 /// website, and applies it on the phone. It asks about the active trip when
-/// the app becomes active, when the Blog tab opens and on the tab's pull to
-/// refresh, and about past trips when the Outbox opens.
+/// the app becomes active, when a launch starts tracking again, when the
+/// network returns during tracking, when the Blog tab opens and on the tab's
+/// pull to refresh, and about past trips when the Outbox opens.
 ///
 /// - **Released** (PRD §9.3): an answer with `holdReleasedAt` releases an
 ///   active trip held until its end, so the Blog tab opens the trip's page and
@@ -55,6 +56,14 @@ final class TripStateService {
         }
         activeCheck = task
         await task.value
+    }
+
+    /// Asks about the active trip while tracking records it. The app calls it
+    /// when the network returns, because the question of a launch in the
+    /// background may have failed and no screen repeats it.
+    func checkTrackedTrip() async {
+        guard tracking.isStreaming else { return }
+        await checkActiveTrip()
     }
 
     /// Asks once per launch about each of these trips, except the active

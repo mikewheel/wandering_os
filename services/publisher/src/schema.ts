@@ -98,6 +98,9 @@ export const publishedStaySchema = z.strictObject({
 })
 export type PublishedStay = z.infer<typeof publishedStaySchema>
 
+/** The stays of a stored `data.json`, whatever version wrote the rest of it. */
+export const storedStaysSchema = z.object({ stays: z.array(publishedStaySchema) })
+
 export const dataJsonSchema = z.strictObject({
   trip: z.strictObject({
     id: z.string().min(1),
