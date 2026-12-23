@@ -78,10 +78,12 @@ async function mockSite(page: Page, strays: () => AtlasStrayEntry[] = () => STRA
 
 /** The part of the page's MapLibre map, `window.__wos.map`, that the tests use. */
 type MapProbe = {
+  easeTo(options: object, eventData?: object): MapProbe
   getCenter(): { toArray(): [number, number] }
   getLayer(id: string): unknown
   isMoving(): boolean
   jumpTo(options: { center: [number, number]; zoom: number }): void
+  on(type: 'moveend', listener: () => void): void
   project(at: [number, number]): { x: number; y: number }
   queryRenderedFeatures(at: { x: number; y: number }, options: { layers: string[] }): unknown[]
 }
@@ -106,6 +108,7 @@ async function openPopup(page: Page, eventId: string, from: 'list' | 'map', owne
   }
   const popup = popupOf(page)
   await expect(popup.locator(`.atlas-popup-body[data-event-id="${eventId}"]`)).toBeVisible()
+  await expect(closeButton(page)).toBeFocused()
   if (owner) await expect(popup.getByRole('group', { name: 'Owner actions' })).toBeVisible()
   const thumb = popup.locator('.atlas-popup-thumb')
   if (await thumb.count()) await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
@@ -337,11 +340,27 @@ test('a map that the reader has moved on stays there when the phone is turned', 
   expect(lat).toBeCloseTo(left[1], 5)
 })
 
-/** Counts the stretches in which the map moves from now on, frame by frame. */
-const countMoves = (page: Page) =>
+/** Notes from now on where the map comes to rest, and in how many stretches of frames it moves. */
+const watchMap = (page: Page) =>
   page.evaluate(() => {
     const { map } = (window as never as { __wos: { map: MapProbe } }).__wos
-    const seen = { moves: 0 }
+    const at = () => map.getCenter().toArray().map((degrees) => degrees.toFixed(5)).join(', ')
+    const seen = { moves: 0, rests: [] as string[] }
+    // An ease that replaces another ends that one on its way, which is no rest.
+    const easeTo = map.easeTo.bind(map)
+    let replacing = false
+    map.easeTo = (...args) => {
+      replacing = true
+      easeTo(...args)
+      replacing = false
+      return map
+    }
+    let last = at()
+    map.on('moveend', () => {
+      if (replacing || at() === last) return
+      last = at()
+      seen.rests.push(last)
+    })
     let moving = false
     const look = () => {
       if (map.isMoving() && !moving) seen.moves += 1
@@ -351,16 +370,22 @@ const countMoves = (page: Page) =>
     look()
     Object.assign(window, { __seen: seen })
   })
-const moves = (page: Page) => page.evaluate(() => (window as never as { __seen: { moves: number } }).__seen.moves)
+const mapSeen = (page: Page) =>
+  page.evaluate(() => (window as never as { __seen: { moves: number; rests: string[] } }).__seen)
 
 test("the map moves once to an owner's popup", async ({ page }) => {
   await mockSite(page)
   await page.goto(OWNER_URL)
   await expect(page.locator('.atlas-stray-marker')).toHaveCount(STRAYS.length)
-  await countMoves(page)
+  await watchMap(page)
   await openPopup(page, 'long-note', 'list', true)
   await mapAtRest(page)
-  expect(await moves(page)).toBe(1)
+  // A second move could start only after the first one has ended.
+  await page.waitForTimeout(1_000)
+  await mapAtRest(page)
+  const { moves, rests } = await mapSeen(page)
+  expect(rests).toHaveLength(1)
+  expect(moves).toBe(1)
 })
 
 test('the map jumps to the popup for a reader who asks for less motion', async ({ page }) => {
@@ -368,10 +393,10 @@ test('the map jumps to the popup for a reader who asks for less motion', async (
   await mockSite(page)
   await page.goto(OWNER_URL)
   await expect(page.locator('.atlas-stray-marker')).toHaveCount(STRAYS.length)
-  await countMoves(page)
+  await watchMap(page)
   await openPopup(page, 'long-note', 'list', true)
   expect(await faults(page)).toEqual([])
-  expect(await moves(page)).toBe(0)
+  expect((await mapSeen(page)).moves).toBe(0)
 })
 
 test('the focus goes back to the row or the marker that a popup was opened from', async ({ page }) => {
