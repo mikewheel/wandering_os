@@ -151,7 +151,9 @@ export async function publish(argv: string[]): Promise<void> {
   let strays: StraySource | undefined
   let trips: TripLister | undefined
   if (graphConfigured) {
-    graph = createGraphClient(graphConfigFromEnv(env), { giveUpAfterMs: GRAPH_WAIT_MS })
+    // With no archive to read instead, the graph gets the driver's full wait.
+    const limits = env.WOS_ARCHIVE_BUCKET ? { giveUpAfterMs: GRAPH_WAIT_MS } : {}
+    graph = createGraphClient(graphConfigFromEnv(env), limits)
     source = createGraphTripSource(graph)
     strays = createGraphStraySource(graph)
     trips = createGraphTripLister(graph)

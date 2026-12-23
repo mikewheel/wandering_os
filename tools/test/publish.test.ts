@@ -1,4 +1,4 @@
-import { createServer, type AddressInfo, type Socket } from 'node:net'
+import { createServer, type AddressInfo, type Server, type Socket } from 'node:net'
 import {
   GetObjectCommand,
   ListObjectsV2Command,
@@ -148,13 +148,24 @@ describe('just publish over trips that friends may not see yet', () => {
     expect([...web.keys()]).toEqual([])
   })
 
-  it('waits five seconds for a graph that does not answer, then publishes from the archive', async () => {
+  describe('with a graph that does not answer', () => {
     const sockets: Socket[] = []
-    const silent = createServer((socket) => void sockets.push(socket.on('error', () => {})))
-    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
-    vi.stubEnv('WOS_GRAPH_URI', `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
+    let silent: Server
+
+    beforeEach(async () => {
+      silent = createServer((socket) => void sockets.push(socket.on('error', () => {})))
+      await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+      vi.stubEnv('WOS_GRAPH_URI', `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+      for (const socket of sockets.splice(0)) socket.destroy()
+      silent.close()
+    })
+
+    it('waits five seconds, then publishes from the archive', async () => {
       const published = vi.fn()
       void publish(['--trip', VISIBLE]).then(published, published)
       await vi.advanceTimersByTimeAsync(4_900)
@@ -164,11 +175,18 @@ describe('just publish over trips that friends may not see yet', () => {
       expect(JSON.parse(web.get(`trips/${VISIBLE}/data.json`)!).events).toMatchObject([
         { text: `a note in ${VISIBLE}` },
       ])
-    } finally {
-      vi.useRealTimers()
-      for (const socket of sockets) socket.destroy()
-      silent.close()
-    }
+    })
+
+    it('waits as long as the driver does when no archive is set', async () => {
+      vi.stubEnv('WOS_ARCHIVE_BUCKET', '')
+      const ended = vi.fn()
+      void publish(['--trip', VISIBLE]).then(ended, ended)
+      await vi.advanceTimersByTimeAsync(59_000)
+      expect(ended).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(String(ended.mock.calls)).toContain('Connection acquisition timed out in 60000 ms')
+      expect([...web.keys()]).toEqual([])
+    })
   })
 
   it('--atlas leaves out the held trip and the one without a trip_start', async () => {
