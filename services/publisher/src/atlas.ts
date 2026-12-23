@@ -337,6 +337,21 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
 }
 
 /**
+ * The rebuilt trips, with one exception: an entry that a publish added or
+ * changed since the rebuild started stays. It matches the trip's page, and
+ * what the rebuild loaded can be older. A placeholder from seedTripsFromIndex,
+ * which has no events, is replaced.
+ */
+function keepNewer(atStart: AtlasTrip[], now: AtlasTrip[], rebuilt: AtlasTrip[]): AtlasTrip[] {
+  const before = new Map(atStart.map((trip) => [trip.id, JSON.stringify(trip)]))
+  const newer = now.filter(
+    (trip) => trip.counts.events > 0 && JSON.stringify(trip) !== before.get(trip.id),
+  )
+  const kept = new Set(newer.map((trip) => trip.id))
+  return [...newer, ...rebuilt.filter((trip) => !kept.has(trip.id))].sort(byStartedAtDesc)
+}
+
+/**
  * Force-rebuild the FULL atlas: every visible trip (graph primary / archive
  * fallback, same derivation the per-publish upsert uses — snapshot → scrub →
  * build → summarize) plus every stray. Replaces both halves wholesale (via
@@ -348,8 +363,9 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
  * been published is on trips/index.json and stays listed: the final pass
  * publishes a trip without its trip_start when asked to.
  *
- * A trip that was taken down while the others loaded is left out, because the
- * ledger is asked again when the file is written.
+ * Other writers change the file while the trips load. An entry that a publish
+ * added or changed meanwhile stays (keepNewer), and a trip that was taken down
+ * is left out, because the ledger is asked again when the file is written.
  */
 export async function rebuildAtlas(
   ports: AtlasRebuildPorts,
@@ -357,6 +373,10 @@ export async function rebuildAtlas(
   const withheld = async (tripId: string): Promise<WithheldReason | null> =>
     ports.withheldReason ? ports.withheldReason(tripId) : null
   const zones = await ports.loadZones()
+  // In this order: a publish writes the index first, so a trip that is on the
+  // atlas by now is on the index too. One that joins the atlas later counts as
+  // newer below.
+  const atStart = parseAtlas(await ports.writer.getJson(ATLAS_KEY))
   const index = parseTripsIndex(await ports.writer.getJson(TRIPS_INDEX_KEY))
   const published = new Set(index.trips.map((trip) => trip.id))
   const entries: AtlasTrip[] = []
@@ -384,15 +404,15 @@ export async function rebuildAtlas(
     }
   }
 
-  entries.sort(byStartedAtDesc)
   const writeTrips = () =>
     updateAtlas(
       ports.writer,
       async (existing) => {
-        const reasons = await Promise.all(entries.map((entry) => withheld(entry.id)))
-        const trips = entries.filter((_, i) => reasons[i] === null)
-        const { strays } = parseAtlas(existing)
-        return stamp(existing, { trips, strays }, new Date().toISOString())
+        const now = parseAtlas(existing)
+        const listed = keepNewer(atStart.trips, now.trips, entries)
+        const reasons = await Promise.all(listed.map((trip) => withheld(trip.id)))
+        const trips = listed.filter((_, i) => reasons[i] === null)
+        return stamp(existing, { trips, strays: now.strays }, new Date().toISOString())
       },
       ports.log,
     )

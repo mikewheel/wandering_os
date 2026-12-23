@@ -140,27 +140,33 @@ describe('atlas/data.json two-writer interleave (conditional write, PRD §9.7)',
 
 /**
  * `just publish --atlas` loads every trip before it writes the map, so a
- * takedown can start and finish while it runs.
+ * publish or a takedown can start and finish while it runs.
  */
 describe('a rebuild of the atlas with another writer at work', () => {
   const FIRST = 'test-first-1'
   const SECOND = 'test-second-1'
+  const NEW = 'test-new-1'
 
   /** A bucket, a ledger and a graph. The rebuild loads FIRST and then SECOND. */
   const world = () => {
     const writer = memoryWebWriter()
     const hidden = new Set<string>()
+    const ended = new Set<string>()
     const ports = {
       ...tripPorts(writer),
       source: {
-        load: async (tripId: string): Promise<TripSnapshot> => ({ ...snapshot(), tripId }),
+        load: async (tripId: string): Promise<TripSnapshot> => ({
+          ...snapshot(),
+          tripId,
+          ...(ended.has(tripId) ? { status: 'archived' as const, endedAt: at(3600) } : {}),
+        }),
       },
       withheldReason: async (tripId: string) => (hidden.has(tripId) ? ('hidden' as const) : null),
       strays: { loadStrays: async () => [] },
       trips: { listTripIds: async () => [FIRST, SECOND] },
     } satisfies AtlasRebuildPorts & PublishPorts
     /** The rebuild, with `rival` at work once it has loaded FIRST and turns to SECOND. */
-    const rebuildDuring = (rival: () => Promise<void>) =>
+    const rebuildDuring = (rival: () => Promise<unknown>, over: Partial<AtlasRebuildPorts> = {}) =>
       rebuildAtlas({
         ...ports,
         source: {
@@ -169,6 +175,7 @@ describe('a rebuild of the atlas with another writer at work', () => {
             return ports.source.load(tripId)
           },
         },
+        ...over,
       })
     /** The API's DELETE: the ledger first, then the bucket. */
     const takeDown = async (tripId: string) => {
@@ -176,7 +183,7 @@ describe('a rebuild of the atlas with another writer at work', () => {
       await sweepTrip(writer, tripId)
     }
     const map = () => atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips
-    return { writer, ports, rebuildDuring, takeDown, map }
+    return { writer, ports, ended, rebuildDuring, takeDown, map }
   }
   const idsOn = (trips: AtlasTrip[]) => trips.map((trip) => trip.id).sort()
 
@@ -203,5 +210,67 @@ describe('a rebuild of the atlas with another writer at work', () => {
     })
     expect(idsOn(map())).toEqual([SECOND])
     expect(result.trips).toBe(1)
+  })
+
+  it('keeps a trip published for the first time meanwhile', async () => {
+    const { ports, rebuildDuring, map } = world()
+    await rebuildDuring(() => publishTrip(NEW, ports))
+    expect(idsOn(map())).toEqual([FIRST, NEW, SECOND])
+  })
+
+  describe('a trip without a trip_start whose first publish finishes meanwhile', () => {
+    /** The graph lists NEW, and nothing but its publish says that it may be shown. */
+    const early: Partial<AtlasRebuildPorts> = {
+      trips: { listTripIds: async () => [NEW, FIRST, SECOND] },
+      tripStarted: async (tripId) => tripId !== NEW,
+    }
+
+    it('stays when the trips are loading by then', async () => {
+      const { ports, rebuildDuring, map } = world()
+      await rebuildDuring(() => publishTrip(NEW, ports), early)
+      expect(idsOn(map())).toEqual([FIRST, NEW, SECOND])
+    })
+
+    it('stays when the rebuild has read one of the two lists by then', async () => {
+      const { writer, ports, map } = world()
+      let reads = 0
+      const getJson = async (key: string) => {
+        const body = await writer.getJson(key)
+        if (reads++ === 0) await publishTrip(NEW, ports)
+        return body
+      }
+      await rebuildAtlas({ ...ports, ...early, writer: { ...writer, getJson } })
+      expect(idsOn(map())).toEqual([FIRST, NEW, SECOND])
+    })
+  })
+
+  it('keeps what a later publish of a trip it had already loaded wrote', async () => {
+    const { ports, ended, rebuildDuring, map } = world()
+    await publishTrip(FIRST, ports)
+    await rebuildDuring(() => {
+      ended.add(FIRST)
+      return publishTrip(FIRST, ports)
+    })
+    expect(map().find((trip) => trip.id === FIRST)).toMatchObject({ status: 'archived', endedAt: at(3600) })
+  })
+
+  it('replaces the placeholders of a map that the first stray creates meanwhile', async () => {
+    const { writer, ports, rebuildDuring, map } = world()
+    await publishTrip(FIRST, ports)
+    writer.files.delete(ATLAS_KEY) // FIRST was published before the site had a map
+    await rebuildDuring(() => publishAtlasStrays(strayPorts(writer)))
+    expect(map().map(({ id, counts, route }) => ({ id, events: counts.events, mapped: route !== null }))).toEqual([
+      { id: FIRST, events: 1, mapped: true },
+      { id: SECOND, events: 1, mapped: true },
+    ])
+  })
+
+  it('drops an entry whose trip is gone, in one write', async () => {
+    const { writer, ports, map } = world()
+    const { atlas } = upsertAtlasTrip(null, rivalEntry.id, rivalEntry, GEN)
+    await writer.putJson(ATLAS_KEY, atlas, ATLAS_CACHE)
+    await rebuildAtlas(ports)
+    expect(idsOn(map())).toEqual([FIRST, SECOND])
+    expect(writer.puts.filter(({ key }) => key === ATLAS_KEY)).toHaveLength(2)
   })
 })

@@ -146,7 +146,7 @@ A browser that fetched a file before keeps its copy until the year runs out. Not
 `trips/index.json` and `atlas/data.json` list every visible trip, so publishes of different trips, the live-publisher's strays, `just publish --atlas` and the API's `DELETE /v1/trips/{tripId}` change the same files.
 
 - Each write sends the ETag of its read as `If-Match` ([src/updateJson.ts](src/updateJson.ts)). When another write came first, the file is read and changed again. A publish that started before another trip was taken down therefore keeps that trip off the list.
-- `just publish --atlas` loads every trip before it writes the map. It asks the ledger again at the write, so a trip taken down in the meantime stays off the map.
+- `just publish --atlas` loads every trip before it writes the map. It asks the ledger again at the write, so a trip taken down in the meantime stays off the map. An entry that a publish added or changed in the meantime stays as that publish wrote it.
 - After three lost writes the publish fails. Lambda runs a Kafka batch and an asynchronous publish again. `just publish` prints the error, and you run it again.
 
 ## What friends never see
