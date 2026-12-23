@@ -175,7 +175,7 @@ wandering-os/
 
 `services/shared/README.md` has the table of types.
 
-**Deleting a trip.** `trip_delete` removes a whole trip from the graph, the published pages, the atlas and MCP. It names the trip in `tripId`, with `text: null`, an empty `meta` and no attachment, and it cannot itself be edited, deleted or published. Its tombstone is `deletedAt` on the ledger row `TRIP#<tripId>/STATE`, written together with `visibility: hidden` before the event reaches Kafka, so every guard for hidden trips applies at once; the first time is kept. Events of the trip that arrive later are accepted and archived, and the consumers ignore them. The app stops sending them once `GET /v1/trips/{tripId}` answers `410` (§4.7). **Decision: the archive keeps a deleted trip's events, its `trip_delete` and the uploaded originals**, and a replay leaves the trip deleted (§6.3). The API has no undo: publishing a deleted trip answers `410` (§5.6), and docs/UNPUBLISH_PLAN.md has the manual restore.
+**Deleting a trip.** `trip_delete` removes a whole trip from the graph, the published pages, the atlas and MCP. It names the trip in `tripId`, with `text: null`, an empty `meta` and no attachment, and it cannot itself be edited, deleted or published. Its tombstone is `deletedAt` on the ledger row `TRIP#<tripId>/STATE`, written together with `visibility: hidden` before the event reaches Kafka, so every guard for hidden trips applies at once; the first time is kept. Events of the trip that arrive later are accepted and archived, and the consumers ignore them. The app sends a `trip_delete` for a trip that has ended, once the owner has confirmed it (§4.1), and sends no other event of the trip from then on. A phone that did not delete the trip stops sending its events once `GET /v1/trips/{tripId}` answers `410` (§4.7). **Decision: the archive keeps a deleted trip's events, its `trip_delete` and the uploaded originals**, and a replay leaves the trip deleted (§6.3). The API has no undo: publishing a deleted trip answers `410` (§5.6), and docs/UNPUBLISH_PLAN.md has the manual restore.
 
 **Back-compat (hard requirement):** the shipped v0.1.0 app sends only `text` + `meta`. The produce λ synthesizes: `eventId = uuidFrom(sha256(rawBody))`, `createdAt` from `meta.timestamp` or receipt time, `tripId` from the ledger's active-trip window, `tzOffsetMin = null`. Keep a captured real payload as a golden test fixture forever.
 
@@ -227,6 +227,22 @@ Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at rece
    deleted"; none of them is sent, an edit to one changes the phone only,
    and "Clear sent" removes them all, sent or not, behind one confirm that
    offers no "Delete everywhere".
+9. **Deleting a trip** (§3.2): the Outbox offers "Delete trip…" in the
+   section menu of a trip that has ended; the menu of the trip under way says
+   to end it first. The question names the trip and counts its events on the
+   phone, those never sent, and those the server has not confirmed.
+   Confirming queues one `trip_delete`, which goes out like any other event,
+   and marks the trip deleted as in item 8. The trip's events leave the
+   phone, files included, once the server accepts the `trip_delete`; one
+   saved into the trip after the confirmation stays. A refusal brings the
+   trip back as it was, and so does discarding the `trip_delete` while the
+   server cannot have it. After an attempt that may have arrived it cannot be
+   discarded, because a deleted trip has no undo.
+10. **A capture saved after its trip was deleted**: a capture belongs to the
+    trip under way when it is saved. With none under way, it belongs to the
+    one under way when its screen opened if that trip is marked deleted, and
+    stays on the phone with it. Sent without a trip, it would be published as
+    a stray (§9.7).
 
 ### 4.2 Maps instead of JSON
 1. `location` detail: MapKit `Map` with marker; raw metadata collapses behind a disclosure.
@@ -299,6 +315,7 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] Note captured with **Include Location** inside a privacy zone sends without coordinates; outside a zone it carries them and lands on the map
 - [ ] Ending a trip stops tracking; the `trip_end` arrives after the trip's last fixes and, outside a zone, carries the phone's position
 - [ ] A photo taken offline closes its screen at once and sends when the network returns
+- [ ] Deleting an ended trip in airplane mode keeps its events on the phone; discarding the deletion brings the trip back; with a network, the page goes and the trip's events leave the phone
 - [ ] A one-minute video recorded with Optimized quality goes out as a 720p MP4 through an upload link, with progress in the Outbox, while the app is in the background; its event lands with the file at `assets/<eventId>/attachment.mp4`
 
 ### 4.10 "Include Location" content geotags
@@ -862,7 +879,7 @@ jobs:
 | MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows; tools per tier (`query_graph` for the owner token only); a trip without a ledger STATE row withheld from friends; `graph://stats` without the trips withheld from the caller |
 | Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
 | Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |
-| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; trip lifecycle (ending stops tracking, markers follow the last fixes, marker places, §4.11); capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10); files over 4 MiB (exactly 4 MiB inline, link request and PUT shape, by-reference events last, 403 → new link, 409 → upload again, 413 final, relaunch and force quit, Wi-Fi gate, cancel and delete); video preparation (H.264 + AAC in MP4 with cover art and no place, device or date metadata, from an HEVC clip written in the test); 60 s clip and 30 min voice-note limits |
+| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; trip lifecycle (ending stops tracking, markers follow the last fixes, marker places, §4.11); capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10); deleting a trip (offered only once it has ended; the `trip_delete` as JSON; events kept until it is accepted; discard, refusal and relaunch) and captures saved after it; files over 4 MiB (exactly 4 MiB inline, link request and PUT shape, by-reference events last, 403 → new link, 409 → upload again, 413 final, relaunch and force quit, Wi-Fi gate, cancel and delete); video preparation (H.264 + AAC in MP4 with cover art and no place, device or date metadata, from an HEVC clip written in the test); 60 s clip and 30 min voice-note limits |
 | E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger until BOTH `archived` AND `graphed` (asserts the archive path end-to-end) → assert node via MCP `get_event` → PUT 16 bytes to S3 through a `/v1/uploads` link → re-POST the event naming the upload (`duplicate:true`, file copied to `assets/`) → `409 upload_missing` for an upload nobody made → clean up the ledger row + graph node + S3 archive object. The only test of the presigned link and the copy against real S3; each run leaves the 16-byte file under `assets/` |
 
 ---

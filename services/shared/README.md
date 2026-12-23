@@ -122,6 +122,7 @@ The schema refuses an edit that changes none of the three.
 ```
 
 - It needs `tripId`. `text` is null and `meta` is empty, so it carries no device details and no file.
+- The schema takes it for any trip. The app offers it only for a trip that has ended ([app/README.md](../../app/README.md#deleting-a-trip)).
 - It becomes no graph node, cannot be edited or deleted, and is left out of every page.
 - The tombstone is `deletedAt` on the trip's ledger row `TRIP#<tripId>/STATE`, written with `visibility: hidden` by `createDdbTripTombstoneStore`. The produce function writes it before the event goes to Kafka, `just replay` before it sends anything, and the graph-writer when it handles the event. The first time is kept. `withheldReason` answers `'deleted'` for the row, whatever else it holds.
 - Events of the trip that arrive afterwards are accepted and archived, and every consumer ignores them.

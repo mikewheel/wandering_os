@@ -191,14 +191,14 @@ delivered to the graph-writer again, it is already graphed: the graph-writer
 forwards it without writing the tombstone again, and the restored trip keeps
 its page.
 
-A phone that learned of the deletion from `GET /v1/trips/<id>` keeps the trip
-marked deleted after a restore
-([app/README.md](../app/README.md#a-trip-released-or-deleted-on-the-website)):
+A phone that knows of the deletion keeps the trip marked deleted after a
+restore, and sends none of its events
+([app/README.md](../app/README.md#a-trip-marked-deleted)):
 
-- It sends none of the events it still holds for the trip, and its Outbox
-  lists them under "Trip deleted".
-- If the trip was under way on that phone, the phone ended it without sending
-  `trip_end`, so the restored trip has no end.
+| Phone | What it still holds of the trip |
+|---|---|
+| Deleted the trip | Only events saved into the trip afterwards. Its other copies went when the server accepted the `trip_delete`, and those it had never sent reached no archive, so they are lost |
+| Learned of the deletion from `GET /v1/trips/<id>` | The events it had, listed under "Trip deleted" in its Outbox. If the trip was under way, the phone ended it without sending `trip_end`, so the restored trip has no end |
 
 The page comes down when the live-publisher receives the `trip_delete` from
 `wos.graphed.v1`. The graph-writer forwards it before it writes its batch,
