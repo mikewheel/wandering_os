@@ -17,21 +17,22 @@ const fake = vi.hoisted(() => {
   class FakeMap {
     options: Record<string, unknown>
     center: { lng: number; lat: number }
+    zoomLevel: number
     handlers = new Map<string, Handler[]>()
     jumps: Array<{ center: LonLat }> = []
-    eases: Array<{ center: LonLat }> = []
     sources = new Map<string, unknown>()
     layers: string[] = []
     styles: unknown[] = []
     removed = false
     keyboard = { disableRotation: vi.fn() }
-    touchZoomRotate = { disableRotation: vi.fn() }
+    touchZoomRotate = { disableRotation: vi.fn(), setZoomThreshold: vi.fn() }
 
     constructor(options: Record<string, unknown>) {
       if (state.failToStart) throw new Error('WebGL is not available')
       this.options = options
       const [lng, lat] = options.center as LonLat
       this.center = { lng, lat }
+      this.zoomLevel = options.zoom as number
       state.maps.push(this)
     }
     on(type: string, handler: Handler) {
@@ -44,15 +45,12 @@ const fake = vi.hoisted(() => {
     getCenter() {
       return { ...this.center }
     }
+    getZoom() {
+      return this.zoomLevel
+    }
     jumpTo(options: { center: LonLat }) {
       this.jumps.push(options)
-      this.moveTo(options.center)
-    }
-    easeTo(options: { center: LonLat }) {
-      this.eases.push(options)
-      this.moveTo(options.center)
-    }
-    private moveTo([lng, lat]: LonLat) {
+      const [lng, lat] = options.center
       this.center = { lng, lat }
       this.fire('moveend')
     }
@@ -60,6 +58,22 @@ const fake = vi.hoisted(() => {
     drag(lng: number, lat: number) {
       this.center = { lng, lat }
       this.fire('moveend', { originalEvent: new MouseEvent('mouseup') })
+    }
+    /** The owner zooms. The center stays, but for the last digits of the arithmetic. */
+    zoom() {
+      this.zoomLevel += 1
+      this.center = { lng: this.center.lng + 1e-12, lat: this.center.lat - 1e-12 }
+      this.fire('moveend', { originalEvent: new WheelEvent('wheel') })
+    }
+    /** The owner pinches, and the fingers take the map `px` to the east on the way. */
+    pinch(px: number, zoomBy: number) {
+      this.center.lng += (px * 360) / (512 * 2 ** this.zoomLevel)
+      this.zoomLevel += zoomBy
+      this.fire('moveend', { originalEvent: new Event('touchend') })
+    }
+    /** The owner clicks or taps the map at a place, `at` ms into the page's life. */
+    click(lng: number, lat: number, at = 1000) {
+      this.fire('click', { lngLat: { lng, lat }, originalEvent: { timeStamp: at } })
     }
     addSource(id: string, source: unknown) {
       this.sources.set(id, source)
@@ -127,9 +141,11 @@ const map = () => {
   if (!shown) throw new Error('no map was made')
   return shown
 }
-/** What the picker says of an event without a place, and of a place the route lends it. */
-const NONE = 'No place. Move the map or enter coordinates to set one.'
-const LENT = 'The event has no place of its own, so it follows the route. Move the map or enter coordinates to set one.'
+/** The line under the map: for a place of the event's own, for no place, and for one the route lends it. */
+const TAP = 'Tap or click the map to set the place.'
+const NONE = 'No place. Tap or click the map, or enter coordinates, to set one.'
+const LENT =
+  'The event has no place of its own, so it follows the route. Tap or click the map, or enter coordinates, to set one.'
 const latitude = () => screen.getByRole('textbox', { name: 'Latitude' }) as HTMLInputElement
 const longitude = () => screen.getByRole('textbox', { name: 'Longitude' }) as HTMLInputElement
 const pin = () => document.querySelector('.place-pin')
@@ -181,6 +197,12 @@ describe('PlacePicker', () => {
     expect(screen.getByText(NONE)).toBeTruthy()
   })
 
+  it('says under the map that a tap sets the place', () => {
+    renderPicker()
+    expect(screen.getByText(TAP)).toBeTruthy()
+    expect(screen.queryByText(/^No place\./)).toBeNull()
+  })
+
   it('describes both fields with the line on a missing or a lent place, while it shows', () => {
     const missing = renderPicker({ initial: null })
     for (const field of [latitude(), longitude()]) expect(problemOf(field)).toBe(NONE)
@@ -204,6 +226,53 @@ describe('PlacePicker', () => {
     expect(onChange).toHaveBeenLastCalledWith([-122.41, 37.79])
   })
 
+  it('leaves one finger and the plain wheel to the dialog, which scrolls', () => {
+    renderPicker()
+    expect(map().options.cooperativeGestures).toBe(true)
+  })
+
+  it('takes no place from a zoom, which keeps the center', () => {
+    const { onChange } = renderPicker({ initial: null })
+    act(() => map().zoom())
+    expect(onChange).not.toHaveBeenCalled()
+    expect(latitude().value).toBe('')
+    expect(pin()).toBeNull()
+
+    act(() => map().drag(-122.41, 37.79))
+    act(() => map().zoom())
+    expect(onChange.mock.calls).toEqual([[[-122.41, 37.79]]])
+  })
+
+  it('takes no place from a zoom after typed coordinates moved the map and the place was removed', () => {
+    const { onChange } = renderPicker()
+    fireEvent.change(latitude(), { target: { value: '37.79' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove place' }))
+    act(() => map().zoom())
+    expect(onChange).toHaveBeenLastCalledWith(null)
+    expect(latitude().value).toBe('')
+  })
+
+  it('follows two fingers until their spacing has changed by a quarter', () => {
+    renderPicker()
+    expect(map().touchZoomRotate.setZoomThreshold).toHaveBeenCalledWith(0.3)
+  })
+
+  it('counts a pinch that moves the map a little as a zoom, and puts the pin back on the place', () => {
+    const { onChange } = renderPicker()
+    act(() => map().pinch(20, 1.5))
+    act(() => map().pinch(-20, -2))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(map().getCenter()).toEqual({ lng: PICK[0], lat: PICK[1] })
+    expect(longitude().value).toBe('-122.405800')
+  })
+
+  it('takes the place under the pin when a pinch moves the map far', () => {
+    const { onChange } = renderPicker()
+    act(() => map().pinch(60, 1.5))
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(longitude().value).toBe('-122.404513')
+  })
+
   it('brings a longitude from a copy of the world back into range', () => {
     const { onChange } = renderPicker()
     act(() => map().drag(-122.41 + 360, 37.79))
@@ -220,12 +289,23 @@ describe('PlacePicker', () => {
     expect(latitude().value).toBe('37.802400')
   })
 
-  it('eases to a clicked point and reports it', () => {
+  it('jumps to a clicked point and reports it, so the pin is on the place before the next touch', () => {
     const { onChange } = renderPicker()
-    act(() => map().fire('click', { lngLat: { lng: -122.4, lat: 37.8 } }))
-    expect(map().eases).toEqual([expect.objectContaining({ center: [-122.4, 37.8] })])
+    act(() => map().click(-122.4, 37.8))
+    expect(map().jumps).toEqual([{ center: [-122.4, 37.8] }])
     expect(onChange).toHaveBeenLastCalledWith([-122.4, 37.8])
     expect(latitude().value).toBe('37.800000')
+  })
+
+  it('picks the point of the first tap of a double-tap, which moves the map under the second', () => {
+    const { onChange } = renderPicker()
+    act(() => map().click(-122.4, 37.8, 5000))
+    act(() => map().click(-122.395, 37.798, 5200))
+    act(() => map().click(-122.39, 37.796, 5400))
+    expect(onChange.mock.calls).toEqual([[[-122.4, 37.8]]])
+
+    act(() => map().click(-122.395, 37.798, 5800))
+    expect(onChange).toHaveBeenLastCalledWith([-122.395, 37.798])
   })
 
   it('jumps the map to a valid pair typed into the fields, and leaves the typing as it is', () => {
@@ -306,6 +386,7 @@ describe('PlacePicker', () => {
     const { onChange } = renderPicker({ canRemove: false, lent: true })
     expect(screen.queryByRole('button', { name: 'Remove place' })).toBeNull()
     expect(screen.getByText(LENT)).toBeTruthy()
+    expect(screen.queryByText(TAP)).toBeNull()
     // The fields and the pin show the place, as the page does.
     expect(latitude().value).toBe('37.802400')
     expect(pin()).not.toBeNull()
@@ -313,6 +394,7 @@ describe('PlacePicker', () => {
     act(() => map().drag(-122.41, 37.79))
     expect(onChange).toHaveBeenLastCalledWith([-122.41, 37.79])
     expect(screen.queryByText(LENT)).toBeNull()
+    expect(screen.getByText(TAP)).toBeTruthy()
     fireEvent.paste(latitude(), { clipboardData: { getData: () => '37.8024, -122.4058' } })
     expect(screen.getByText(LENT)).toBeTruthy()
   })
@@ -333,9 +415,21 @@ describe('PlacePicker', () => {
     fake.state.failToStart = true
     const { onChange } = renderPicker()
     expect(screen.getByText('Map unavailable in this browser — enter coordinates.')).toBeTruthy()
+    expect(screen.queryByText(/Tap or click the map/)).toBeNull()
     expect(pin()).toBeNull()
     fireEvent.change(latitude(), { target: { value: '37.8' } })
     expect(onChange).toHaveBeenLastCalledWith([-122.4058, 37.8])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove place' }))
+    expect(screen.getByText('No place. Enter coordinates to set one.')).toBeTruthy()
+  })
+
+  it('points a lent place to the fields alone when the map cannot start', () => {
+    fake.state.failToStart = true
+    renderPicker({ canRemove: false, lent: true })
+    expect(problemOf(latitude())).toBe(
+      'The event has no place of its own, so it follows the route. Enter coordinates to set one.',
+    )
+    expect(screen.queryByText(/Tap or click the map/)).toBeNull()
   })
 
   it('switches to the OSM raster style once when the style fails before it loads', () => {
@@ -358,12 +452,13 @@ describe('PlacePicker', () => {
     expect(map().options.style).toBe(OSM_RASTER_STYLE)
   })
 
-  it('ignores the map and turns the fields off while disabled', () => {
+  it('puts the map back and turns the fields off while disabled', () => {
     const { onChange, rerender } = renderPicker()
     rerender({ disabled: true })
     act(() => map().drag(-122.41, 37.79))
-    act(() => map().fire('click', { lngLat: { lng: -122.4, lat: 37.8 } }))
+    act(() => map().click(-122.4, 37.8))
     expect(onChange).not.toHaveBeenCalled()
+    expect(map().getCenter()).toEqual({ lng: PICK[0], lat: PICK[1] })
     expect(latitude().disabled).toBe(true)
     expect(longitude().disabled).toBe(true)
     expect((screen.getByRole('button', { name: 'Remove place' }) as HTMLButtonElement).disabled).toBe(true)

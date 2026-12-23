@@ -405,6 +405,29 @@ describe('Viewer after an owner change', () => {
   })
 })
 
+describe('a trip that fails to load', () => {
+  async function openMissing(url: string) {
+    window.history.replaceState(null, '', url)
+    render(<App />)
+    await advance(0)
+    const alert = screen.getByRole('alert')
+    const links = within(alert).getAllByRole('link').map((a) => a.getAttribute('href'))
+    return { text: alert.textContent, links }
+  }
+
+  it('points a visitor of a trip page to the homepage and to no sample trip', async () => {
+    const { text, links } = await openMissing('/trips/no-such-trip/')
+    expect(text).toContain('Couldn\'t load “trips/no-such-trip”')
+    expect(text).toContain('Reload the page to try again, or see all trips.')
+    expect(links).toEqual(['/'])
+  })
+
+  it('points to the sample trips on any other path', async () => {
+    const { links } = await openMissing('/?trip=fixtures/no-such-sample')
+    expect(links).toEqual(['?trip=fixtures/sf-archived', '?trip=fixtures/sf-live'])
+  })
+})
+
 describe('Viewer in a browser without WebGL 2', () => {
   it('shows a message in place of the map, and the card and timeline still work', async () => {
     await openTrip('/?trip=fixtures/sf-archived')

@@ -195,6 +195,32 @@ test('owner mode: the page behind the Unpublish dialog does not scroll', async (
     .toBeGreaterThan(0)
 })
 
+test('owner mode: over the place map, the wheel and one finger scroll the edit dialog', async ({ page }) => {
+  // The second card's photo, without a place of its own.
+  const events = archived.events.map((event, i) => (i === 1 ? { ...event, coords: null } : event))
+  await page.route('**/fixtures/sf-archived/data.json', (route) => route.fulfill({ json: { ...archived, events } }))
+  await mockApi(page)
+  await page.setViewportSize({ width: 1180, height: 720 })
+  await page.goto(OWNER_URL)
+  await page.locator('.card-nav').getByRole('button', { name: 'Next event' }).click()
+  await page.getByRole('button', { name: 'Edit caption' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+  const map = dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
+
+  // Playwright has no swipe in WebKit. What the browser may do with a finger is in the canvas's style.
+  expect(await map.evaluate((canvas) => getComputedStyle(canvas).touchAction)).toBe('pan-x pan-y')
+
+  await map.hover()
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, 100)
+      return dialog.evaluate((node) => node.scrollTop)
+    })
+    .toBeGreaterThan(100)
+  await expect(dialog.getByRole('textbox', { name: 'Latitude' })).toHaveValue('')
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+})
+
 test('owner mode: the gear and its panel have 44 px controls on a phone', async ({ page }) => {
   await mockApi(page)
   await page.setViewportSize({ width: 375, height: 667 })

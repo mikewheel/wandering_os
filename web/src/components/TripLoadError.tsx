@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { publishBody } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import { loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
@@ -30,8 +31,9 @@ export interface TripLoadErrorProps {
  * - A visitor sees the failure and the owner gear, where an owner can paste
  *   a token.
  * - With a token stored and an API base, the owner also gets Re-publish for
- *   the trip. Once the API accepts it, the screen calls `reload`, which shows
- *   the trip, at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
+ *   the trip, which asks first, because the trip may be held or still live.
+ *   Once the API accepts it, the screen calls `reload`, which shows the trip,
+ *   at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
  *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers
  *   Try again, which starts the looks over without another publish: a trip
  *   with many photos can still be publishing, and Lambda retries a failed
@@ -145,6 +147,8 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
         apiBase={apiBase}
         token={token}
         offerUnpublish={false}
+        confirmPublish
+        publishBody={publishBody(null)}
         onPublish={onPublish}
       />
       <p className="load-error-status" role="status" data-testid="republish-status">
