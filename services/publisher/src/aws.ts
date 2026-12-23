@@ -7,6 +7,7 @@ import {
 } from '@aws-sdk/client-s3'
 import { GetCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
+  tripStartStored,
   withheldReason,
   zoneListSchema,
   type PrivacyZone,
@@ -67,6 +68,35 @@ export function createDdbVisibilityLoader(
     } catch (error) {
       // table not wired yet = visible; everything else surfaces
       if ((error as Error).name === 'ResourceNotFoundException') return null
+      throw error
+    }
+  }
+}
+
+/**
+ * Whether a trip's `trip_start` is stored, by the shared `tripStartStored`
+ * rule over its `TRIP#<id>/STATE` row. The produce function writes
+ * `startedAt` before `trip_start` reaches Kafka, and a replay rebuilds it in
+ * the graph-writer. A missing table counts as started, as in the visibility
+ * loader; any other read failure throws.
+ */
+export function createDdbTripStartedLoader(
+  ddb: DynamoDBDocumentClient,
+  table: string,
+): (tripId: string) => Promise<boolean> {
+  return async (tripId) => {
+    try {
+      const { Item } = await ddb.send(
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true,
+          ProjectionExpression: 'startedAt',
+        }),
+      )
+      return tripStartStored(Item)
+    } catch (error) {
+      if ((error as Error).name === 'ResourceNotFoundException') return true
       throw error
     }
   }

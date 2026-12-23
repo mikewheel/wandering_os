@@ -156,7 +156,7 @@ export class ObservabilityStack extends Stack {
         logGroupNames: [graph.writer.fn.logGroup.logGroupName],
         queryLines: [
           'filter msg = "processed" and not ispresent(replay)',
-          'stats pct(tookMs, 95) as writeMs, pct(lagMs, 95) as delayMs by bin(5m)',
+          'stats pct(tookMs / coalesce(runSize, 1), 95) as writeMs, pct(lagMs, 95) as delayMs by bin(5m)',
         ],
       }),
     )

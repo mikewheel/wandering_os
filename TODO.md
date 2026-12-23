@@ -40,7 +40,7 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146 and 151 list;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158, 159 and 161 list;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity;
    - `just flash` with the app changes that have merged since, with the checks that pull request 153 lists.
 
@@ -49,11 +49,10 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Privacy and security
 
 1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
-2. **MCP gives out a location captured outside every trip** · Claude. `where_at` in services/mcp/src/server.ts answers with events that belong to no trip, to anyone. The website shows such notes and photos as stray captures and leaves out a `location`, so MCP tells friends of a place the site does not publish. Privacy zones still apply. The graph holds one such event, from 2026-07-04. Finished when friends and anonymous callers get from `where_at` what the homepage shows, with a test.
 
 ## Live pages
 
-1. **A live page falls behind on a fast drive** · Claude. The graph-writer (services/graph-writer/src/writer.ts) stores one event at a time, each in about ten round trips to the graph in Belgium, which takes 0.9 s. A note or photo waits for the location fixes sent before it, and only then do the page's own 45-second wait and one-minute schedule begin. A walk stays well within that rate. A drive above about 50 km/h (30 mph) with the default Stroll profile, a fix every 12 m, sends fixes faster than they are stored. Transit, a fix every 100 m, keeps up at any speed on a road. A backlog of 1,000 fixes, as after hours without signal, takes a quarter of an hour. Finished when a batch of fixes is stored in a few round trips, with both chains still right for late events, and a test trip in production shows the new rate.
+1. **A backlog that arrives late is stored one fix at a time** · Claude. The graph-writer (services/graph-writer/src/runs.ts) stores a run of location fixes in one go only at the end of a trip. When a newer event is already in the graph, such as a note added on the website while the phone had no signal, each fix of the backlog is put in its place by itself, which takes about 0.4 s. A backlog of 1,000 fixes then takes about seven minutes. Finished when a run of late fixes is stored in a few round trips too, with both chains still right, or the item is dropped.
 
 ## The iPhone app
 
@@ -94,6 +93,7 @@ Open work in priority order: sections first, then items within each section. Eac
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 3. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of their 128 MB. Pull request 149 gives each 256 MB and waits for the backend deploy after your trip. Finished when they have it in production.
 4. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
+5. **Tests on a graph of your own** · Claude. With `WOS_GRAPH_URI` set, the graph-writer's Neo4j tests leave about 185 trips in the graph, although docs/TESTING.md says that the suites delete theirs. A second run then fails, and so do two tests of MCP. The Neo4j tests in services/shared/test/graph.test.ts have five seconds each, which a busy machine misses. CI starts a new container for each file and is not affected. Finished when a second run on the same graph passes and those tests have more time.
 
 ## Look and feel
 
@@ -110,7 +110,6 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Let Claude write to trips through MCP** · Decide. Owner-only tools to add notes, link events and import photos, all going through `/v1/produce`. `@bot` would also gain access to the graph.
 2. **Other model providers for the app** · Decide. Plan: [APPLE_FOUNDATION_MODELS_PROVIDERS.md](docs/plans/APPLE_FOUNDATION_MODELS_PROVIDERS.md).
-3. **A stay can go missing between two pages of `get_timeline`** · Claude. The query in services/mcp/src/server.ts sorts a stay after the location point with the same time, and the next page's cursor starts past both, so a stay at the end of a page is left out. Pages of the default size lose none on the three July trips. Finished when the sort and the cursor use the same order, with a test.
 
 ## Without a schedule
 
@@ -152,16 +151,19 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: a missed step breaks main until the next CI run on main shows it.
 
    Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
-6. **Write `trips/index.json` with a condition** · Claude. The publishers' upsert and takedown in services/publisher/src/core.ts, and `removeFromTripsIndex` in services/api/src/trips.ts, read the trips index and write it back with no condition, so a publish of one trip that reads it just before another trip's takedown can write the hidden or deleted trip back. The atlas is already written with `If-Match`. Finished when every write of the index is conditional on the ETag it read and retries on a 412, with a test.
-7. **Check a whole batch before any ledger write** · Claude. `POST /v1/produce` writes each event's ledger rows as it goes, so a batch refused at a later event leaves the earlier events' rows behind. A `trip_delete` among them leaves its tombstone, which hides the trip before the delete is accepted. The app then sends the batch's events one at a time, and the ledger tracks which events reached Kafka, so nothing is lost. Finished when services/api/src/produce.ts validates every event of a batch before it writes anything, with a test.
-8. **`just publish --atlas` can list a trip before its `trip_start`** · Claude. `rebuildAtlas` in services/publisher/src/atlas.ts lists every trip in the graph and skips only withheld ones. A trip whose note reached the graph before its `trip_start` has no withheld reason yet, so a rebuild in that moment puts it on the atlas under its id, even when its `trip_start` holds it until it ends. The live-publisher waits for the `trip_start` instead. Finished when the rebuild leaves out a trip that has neither a stored `trip_start` nor a final-pass publish, with a test.
-9. **MCP reads the ledger with its own scan** · Claude. services/mcp/src/ledgerScan.ts reads the trips and the deleted events in one pass over the ledger, and `readTripStates` in services/shared, which the trips API uses, reads the trips. Finished when one reader serves both without a second scan for MCP, or the item is dropped.
-10. **An id in upper case keeps a deleted event's files public** · Claude. `revisionOf` in services/shared/src/revisions.ts lowers the case of the id an `event_delete` names, and the envelope keeps the case of an event's own id. A photo sent with an upper-case id stays public after its delete. The app and the import tools send lower case. Finished when the envelope lowers the id too, with a test.
 
 ## Done recently
 
 - 2026-12-23 · The app deletes a trip that has ended, from its section in the Outbox, after a question that names it and counts its events
 - 2026-12-23 · A capture saved after its trip was deleted stays on the phone with that trip. Before, it went out without a trip and showed among the homepage's stray captures
+- 2026-12-23 · MCP leaves out the altitude and accuracy of an event inside a privacy zone. Before, `get_event` gave them out beside the empty place or the decoy
+- 2026-12-23 · Of the events outside every trip, MCP shows friends the stray captures that the homepage shows, and as much of each. Before, it also gave out a location
+- 2026-12-23 · In MCP a timeline neither loses nor repeats an event between two pages, a route keeps its last point, and a query of the owner returns nothing of a trip that is deleted while it runs
+- 2026-12-23 · MCP and the trips API read trips and deletes from the ledger through one reader, and the smoke test after a deploy fails when MCP does not return its event
+- 2026-12-23 · A live page keeps up with a fast drive: the graph-writer stores 25 location fixes in 0.35 s, where they took 25 s, and a note or photo in 0.3 s, where it took 0.9 s
+- 2026-12-23 · A trip taken down while another trip, its own page or the homepage map is being written stays down. Before, a write that had read the list earlier could put it back
+- 2026-12-23 · The API checks every event of a request before it stores any of them, so a refused batch leaves nothing behind, and it stores event ids in lower case, so the file of a deleted photo leaves the site however its id was written
+- 2026-12-23 · `just publish --atlas` leaves out a trip whose start has not arrived, which may still hold the trip until it ends
 - 2026-12-23 · MCP leaves out a deleted event, the bot's reply to it and the stays around it within about a minute of the delete, also while the graph is paused
 - 2026-12-23 · The type checks and tests run on TypeScript 7, Vitest 5 and jsdom 31. The type check of all workspaces takes three seconds, where it took half a minute
 - 2026-12-23 · In owner mode the website deletes a whole trip that has ended, after a question that names it, and the homepage edits and deletes stray captures

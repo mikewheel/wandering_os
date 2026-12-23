@@ -15,7 +15,7 @@ import {
 } from '@wos/shared'
 import { createProduceHandler } from '../src/produce.js'
 import { createTripsHandler } from '../src/trips.js'
-import { apiEvent, multipartBody, parseBody } from './helpers.js'
+import { apiEvent, multipartBody, parseBody, readFixture } from './helpers.js'
 
 /**
  * The produce handler and the trips routes against DynamoDB Local, because
@@ -73,7 +73,7 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
 
   /** Runs as the handler sends, to read what the ledger held before Kafka saw the event. */
   let atSend: (() => Promise<void>) | undefined
-  const post = async (over: Partial<Envelope> & { eventId: string }) => {
+  const produce = async (part: 'event' | 'events', payload: unknown) => {
     sent = []
     const handler = createProduceHandler({
       s3: new S3Client({}),
@@ -86,18 +86,7 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       env: { assetsBucket: 'assets', ledgerTable: TABLE },
       now: () => new Date((clock += 1000)),
     })
-    const envelope = {
-      schema: 1,
-      type: 'note',
-      createdAt: '2026-07-04T16:00:00.000Z',
-      tzOffsetMin: -420,
-      tripId: null,
-      streamSessionId: null,
-      text: null,
-      meta: {},
-      ...over,
-    }
-    const body = multipartBody('B', [{ name: 'event', data: JSON.stringify(envelope) }])
+    const body = multipartBody('B', [{ name: part, data: JSON.stringify(payload) }])
     return handler(
       apiEvent({
         headers: { 'content-type': 'multipart/form-data; boundary=B', authorization: 'Bearer owner' },
@@ -105,6 +94,18 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       }),
     )
   }
+  const envelopeOf = (over: Partial<Envelope> & { eventId: string }) => ({
+    schema: 1,
+    type: 'note',
+    createdAt: '2026-07-04T16:00:00.000Z',
+    tzOffsetMin: -420,
+    tripId: null,
+    streamSessionId: null,
+    text: null,
+    meta: {},
+    ...over,
+  })
+  const post = (over: Partial<Envelope> & { eventId: string }) => produce('event', envelopeOf(over))
   const row = async (pk: string, sk: string) =>
     (await ddb.send(new GetCommand({ TableName: TABLE, Key: { pk, sk } }))).Item
   const state = (tripId: string) => row(`TRIP#${tripId}`, 'STATE')
@@ -274,6 +275,20 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       expect(await store.get('t-rev', uuid(40))).toEqual({ deleted: false, text: 'fixed' })
     })
 
+    it('finds a photo that was sent under an upper-case id, whose repeat in either case is a duplicate', async () => {
+      const photo = { type: 'photo' as const, tripId: 't-case', text: 'pier' }
+      const first = await post({ ...photo, eventId: uuid(48).toUpperCase() })
+      expect(parseBody(first)).toMatchObject({ eventId: uuid(48), duplicate: false })
+      for (const eventId of [uuid(48), uuid(48).toUpperCase()]) {
+        expect(parseBody(await post({ ...photo, eventId }))).toMatchObject({ eventId: uuid(48), duplicate: true })
+      }
+
+      const removed = await revise('event_delete', 47, uuid(48), { tripId: 'wrong' })
+      expect(removed.statusCode).toBe(202)
+      expect(sent[0]).toMatchObject({ type: 'event_delete', tripId: 't-case' })
+      expect(await createDdbRevisionStore(ddb, TABLE).get('t-case', uuid(48))).toEqual({ deleted: true })
+    })
+
     it('keeps the newest edit when an older one arrives late', async () => {
       await post({ eventId: uuid(42), tripId: 't-rev', text: 'a' })
       await revise('event_edit', 43, uuid(42), { text: 'new', createdAt: '2026-12-02T00:00:00.000Z' })
@@ -350,6 +365,136 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       expect((await state('t-name'))?.summary).toBe('v2')
       await post(summary)
       expect((await state('t-name'))?.summary).toBe('v2')
+    })
+  })
+
+  describe('a batch', () => {
+    const imported = { importedAt: 'x' }
+    const revision = (type: 'event_edit' | 'event_delete', n: number, target: string, over: Partial<Envelope> = {}) =>
+      envelopeOf({
+        eventId: uuid(n),
+        type,
+        tripId: 'wrong',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        text: type === 'event_edit' ? 'fixed' : null,
+        meta: { targetEventId: target },
+        ...over,
+      })
+    const move = (n: number, target: string, newCreatedAt: string) =>
+      revision('event_edit', n, target, { text: null, meta: { targetEventId: target, newCreatedAt } })
+    const revisionOfEvent = (tripId: string, eventId: string) =>
+      createDdbRevisionStore(ddb, TABLE).get(tripId, eventId)
+
+    it('changes nothing in the ledger when its last event is refused, a trip_delete included', async () => {
+      await start('t-kept', 240, { createdAt: '2026-12-14T00:00:00.000Z' })
+      const before = await state('t-kept')
+      const refused = await produce('events', [
+        envelopeOf({ eventId: uuid(241), tripId: 't-kept', text: 'first' }),
+        envelopeOf({ eventId: uuid(242), type: 'trip_delete', tripId: 't-kept' }),
+        revision('event_delete', 243, uuid(240)),
+      ])
+      expect(refused.statusCode).toBe(400)
+      expect(parseBody(refused).error).toBe('a trip_start event cannot be deleted')
+      expect(sent).toHaveLength(0)
+      expect(await state('t-kept')).toEqual(before)
+      expect(withheldReason(await state('t-kept'))).toBeNull()
+      expect(await active()).toBe('t-kept')
+      for (const n of [241, 242, 243]) expect(await row(`EV#${uuid(n)}`, 'META')).toBeUndefined()
+
+      // the app then sends the events one at a time, and each is a first
+      const single = await post({ eventId: uuid(241), tripId: 't-kept', text: 'first' })
+      expect(parseBody(single)).toMatchObject({ eventId: uuid(241), duplicate: false })
+      await end('t-kept', 244, { createdAt: '2026-12-14T10:00:00.000Z' })
+    })
+
+    it('files an edit and a delete under the trip of the events they name, sent in the same batch', async () => {
+      const result = await produce('events', [
+        envelopeOf({ eventId: uuid(250), tripId: 't-batch', text: 'tpyo' }),
+        envelopeOf({ eventId: uuid(251), tripId: 't-batch', text: 'by mistake' }),
+        revision('event_edit', 252, uuid(250)),
+        revision('event_delete', 253, uuid(251)),
+      ])
+      expect(parseBody(result)).toEqual({ accepted: 4, duplicates: 0 })
+      expect(sent.map((env) => env.tripId)).toEqual(['t-batch', 't-batch', 't-batch', 't-batch'])
+      expect(await revisionOfEvent('t-batch', uuid(250))).toEqual({ deleted: false, text: 'fixed' })
+      expect(await revisionOfEvent('t-batch', uuid(251))).toEqual({ deleted: true })
+    })
+
+    it('renames a trip whose trip_start is in the same batch', async () => {
+      const result = await produce('events', [
+        envelopeOf({ eventId: uuid(255), type: 'trip_start', tripId: 't-batch-name', text: 'Maine', meta: imported }),
+        revision('event_edit', 256, uuid(255), { text: 'Acadia' }),
+      ])
+      expect(parseBody(result)).toEqual({ accepted: 2, duplicates: 0 })
+      expect((await state('t-batch-name'))?.name).toBe('Acadia')
+    })
+
+    it('checks an edit or delete against an event of the same batch', async () => {
+      const tripId = 't-batch-check'
+      const trip = [
+        envelopeOf({ eventId: uuid(260), type: 'trip_start', tripId, text: 'Maine', meta: imported }),
+        envelopeOf({ eventId: uuid(261), tripId, createdAt: '2026-07-05T10:00:00.000Z', text: 'on the pier' }),
+        envelopeOf({ eventId: uuid(262), type: 'trip_end', tripId, createdAt: '2026-07-08T16:00:00.000Z' }),
+        // the end of another trip sets no limit
+        envelopeOf({ eventId: uuid(264), type: 'trip_end', tripId: 't-batch-other', createdAt: '2026-07-01T00:00:00.000Z' }),
+      ]
+      const answers: [Record<string, unknown>, string][] = [
+        [revision('event_delete', 263, uuid(260)), 'a trip_start event cannot be deleted'],
+        [
+          move(263, uuid(261), '2026-07-04T15:59:59.000Z'),
+          'meta.newCreatedAt is before the trip, which started at 2026-07-04T16:00:00.000Z',
+        ],
+        [
+          move(263, uuid(261), '2026-07-08T16:00:01.000Z'),
+          'meta.newCreatedAt is after the trip, which ended at 2026-07-08T16:00:00.000Z',
+        ],
+      ]
+      for (const [refused, error] of answers) {
+        const result = await produce('events', [...trip, refused])
+        expect(result.statusCode).toBe(400)
+        expect(parseBody(result).error).toBe(error)
+        expect(await state(tripId)).toBeUndefined()
+      }
+
+      const moved = await produce('events', [...trip, move(263, uuid(261), '2026-07-05T19:00:00.000Z')])
+      expect(parseBody(moved)).toEqual({ accepted: 5, duplicates: 0 })
+      expect((await revisionOfEvent(tripId, uuid(261)))?.createdAt).toBe('2026-07-05T19:00:00.000Z')
+    })
+
+    it('keeps the stored start of a trip when its trip_start is sent again with an edit', async () => {
+      const tripId = 't-batch-again'
+      const trip_start = { eventId: uuid(265), type: 'trip_start' as const, tripId, text: 'Maine', meta: imported }
+      await post(trip_start)
+      await post({ eventId: uuid(266), tripId, createdAt: '2026-07-05T10:00:00.000Z' })
+      const result = await produce('events', [
+        // a second trip_start for the trip, with a later time, leaves startedAt as it is
+        envelopeOf({ ...trip_start, eventId: uuid(267), createdAt: '2026-07-06T00:00:00.000Z' }),
+        move(268, uuid(266), '2026-07-05T09:00:00.000Z'),
+      ])
+      expect(parseBody(result)).toEqual({ accepted: 2, duplicates: 0 })
+      expect((await state(tripId))?.startedAt).toBe('2026-07-04T16:00:00.000Z')
+    })
+
+    it('puts the v0.1.0 events that follow a trip_start into its trip', async () => {
+      const note = JSON.parse(readFixture('legacy-note.json')) as { id: string }
+      const location = JSON.parse(readFixture('legacy-location.json')) as { id: string }
+      const result = await produce('events', [
+        note,
+        envelopeOf({ eventId: uuid(270), type: 'trip_start', tripId: 't-batch-v010', createdAt: '2026-12-15T00:00:00.000Z' }),
+        location,
+        revision('event_edit', 271, location.id),
+      ])
+      expect(parseBody(result)).toEqual({ accepted: 4, duplicates: 0 })
+      expect(sent.map((env) => env.tripId)).toEqual([null, 't-batch-v010', 't-batch-v010', 't-batch-v010'])
+      expect(await row(`EV#${location.id.toLowerCase()}`, 'META')).toMatchObject({ tripId: 't-batch-v010' })
+      await end('t-batch-v010', 272, { createdAt: '2026-12-15T10:00:00.000Z' })
+    })
+
+    it('counts the second of two equal events as a duplicate', async () => {
+      const note = envelopeOf({ eventId: uuid(275), tripId: 't-batch', text: 'once' })
+      const result = await produce('events', [note, note])
+      expect(parseBody(result)).toEqual({ accepted: 1, duplicates: 1 })
+      expect(new Set(sent.map((env) => env.seq)).size).toBe(1)
     })
   })
 
@@ -595,18 +740,22 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     })
 
     it('reads an event whose client sent its id in capitals, before and after an edit', async () => {
-      const id = 'ABCDEF01-2345-4789-8BCD-EF0123456789'
-      await post({ eventId: id, text: 'sent in capitals' })
+      const sentId = 'ABCDEF01-2345-4789-8BCD-EF0123456789'
+      const eventId = sentId.toLowerCase()
+      const expectBoth = async (event: object) => {
+        for (const id of [sentId, eventId]) expect(parseBody(await read(id))).toMatchObject({ eventId, ...event })
+      }
+      await post({ eventId: sentId, text: 'sent in capitals' })
       await archiveSent()
-      expect(parseBody(await read(id))).toMatchObject({ eventId: id, text: 'sent in capitals', edited: false })
+      await expectBoth({ text: 'sent in capitals', edited: false })
       await post({
         eventId: uuid(146),
         type: 'event_edit',
         createdAt: '2026-12-01T00:00:00.000Z',
         text: 'edited since',
-        meta: { targetEventId: id },
+        meta: { targetEventId: sentId },
       })
-      expect(parseBody(await read(id))).toMatchObject({ eventId: id, text: 'edited since', edited: true })
+      await expectBoth({ text: 'edited since', edited: true })
     })
 
     it('410s an event of a deleted trip', async () => {

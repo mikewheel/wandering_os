@@ -158,6 +158,18 @@ export function archiveKeyFor(eventId: string, createdAt: string): string {
   return `events/${yyyy}/${mm}/${dd}/${eventId}/event.json`
 }
 
+/** Whether an answer of MCP's `get_event` holds the event. The answer for a missing one names the id too. */
+export function mcpReturned(body: string, eventId: string): boolean {
+  try {
+    const { result } = JSON.parse(body) as { result: { isError?: boolean; content: { text: string }[] } }
+    if (result.isError) return false
+    const { event } = JSON.parse(result.content[0]!.text) as { event: { eventId: string } }
+    return event.eventId === eventId
+  } catch {
+    return false
+  }
+}
+
 export interface LedgerMarkers {
   graphedAt?: string
   archivedAt?: string
@@ -336,7 +348,7 @@ async function main(): Promise<void> {
       }),
     })
     const text = await response.text()
-    if (!response.ok || !text.includes(envelope.eventId)) {
+    if (!response.ok || !mcpReturned(text, envelope.eventId)) {
       throw new Error(`MCP get_event failed (${response.status}): ${text.slice(0, 300)}`)
     }
     console.log('✓ MCP get_event sees the node')

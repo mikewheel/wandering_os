@@ -26,7 +26,7 @@ flowchart TD
         subgraph tiers["Role tiers"]
             direction TB
             th["Role - Unlocks"]
-            tOwner["owner - /v1 writes + reads; all 8 MCP tools, query_graph included; non-image attachment links"]
+            tOwner["owner - /v1 writes + reads; all 8 MCP tools, query_graph included; non-image attachment links; held trips; every event outside trips"]
             tFriend["friend - 7 MCP read tools without query_graph, privacy-scrubbed; revocable, labeled in logs"]
             tPublic["public - same reads as friend, anonymous (mcpPublic: true)"]
             tInvalid["Invalid token = 401 - never downgraded to public"]

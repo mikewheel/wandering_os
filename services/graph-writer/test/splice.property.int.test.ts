@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { canMove, haversineMeters, newSeq, type Envelope } from '@wos/shared'
+import { removeTrip } from '../src/revise.js'
 import { writeEnvelope } from '../src/writer.js'
 import {
+  deliverInBatches,
   dockerUp,
   eid,
+  readGraph,
   resetForReplay,
   seededRandom,
   shuffled,
@@ -134,7 +137,25 @@ describe.skipIf(!dockerUp && !external)(
       await expectChains(tripId, blueprint)
       await replayIntoKeptGraph(ports, tripId, received)
       await expectChains(tripId, blueprint)
+      await expectSameInBatches(tripId, received, blueprint)
     })
+
+    /** Kafka hands the events over in batches, in which fixes can be stored together (src/runs.ts). */
+    const expectSameInBatches = async (tripId: string, received: Envelope[], blueprint: Blueprint[]) => {
+      const deliver = async (size: number) => {
+        await removeTrip(h.graph, tripId)
+        const ports = h.makePorts()
+        await deliverInBatches(ports, received, size)
+        await expectChains(tripId, blueprint)
+        return {
+          graph: await readGraph(h.graph, tripId),
+          state: await ports.ledger.getTripState(tripId),
+          counts: [...ports.ledger.counts].sort(),
+        }
+      }
+      const oneByOne = await deliver(1)
+      for (const size of [4, 9, 25]) expect([size, await deliver(size)]).toEqual([size, oneByOne])
+    }
 
     /**
      * Moved events: the content events and every third fix, sent as single
@@ -196,6 +217,7 @@ describe.skipIf(!dockerUp && !external)(
       await expectChains(tripId, final)
       await replayIntoKeptGraph(ports, tripId, received)
       await expectChains(tripId, final)
+      await expectSameInBatches(tripId, received, final)
     })
 
     /** `just replay --trip <id> --reset` with the graph kept: the same envelopes again, in receipt order. */

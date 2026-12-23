@@ -68,13 +68,18 @@ describe('publish CLI plumbing (PRD §9.2)', () => {
 })
 
 /**
- * `just publish` end to end over mocked AWS clients: the ledger holds one
- * trip, the archive has a note in it and in a visible trip, and the web
- * bucket keeps what the CLI writes.
+ * `just publish` end to end over mocked AWS clients. The archive has a note in
+ * each of three trips: one the ledger holds, a visible one, and one whose
+ * trip_start has not arrived. The web bucket keeps what the CLI writes.
  */
-describe('just publish over a held trip', () => {
+describe('just publish over trips that friends may not see yet', () => {
   const HELD = 'test-held-1'
   const VISIBLE = 'test-visible-1'
+  const EARLY = 'test-early-1'
+  const rows: Record<string, object> = {
+    [`TRIP#${HELD}`]: { tripId: HELD, startedAt: '2026-07-10T09:00:00.000Z', publishWhileLive: false },
+    [`TRIP#${VISIBLE}`]: { tripId: VISIBLE, startedAt: '2026-07-11T09:00:00.000Z' },
+  }
   const s3 = mockClient(S3Client)
   const ddb = mockClient(DynamoDBDocumentClient)
   const web = new Map<string, string>()
@@ -82,6 +87,7 @@ describe('just publish over a held trip', () => {
     [
       [HELD, '0197d2a6-0000-4000-8000-000000000001'],
       [VISIBLE, '0197d2a6-0000-4000-8000-000000000002'],
+      [EARLY, '0197d2a6-0000-4000-8000-000000000003'],
     ].map(([tripId, eventId], i) => [
       `events/2026/07/10/${eventId}/event.json`,
       JSON.stringify({
@@ -119,12 +125,7 @@ describe('just publish over a held trip', () => {
       return { ETag: '"1"' }
     })
     ddb.on(GetCommand, { TableName: 'test-zones' }).resolves({ Item: { zones: [] } })
-    ddb.on(GetCommand, { TableName: 'test-ledger' }).callsFake(({ Key }) => ({
-      Item:
-        Key.pk === `TRIP#${HELD}`
-          ? { tripId: HELD, startedAt: '2026-07-10T09:00:00.000Z', publishWhileLive: false }
-          : undefined,
-    }))
+    ddb.on(GetCommand, { TableName: 'test-ledger' }).callsFake(({ Key }) => ({ Item: rows[Key.pk] }))
     ddb.on(QueryCommand).resolves({ Items: [] })
     vi.stubEnv('WOS_WEB_BUCKET', 'test-web')
     vi.stubEnv('WOS_ASSETS_BUCKET', 'test-assets')
@@ -146,7 +147,7 @@ describe('just publish over a held trip', () => {
     expect([...web.keys()]).toEqual([])
   })
 
-  it('--atlas leaves the held trip out', async () => {
+  it('--atlas leaves out the held trip and the one without a trip_start', async () => {
     await publish(['--atlas', '--from-archive'])
     const atlas = JSON.parse(web.get('atlas/data.json')!) as { trips: { id: string }[] }
     expect(atlas.trips.map((trip) => trip.id)).toEqual([VISIBLE])

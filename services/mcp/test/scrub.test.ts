@@ -245,6 +245,17 @@ describe('mask-to-point zones (West End → North Station)', () => {
     ])
   })
 
+  it('gives the decoy without the altitude and the accuracy of the real place', () => {
+    const rows = [
+      { eventId: 'a', ...INTERIOR, alt: 16.2, hAcc: 4.7 },
+      { latitude: INTERIOR.lat, longitude: INTERIOR.lon, altitude: 16.2, horizontalAccuracy: 4.7 },
+    ]
+    expect(scrubRows(rows, MZ)).toEqual([
+      { eventId: 'a', ...MASK, alt: null, hAcc: null },
+      { latitude: MASK.lat, longitude: MASK.lon, altitude: null, horizontalAccuracy: null },
+    ])
+  })
+
   it('still drops rows whose only zone evidence is an anonymous numeric pair — errs private', () => {
     // `RETURN g.lat AS x, g.lon AS y` cannot be safely rewritten, so it drops
     const rows = [{ x: INTERIOR.lat, y: INTERIOR.lon }]
@@ -296,6 +307,15 @@ describe('drop-zone rows keep their content, lose their coordinates (S5)', () =>
   it('nulls legacy latitude/longitude keys too', () => {
     const rows = [{ id: 'b', latitude: INTERIOR.lat, longitude: INTERIOR.lon }]
     expect(scrubRows(rows, ZONES)).toEqual([{ id: 'b', latitude: null, longitude: null }])
+  })
+
+  it('nulls the altitude and the accuracy with the coordinates, and only there', () => {
+    const measured = { alt: 16.2, hAcc: 4.7 }
+    const rows = [{ g: { ...INTERIOR, ...measured } }, { g: { ...EXTERIOR, ...measured } }]
+    expect(scrubRows(rows, ZONES)).toEqual([
+      { g: { lat: null, lon: null, alt: null, hAcc: null } },
+      { g: { ...EXTERIOR, ...measured } },
+    ])
   })
 
   it('aliased anonymous pairs still drop the whole row — errs private', () => {

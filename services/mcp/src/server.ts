@@ -4,6 +4,7 @@ import { z } from 'zod'
 import {
   createLogger,
   haversineMeters,
+  PUBLISHED_EVENT_TYPES,
   STAY_ZONE_MARGIN_M,
   type GraphClient,
   type Logger,
@@ -18,6 +19,7 @@ import {
   dropRowsWithHiddenValues,
   scrubLineStringCoords,
   scrubRows,
+  type HiddenTripValues,
 } from './scrub.js'
 import { GRAPH_SCHEMA_MD, QUERY_GRAPH_NOTES_MD } from './schema-resource.js'
 import { PROMPTS } from './prompts.js'
@@ -25,12 +27,14 @@ import type { Presigner } from './presign.js'
 import type { ZoneSource } from './zones.js'
 import type { HiddenTripSource } from './hiddenTrips.js'
 import { isFix, type DeletedEventSource, type DeletedNode } from './deletedEvents.js'
+import { isStray, isStrayCypher, isStrayLabelCypher, strayView } from './strays.js'
 
 /**
  * Access tiers. `public` (anonymous, behind the WOS_MCP_PUBLIC flag) and
  * `friend` (tokened — the trusted tier) have identical read powers; `owner`
- * additionally gets `query_graph` and presigned URLs for non-image
- * attachments. The §7.3 privacy scrub applies to every tier alike.
+ * additionally gets `query_graph`, presigned URLs for non-image attachments,
+ * held trips and every event outside the trips. The §7.3 privacy scrub applies
+ * to every tier alike.
  */
 export type WosRole = 'owner' | 'friend' | 'public'
 
@@ -80,18 +84,41 @@ const userMessage = (text: string): GetPromptResult => ({
   messages: [{ role: 'user', content: { type: 'text', text } }],
 })
 
-/** Every-nth decimation to ≤ maxPoints, always keeping the last point (turf simplify is the future upgrade). */
+/** At most `maxPoints` (2 or more) of the points, evenly spaced, the first and the last among them. */
 export function decimate<T>(points: T[], maxPoints: number): T[] {
   if (points.length <= maxPoints) return points
-  const step = Math.ceil(points.length / maxPoints)
-  const out: T[] = []
-  for (let i = 0; i < points.length; i += step) out.push(points[i]!)
-  const last = points[points.length - 1]!
-  if (out[out.length - 1] !== last) out.push(last)
-  return out.slice(0, Math.max(maxPoints, 2))
+  const step = (points.length - 1) / (maxPoints - 1)
+  return Array.from({ length: maxPoints }, (_, i) => points[Math.round(i * step)]!)
 }
 
 const idsOf = (nodes: readonly DeletedNode[]): string[] => nodes.map((node) => node.eventId)
+
+/**
+ * Cypher: the caller may see the trip whose id is in `trip`. Takes the
+ * parameters of `shownParams`, as does `nodeShown`.
+ */
+const tripShown = (trip: string): string =>
+  `(${trip} IS NOT NULL AND NOT ${trip} IN $hidden AND ($visible IS NULL OR ${trip} IN $visible))`
+
+/**
+ * Cypher: the caller may see the node in `node`, whose trip's id is in
+ * `trip`. Of the events outside every trip, `trip` null, the owner sees all,
+ * and every other tier the strays.
+ */
+const nodeShown = (node: string, trip: string): string =>
+  `(${tripShown(trip)}
+     OR (${trip} IS NULL AND ($strayTypes IS NULL OR ${isStrayCypher(node)})))`
+
+/**
+ * Cypher: puts the fix that the event in `e` is anchored to in `g`, null when
+ * there is none, and keeps the variables in `kept`. A deleted fix is no
+ * anchor. Of several, which graph writes that overlapped can leave, the
+ * nearest in time counts.
+ */
+const withAnchor = (kept: string): string =>
+  `OPTIONAL MATCH (e)-[at:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
+   WITH ${kept}, g, at.dtSec AS anchorSec ORDER BY anchorSec
+   WITH ${kept}, head(collect(g)) AS g`
 
 /** The fixes of a trip in order. */
 const ROUTE_CYPHER = `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
@@ -99,14 +126,27 @@ const ROUTE_CYPHER = `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
    WITH g ORDER BY g.t, g.seq
    RETURN g.lat AS lat, g.lon AS lon`
 
-/** Timeline cursor: `${t}|${seq}` — opaque to clients. */
-const parseCursor = (cursor: string | undefined): { t: number; seq: string } | null => {
-  if (cursor === undefined) return { t: -1, seq: '' }
-  const split = cursor.indexOf('|')
-  if (split < 1) return null
-  const t = Number(cursor.slice(0, split))
-  if (!Number.isFinite(t)) return null
-  return { t, seq: cursor.slice(split + 1) }
+/**
+ * Stands in for the `seq` of an event without one, such as a stay. It sorts
+ * after every ULID, as null does in Cypher.
+ */
+const NO_SEQ = '~'
+
+/**
+ * The sort keys of a timeline, for the event in `e`. Only the id is unique:
+ * events share times, and several of one time can lack a `seq`.
+ */
+const TIMELINE_ORDER = `e.t, coalesce(e.seq, '${NO_SEQ}'), e.eventId`
+
+/** Timeline cursor, opaque to clients: the sort keys of a page's last event. */
+const cursorOf = ({ t, seq, eventId }: Row): string =>
+  `${t as number}|${(seq as string) || NO_SEQ}|${eventId as string}`
+
+/** The parameters that start a page after a cursor, or null when the cursor is not one of `cursorOf`. */
+const pageAfter = (cursor: string | undefined) => {
+  if (cursor === undefined) return { afterT: null, afterSeq: null, afterId: null }
+  const [, t, afterSeq, afterId] = /^(-?\d+)\|([^|]+)\|([^|]+)$/.exec(cursor) ?? []
+  return t === undefined ? null : { afterT: Number(t), afterSeq, afterId }
 }
 
 /**
@@ -171,7 +211,38 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
 
   const isHidden = async (tripId: string): Promise<boolean> => (await tripAccess()).hides(tripId)
 
+  /** What the caller may see, for a query that reads across trips. */
+  const shownParams = async () => {
+    const { hidden, visible } = await tripAccess()
+    return {
+      hidden: [...hidden],
+      visible: visible ? [...visible] : null,
+      strayTypes: isOwner ? null : [...PUBLISHED_EVENT_TYPES],
+    }
+  }
+
   const goneIds = async (): Promise<string[]> => idsOf(await deps.deletedEvents.load())
+
+  /**
+   * The identifying values that the graph holds of the withheld trips: their
+   * own properties, and those of their events, stays and days. A failed read
+   * fails the call, as when the ids cannot be loaded (§7.3).
+   */
+  const withheldTripValues = async (): Promise<HiddenTripValues> => {
+    const hidden = await deps.hiddenTrips.load()
+    const subgraph =
+      hidden.size === 0
+        ? []
+        : await read(
+            `MATCH (t:Trip) WHERE t.tripId IN $hidden
+             OPTIONAL MATCH (t)-[:INCLUDES]->(n)
+             WITH t, collect(properties(n)) AS nodes
+             OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
+             RETURN properties(t) AS trip, nodes, collect(properties(d)) AS days`,
+            { hidden: [...hidden] },
+          )
+    return collectHiddenTripValues(subgraph)
+  }
 
   /**
    * A trip's distance. `TRACK` leads through a deleted fix until the
@@ -312,8 +383,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     {
       title: 'Trip route',
       description:
-        'The trip track as a GeoJSON LineString Feature, downsampled to at most maxPoints ' +
-        '(every-nth decimation; segments inside privacy zones are elided — gaps are deliberate).',
+        'The trip track as a GeoJSON LineString Feature, evenly thinned to at most maxPoints ' +
+        'with its first and last point (segments inside privacy zones are elided — gaps are deliberate).',
       inputSchema: {
         tripId: z.string(),
         maxPoints: z.number().int().min(2).max(10_000).default(500),
@@ -353,36 +424,39 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     guardTool(
       'get_timeline',
       async ({ tripId, types, cursor, limit }: { tripId: string; types?: string[]; cursor?: string; limit: number }) => {
-        const after = parseCursor(cursor)
-        if (!after) return fail('invalid cursor — pass the nextCursor value from the previous page')
+        const after = pageAfter(cursor)
+        if (!after) {
+          return fail(
+            'invalid cursor — pass the nextCursor value from the previous page, or leave it out to ' +
+              'start from the first event',
+          )
+        }
         // Hidden = the same empty page an unknown tripId produces (no leak).
         const rows = (await isHidden(tripId))
           ? []
           : await read(
               // NOT e:Synthetic — post-deploy smoke nodes never surface on a
-              // friend-facing timeline (openCypher common subset). An event
-              // borrows no place from a deleted fix.
+              // friend-facing timeline (openCypher common subset).
               `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
                WHERE ($types IS NULL OR e.type IN $types)
                  AND NOT e:Synthetic AND NOT e.eventId IN $gone
-                 AND (e.t > $afterT OR (e.t = $afterT AND coalesce(e.seq, '') > $afterSeq))
-               WITH e ORDER BY e.t, e.seq LIMIT ${limit}
-               OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
-               WITH e, g ORDER BY e.t, e.seq
+               WITH e, coalesce(e.seq, '${NO_SEQ}') AS seq
+               WHERE $afterT IS NULL OR e.t > $afterT OR (e.t = $afterT
+                 AND (seq > $afterSeq OR (seq = $afterSeq AND e.eventId > $afterId)))
+               WITH e ORDER BY ${TIMELINE_ORDER} LIMIT ${limit}
+               ${withAnchor('e')} ORDER BY ${TIMELINE_ORDER}
                RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                       e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
                       e.t AS t, coalesce(e.seq, '') AS seq`,
               {
                 tripId,
                 types: types ?? null,
-                afterT: after.t,
-                afterSeq: after.seq,
+                ...after,
                 gone: await goneIds(),
               },
             )
         const last = rows[rows.length - 1]
-        const nextCursor =
-          rows.length === limit && last ? `${last.t as number}|${last.seq as string}` : null
+        const nextCursor = rows.length === limit && last ? cursorOf(last) : null
         return ok({ events: await scrubbed(rows), nextCursor })
       },
     ),
@@ -424,13 +498,16 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       title: 'Event detail',
       description:
         'The full event node (labels + properties, plus its AT-anchor coordinates when it has ' +
-        'no own fix). Events with an attachment include a presigned URL valid for 15 minutes.',
+        'no own fix). Events with an attachment include a presigned URL valid for 15 minutes.' +
+        (isOwner
+          ? ''
+          : ' Of an event outside every trip: its type, time, place and the start of its text.'),
       inputSchema: { eventId: z.string() },
     },
     guardTool('get_event', async ({ eventId }: { eventId: string }) => {
       const [row] = await read(
         `MATCH (e:Event {eventId:$eventId}) WHERE NOT e.eventId IN $gone
-         OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
+         ${withAnchor('e')}
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
          RETURN properties(e) AS event, labels(e) AS labels, g.lat AS atLat, g.lon AS atLon,
                 tp.tripId AS tripId`,
@@ -438,28 +515,34 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       )
       const missing = fail(`no event ${eventId} is available`)
       if (!row) return missing
+      const node = row.event as Row
+      const outsideTrips = typeof row.tripId !== 'string'
       // Events of a hidden trip are indistinguishable from missing ones
-      // (takedown overlay — same wording as a genuinely unknown eventId).
-      if (typeof row.tripId === 'string' && (await isHidden(row.tripId))) return missing
+      // (takedown overlay — same wording as a genuinely unknown eventId), and
+      // so are events outside every trip that the homepage leaves out.
+      if (outsideTrips) {
+        if (!isOwner && !isStray(node, row.labels as string[])) return missing
+      } else if (await isHidden(row.tripId as string)) return missing
       const hasAt = row.atLat !== null && row.atLat !== undefined
       // Reshape so the AT anchor is a scrub-recognizable lat/lon pair, then
       // scrub. In-zone events are indistinguishable from missing ones — the
       // scrub errs private.
-      const [payload] = await scrubbed([
-        {
-          event: row.event as Row,
-          labels: row.labels,
-          ...(hasAt ? { at: { lat: row.atLat, lon: row.atLon } } : {}),
-        },
+      const [payload] = await scrubbed<Row>([
+        outsideTrips && !isOwner
+          ? { event: strayView(node) }
+          : {
+              event: node,
+              labels: row.labels,
+              ...(hasAt ? { at: { lat: row.atLat, lon: row.atLon } } : {}),
+            },
       ])
       if (!payload) return missing
-      const s3Key = payload.event.s3Key
+      const { s3Key, mime } = node
       if (typeof s3Key !== 'string') return ok(payload)
       // Non-owners (friend and public tiers alike): images only. Photos are
       // re-encoded on capture (Optimized mode strips EXIF); raw videos/audio
       // keep QuickTime GPS + device metadata and stay owner-only until a
       // re-encode-on-ingest path exists.
-      const mime = payload.event.mime
       const isImage = typeof mime === 'string' && /^image\//i.test(mime)
       if (!isImage && deps.role !== 'owner') {
         return ok({
@@ -481,7 +564,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     {
       title: 'Where was he?',
       description:
-        'Nearest fix to a moment in time, plus the 5 nearest-in-time events across all trips.',
+        'Nearest fix to a moment in time, plus the 5 nearest-in-time events, in any trip or ' +
+        'outside all of them.',
       inputSchema: {
         iso_time: z.string().describe('ISO8601 instant, e.g. 2026-06-03T18:00:00Z'),
       },
@@ -492,25 +576,20 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       const zones = await deps.zones.load()
       // Takedown overlay: this tool ranks across ALL trips, and its rows
       // carry no tripId for the row filter to key on — so hidden trips are
-      // excluded in the query itself (untripped events have no Trip, pass),
-      // and a caller limited to the trips the ledger shows gets only those.
-      const access = await tripAccess()
-      const params = {
-        t,
-        hidden: [...access.hidden],
-        visible: access.visible ? [...access.visible] : null,
-        gone: await goneIds(),
-      }
+      // excluded in the query itself, and a caller limited to the trips the
+      // ledger shows gets only those.
+      const params = { t, ...(await shownParams()), gone: await goneIds() }
       // Over-fetch candidates: zone-interior fixes are scrubbed, the nearest
       // *visible* fix wins. S5 keeps drop-zone rows as coordinate-less husks,
       // and a nearest FIX must still carry coordinates — skip nulled rows.
+      // The homepage shows no fix outside a trip, so the owner alone gets one.
       const fixes = await read(
         `MATCH (g:Geo) WHERE NOT g:Stay AND NOT g.eventId IN $gone
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(g)
-         WITH g, tp WHERE tp IS NULL
-           OR (NOT tp.tripId IN $hidden AND ($visible IS NULL OR tp.tripId IN $visible))
+         WITH g, tp.tripId AS trip
+         WHERE ${tripShown('trip')} OR (trip IS NULL AND $strayTypes IS NULL)
          WITH g, abs(g.t - $t) AS dtMs
-         ORDER BY dtMs ASC LIMIT 25
+         ORDER BY dtMs, g.t, g.eventId LIMIT 25
          RETURN g.eventId AS eventId, g.lat AS lat, g.lon AS lon,
                 g.createdAt AS createdAt, dtMs / 1000.0 AS dtSec`,
         params,
@@ -524,18 +603,20 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         // here. Exclude it in the query (openCypher common subset).
         `MATCH (e:Event) WHERE NOT e:Synthetic AND NOT e.eventId IN $gone
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
-         WITH e, tp WHERE tp IS NULL
-           OR (NOT tp.tripId IN $hidden AND ($visible IS NULL OR tp.tripId IN $visible))
-         WITH e, abs(e.t - $t) AS dtMs
-         ORDER BY dtMs ASC LIMIT 5
-         OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
-         WITH e, g, dtMs ORDER BY dtMs
+         WITH e, tp.tripId AS trip
+         WHERE ${nodeShown('e', 'trip')}
+         WITH e, trip IS NULL AS outsideTrips, abs(e.t - $t) AS dtMs
+         ORDER BY dtMs, e.t, e.eventId LIMIT 5
+         ${withAnchor('e, outsideTrips, dtMs')} ORDER BY dtMs, e.t, e.eventId
          RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
-                dtMs / 1000.0 AS dtSec`,
+                dtMs / 1000.0 AS dtSec, outsideTrips`,
         params,
       )
-      return ok({ time: iso_time, nearestFix: nearest ?? null, nearbyEvents: scrubRows(events, zones) })
+      const nearbyEvents = scrubRows(events, zones).map(({ outsideTrips, ...event }) =>
+        outsideTrips === true && !isOwner ? { ...strayView(event), dtSec: event.dtSec } : event,
+      )
+      return ok({ time: iso_time, nearestFix: nearest ?? null, nearbyEvents })
     }),
   )
 
@@ -557,9 +638,17 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       async ({ cypher, params }: { cypher: string; params?: Record<string, unknown> }) => {
         const guard = guardCypher(cypher)
         if (!guard.ok) return fail(guard.error)
-        // Loaded first: an event the graph-writer removes after the query has
-        // read it would be missing from a later lookup.
-        const gone = await deps.deletedEvents.load()
+        // Takedown post-filter #2: `scrubbed` drops the rows that carry the id
+        // of a withheld trip, but this tool's caller chooses the columns, and
+        // `MATCH (t:Trip) RETURN t.name` returns no id. So rows that carry a
+        // stored value of a withheld trip or event drop too. The values are
+        // read before the query, for what the graph-writer removes once the
+        // query has read it, and after it, for what reached a hidden trip
+        // before the query ran.
+        const withheld = [
+          collectDeletedEventValues(await deps.deletedEvents.load()),
+          await withheldTripValues(),
+        ]
         let rows: Row[]
         try {
           // Enforcement #2 happens inside GraphClient.read: aura wraps the
@@ -571,33 +660,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           const detail = err instanceof Error ? err.message : String(err)
           return fail(`query failed: ${detail}`)
         }
+        withheld.push(await withheldTripValues(), await collectSyntheticValues(read))
         // Any column here may come from a stay, so the stay margin applies to all.
         let out = await scrubbed(rows, STAY_ZONE_MARGIN_M)
-        // Takedown post-filter #2: `dropHiddenTripRows` (inside `scrubbed`)
-        // only drops rows that carry the hidden tripId STRING — but this
-        // tool's caller controls the projection, and `MATCH (t:Trip) RETURN
-        // t.name` never returns the tripId. When any trip is hidden, harvest
-        // the identifying values of the hidden subgraph (trip props, event/
-        // geo/stay props, covered days' props) and drop rows carrying one. A
-        // harvest failure fails the call — closed, like the hidden-set loader
-        // (§7.3).
-        const hidden = await deps.hiddenTrips.load()
-        if (hidden.size > 0) {
-          const subgraph = await read(
-            `MATCH (t:Trip) WHERE t.tripId IN $hidden
-             OPTIONAL MATCH (t)-[:INCLUDES]->(n)
-             WITH t, collect(properties(n)) AS nodes
-             OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
-             RETURN properties(t) AS trip, nodes, collect(properties(d)) AS days`,
-            { hidden: [...hidden] },
-          )
-          out = dropRowsWithHiddenValues(out, collectHiddenTripValues(subgraph))
-        }
-        // Deleted events and smoke-test events: the other tools leave them out
-        // in their own queries, but this caller can project `e.text` with no
-        // id or label in the row, so drop rows carrying one of their values.
-        out = dropRowsWithHiddenValues(out, collectDeletedEventValues(gone))
-        out = dropRowsWithHiddenValues(out, await collectSyntheticValues(read))
+        for (const values of withheld) out = dropRowsWithHiddenValues(out, values)
         // rowCount reflects what leaves, not what matched — a count gap would
         // itself leak that something was taken down.
         return ok({ rowCount: out.length, rows: out })
@@ -656,19 +722,13 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         )
       } else {
         // Friends and anonymous callers get the counts of the graph without
-        // the trips withheld from them: each such trip, the nodes it includes
-        // or covers, and every edge that touches one. Each count is one query
-        // that looks up the trip of every node it counts; totals less a second
-        // read of the withheld share would count a withheld node deleted
-        // between the two reads.
-        const access = await tripAccess()
-        const params = {
-          hidden: [...access.hidden],
-          visible: access.visible ? [...access.visible] : null,
-        }
-        /** Cypher: the trip id held in `trip` is one the caller may see, or there is none. */
-        const shown = (trip: string): string =>
-          `(${trip} IS NULL OR (NOT ${trip} IN $hidden AND ($visible IS NULL OR ${trip} IN $visible)))`
+        // the trips withheld from them, each with the nodes it includes or
+        // covers, without the events outside every trip that are no strays,
+        // and without the edges that touch any of these. A stray counts by
+        // its type alone. Each count is one query that looks up the trip of
+        // every node it counts; totals less a second read of the withheld
+        // share would count a withheld node deleted between the two reads.
+        const params = await shownParams()
         // A node's trip is the node itself when the node is a Trip, else the
         // Trip that includes or covers it.
         ;[nodes, edges] = await Promise.all([
@@ -676,8 +736,9 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
             `MATCH (n)
              OPTIONAL MATCH (t:Trip)-[:INCLUDES|COVERS]->(n)
              WITH n, CASE WHEN n:Trip THEN n.tripId ELSE t.tripId END AS trip
-             WHERE ${shown('trip')}
+             WHERE ${nodeShown('n', 'trip')}
              UNWIND labels(n) AS label
+             WITH trip, label WHERE trip IS NOT NULL OR ${isStrayLabelCypher('label')}
              WITH label, count(*) AS count
              RETURN label, count ORDER BY label`,
             params,
@@ -686,9 +747,9 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
             `MATCH (a)-[r]->(b)
              OPTIONAL MATCH (ta:Trip)-[:INCLUDES|COVERS]->(a)
              OPTIONAL MATCH (tb:Trip)-[:INCLUDES|COVERS]->(b)
-             WITH r, CASE WHEN a:Trip THEN a.tripId ELSE ta.tripId END AS tripA,
+             WITH r, a, b, CASE WHEN a:Trip THEN a.tripId ELSE ta.tripId END AS tripA,
                   CASE WHEN b:Trip THEN b.tripId ELSE tb.tripId END AS tripB
-             WHERE ${shown('tripA')} AND ${shown('tripB')}
+             WHERE ${nodeShown('a', 'tripA')} AND ${nodeShown('b', 'tripB')}
              WITH type(r) AS type, count(*) AS count
              RETURN type, count ORDER BY type`,
             params,

@@ -17,10 +17,10 @@ Post-ship hardening (same day, review findings): DELETE also edits
 `takedownCompletedAt` stamp written only after the full sweep succeeds, so a
 mid-way failure retries instead of short-circuiting on the `visibility` flag;
 `publishTrip` re-reads the overlay after the slow build, right before the
-first web write, so an unpublish issued mid-publish wins; and MCP's
-`query_graph` additionally drops rows carrying the hidden subgraph's
-identifying values, closing projections that never return the tripId. The
-normative behavior lives in PRD §5.6/§7.3/§9.2–9.3.
+first web write, and again after the last one, so an unpublish issued
+mid-publish wins; and MCP's `query_graph` additionally drops rows carrying
+the hidden subgraph's identifying values, closing projections that never
+return the tripId. The normative behavior lives in PRD §5.6/§7.3/§9.2–9.3.
 
 ## The trap: deleting a trip's data directly
 

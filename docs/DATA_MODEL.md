@@ -35,7 +35,7 @@ A DynamoDB table, the ledger, tracks how far each event has got.
 
 | Field | Set by | Meaning |
 |---|---|---|
-| `eventId` | client | UUID. Sending the same id again is safe |
+| `eventId` | client | UUID, which the API stores in lower case. Sending the same id again is safe |
 | `createdAt` | client | Time of capture. Every ordering uses it, so late uploads sort correctly |
 | `tzOffsetMin` | client | Offset from UTC, used to assign local days |
 | `streamSessionId` | client | Groups the fixes of one tracking session |
@@ -136,6 +136,8 @@ The graph-writer keeps the last event of each chain in the trip's ledger row, so
 (fix 9)─NEXT  {dtSec: 9.4}──────────────→(fix 10)
 (fix 9)─TRACK {dtSec: 9.4, meters: 12.6}→(fix 10)
 ```
+
+Fixes that arrive together and in order are appended in one transaction, with the same nodes and links.
 
 An event that arrives late is spliced between its neighbours, in both chains, in one transaction:
 
@@ -353,7 +355,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `audio` | `:Audio` | yes | Voice note. The caption is in `text` and the app's transcript in `meta.transcript`, which the graph keeps as `transcript`. Published with both and a cleaned copy of the recording |
 | `sensor_snapshot` | `:Sensor` | no | |
 | `bluetooth` | `:Bluetooth` | no | |
-| `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP |
+| `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP, outside a trip by the owner alone |
 | `trip_start` | `:Marker` | yes | Creates the trip. `meta.publishWhileLive: false` holds the trip's page until `trip_end` |
 | `trip_end` | `:Marker` | yes | Archives the trip. The app stops location tracking and sends the last fixes before it |
 | `trip_summary` | `:Marker` | yes | Sets the trip's summary |
@@ -367,7 +369,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 
 `trip_pause`, `trip_resume` and `trip_end` carry the phone's position in `meta` when the app can get one, with the fix's own time in `meta.timestamp`. [app/README.md](../app/README.md#pausing-and-ending-a-trip) has the rule.
 
-Adding a type to the published list exposes it on every existing trip at its next publish. [services/shared](../services/shared/README.md#edits-and-deletes) lists which types can be edited or deleted.
+Adding a type to the published list, `PUBLISHED_EVENT_TYPES` in [strays.ts](../services/shared/src/strays.ts), exposes it on every existing trip at its next publish, and its events outside the trips on the homepage and through MCP. [services/shared](../services/shared/README.md#edits-and-deletes) lists which types can be edited or deleted.
 
 ### The graph
 
@@ -495,7 +497,8 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 | Device metadata (`meta.device`) | Kept in Kafka and S3 only. Graph properties come from an allowlist, and page schemas reject unknown keys |
 | Deleted events | The ledger's `REV#` rows, read on every publish and by the MCP server's ledger scan, which is cached for about a minute, and removal from the graph. MCP answers every caller as if the event did not exist, except to an owner-token `query_graph` query that computes values before the graph-writer has removed the event. Bot replies to a deleted event, and stays around one with coordinates, go with it. After an edit of its time or place, such a stay can remain until the graph-writer has applied the delete |
 | Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP answers as if it did not exist, except to an owner-token `query_graph` query that computes values, such as `toString(g.lat)`, which reads the trip's track, times, name and text (PRD §7.3) |
-| Held trips | `publishWhileLive: false` on the trip's ledger row, with no `endedAt` and no `holdReleasedAt`. Publishers refuse to write the trip until it ends or is released, and MCP answers every caller but the owner as if it did not exist, `graph://stats` included. Until a trip's `trip_start` is stored (`startedAt` on the row), the live-publisher builds no page for it and MCP treats it as held |
+| Held trips | `publishWhileLive: false` on the trip's ledger row, with no `endedAt` and no `holdReleasedAt`. Publishers refuse to write the trip until it ends or is released, and MCP answers every caller but the owner as if it did not exist, `graph://stats` included. Until a trip's `trip_start` is stored (`startedAt` on the row), the live-publisher builds no page for it, `just publish --atlas` leaves it off the homepage map and MCP treats it as held |
 | Deleted trips | `deletedAt` on the trip's ledger row, written with `visibility: "hidden"` before the `trip_delete` reaches Kafka. The shared rule reads it before the other fields: publishers refuse to write the trip, and MCP answers every caller as if it did not exist, except to an owner-token `query_graph` query that computes values before the graph-writer has removed the trip. The graph-writer removes the trip from the graph and ignores its later events, and a replay writes `deletedAt` again from the archive before it sends anything |
 | Trips without a ledger row | MCP answers every caller but the owner as if the trip did not exist until the ledger scan, cached for about a minute, has the trip's `STATE` row |
+| Events outside every trip | The publisher puts those of a published type on the homepage, with the first 200 characters of their text. MCP gives every caller but the owner the same events and the same part of each, with a photo at the size it was uploaded, and answers for the others as if they did not exist, `graph://stats` included |
 | Bot replies | Zone coordinates are removed from the prompt, and the bot is told not to repeat raw coordinates |
