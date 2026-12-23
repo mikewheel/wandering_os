@@ -71,25 +71,29 @@ export interface GraphClient {
  * has settled. The first statement to fail decides the error, so that the
  * driver sees a failure the caller did not look at, and can tell whether a
  * retry may help. `send` has to run the statements in the order it gets them.
+ *
+ * A statement that fails waits for those before it, because the driver reports
+ * a failure late. It resets the connection first, which takes a round trip, and
+ * meanwhile refuses further statements at once, with an error of its own that
+ * it does not retry.
  */
 export async function runTransactionWork<T>(
   send: RunFn,
   work: (run: RunFn) => Promise<T>,
 ): Promise<T> {
-  const issued: Promise<void>[] = []
+  let settled: Promise<void> = Promise.resolve() // resolves once every statement issued so far has settled
   let failure: { cause: unknown } | undefined
   let ended = false
   const run: RunFn = (cypher, params) => {
     if (ended) return Promise.reject(new Error('statement issued after its transaction had ended'))
-    const rows = failure ? Promise.reject(failure.cause) : send(cypher, params)
-    issued.push(
-      rows.then(
-        () => {},
-        (cause: unknown) => {
-          failure ??= { cause }
-        },
-      ),
-    )
+    const earlier = settled
+    const sent = failure ? Promise.reject(failure.cause) : send(cypher, params)
+    const rows = sent.catch(async (cause: unknown) => {
+      await earlier
+      failure ??= { cause }
+      throw failure.cause
+    })
+    settled = Promise.allSettled([earlier, rows]).then(() => {})
     return rows
   }
   let result: T | undefined
@@ -98,10 +102,11 @@ export async function runTransactionWork<T>(
   } catch (cause) {
     failure ??= { cause }
   }
-  for (let settled = 0; settled < issued.length; ) {
-    settled = issued.length
-    await Promise.all(issued)
-  }
+  let awaited: Promise<void>
+  do {
+    awaited = settled
+    await awaited
+  } while (awaited !== settled)
   ended = true
   if (failure) throw failure.cause
   return result as T

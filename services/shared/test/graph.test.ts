@@ -3,7 +3,13 @@ import { createHash } from 'node:crypto'
 import { connect, createServer, type AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Neo4jContainer, type StartedNeo4jContainer } from '@testcontainers/neo4j'
-import { createGraphClient, graphConfigFromEnv, type GraphClient, type RunFn } from '../src/index.js'
+import {
+  createGraphClient,
+  graphConfigFromEnv,
+  runTransactionWork,
+  type GraphClient,
+  type RunFn,
+} from '../src/index.js'
 
 const dockerUp = (() => {
   try {
@@ -15,10 +21,11 @@ const dockerUp = (() => {
 })()
 
 /**
- * Passes bytes between the driver and the server, and counts the round trips:
- * how often the driver sends something after the server has answered.
+ * Passes bytes between the driver and the server with a delay of `delayMs` each
+ * way, and counts the round trips: how often the driver sends something after
+ * the server has answered.
  */
-const countingRelay = async (host: string, port: number) => {
+const startRelay = async (host: string, port: number, delayMs = 0) => {
   let trips = 0
   let last: 'driver' | 'server' = 'server'
   const relay = createServer((driver) => {
@@ -26,11 +33,11 @@ const countingRelay = async (host: string, port: number) => {
     driver.on('data', (chunk) => {
       if (last === 'server') trips += 1
       last = 'driver'
-      server.write(chunk)
+      setTimeout(() => server.write(chunk), delayMs)
     })
     server.on('data', (chunk) => {
       last = 'server'
-      driver.write(chunk)
+      setTimeout(() => driver.write(chunk), delayMs)
     })
     for (const socket of [driver, server]) {
       socket.on('error', () => {}).on('close', () => {
@@ -74,6 +81,31 @@ describe('graphConfigFromEnv (D-3, PRD §16.2)', () => {
     expect(() => graphConfigFromEnv({})).toThrow(/WOS_GRAPH_URI/)
     expect(() => graphConfigFromEnv({ WOS_GRAPH_MODE: 'neptune' })).toThrow(/WOS_NEPTUNE_ENDPOINT/)
     expect(() => graphConfigFromEnv({ WOS_GRAPH_MODE: 'tinkerpop' })).toThrow(/WOS_GRAPH_MODE/)
+  })
+})
+
+describe('runTransactionWork', () => {
+  it('rejects with the failure of the earliest statement, and so does a later one that is refused before it', async () => {
+    const sent: string[] = []
+    let failOne = (_: Error) => {}
+    // As the driver does while it resets the connection: TWO is refused before ONE is reported.
+    const send: RunFn = (cypher) => {
+      sent.push(cypher)
+      if (cypher !== 'ONE') return Promise.reject(new Error('refused'))
+      return new Promise((_, reject) => {
+        failOne = reject
+      })
+    }
+    let two: unknown
+    const done = runTransactionWork(send, async (run) => {
+      void run('ONE')
+      two = await run('TWO').catch((err: unknown) => err)
+      void run('THREE')
+    })
+    setTimeout(() => failOne(new Error('deadlock')), 5)
+    await expect(done).rejects.toThrow('deadlock')
+    expect(String(two)).toBe('Error: deadlock')
+    expect(sent).toEqual(['ONE', 'TWO'])
   })
 })
 
@@ -135,6 +167,27 @@ describe.skipIf(!dockerUp)('AuraClient against a real Cypher engine', () => {
       return row!.n
     }
 
+    /** Runs `work` with a client whose messages take `delayMs` each way. */
+    const throughRelay = async (
+      delayMs: number,
+      work: (client: GraphClient, roundTrips: (work: () => Promise<unknown>) => Promise<number>) => Promise<void>,
+    ) => {
+      const relay = await startRelay(container.getHost(), container.getMappedPort(7687), delayMs)
+      const client = createGraphClient({
+        mode: 'aura',
+        uri: relay.uri,
+        user: 'neo4j',
+        password: container.getPassword(),
+      })
+      try {
+        await client.read('RETURN 1 AS n') // connects
+        await work(client, relay.count)
+      } finally {
+        await client.close()
+        relay.close()
+      }
+    }
+
     it('run in the order they were issued', async () => {
       const k = 'test-order'
       const value = await graph.transaction(async (run) => {
@@ -149,33 +202,22 @@ describe.skipIf(!dockerUp)('AuraClient against a real Cypher engine', () => {
     })
 
     it('leave together: twenty take one round trip, beside BEGIN and COMMIT', async () => {
-      const relay = await countingRelay(container.getHost(), container.getMappedPort(7687))
-      const relayed = createGraphClient({
-        mode: 'aura',
-        uri: relay.uri,
-        user: 'neo4j',
-        password: container.getPassword(),
-      })
       const twenty = Array.from({ length: 20 }, (_, n) => n)
       const statement = `CREATE (:GraphTest {k: 'test-round-trips', n: $n})`
-      try {
-        await relayed.read('RETURN 1 AS n') // connects
-        const together = await relay.count(() =>
-          relayed.transaction(async (run) => {
+      await throughRelay(0, async (client, roundTrips) => {
+        const together = await roundTrips(() =>
+          client.transaction(async (run) => {
             for (const n of twenty) void run(statement, { n })
           }),
         )
-        const oneByOne = await relay.count(() =>
-          relayed.transaction(async (run) => {
+        const oneByOne = await roundTrips(() =>
+          client.transaction(async (run) => {
             for (const n of twenty) await run(statement, { n })
           }),
         )
         expect({ together, oneByOne }).toEqual({ together: 3, oneByOne: 22 })
-        expect(await count('test-round-trips')).toBe(40)
-      } finally {
-        await relayed.close()
-        relay.close()
-      }
+      })
+      expect(await count('test-round-trips')).toBe(40)
     })
 
     it('are finished before the next one starts, also when one returns thousands of rows', async () => {
@@ -222,10 +264,15 @@ describe.skipIf(!dockerUp)('AuraClient against a real Cypher engine', () => {
       expect(String(later)).toMatch(first)
     })
 
-    it('are all sent again when the server asks for a retry, though the caller did not look', async () => {
+    /**
+     * Two transactions take the same two locks in opposite order, so the server
+     * ends one of them with a deadlock, which is safe to retry. Both do the
+     * `rest` of their work without looking whether they got the second lock.
+     */
+    const deadlock = async (client: GraphClient, rest: (run: RunFn) => Promise<unknown>) => {
       const keys = ['test-lock-a', 'test-lock-b']
-      await graph.transaction(async (run) => {
-        for (const k of keys) void run(`CREATE (:GraphTest {k: $k, n: 0})`, { k })
+      await client.transaction(async (run) => {
+        for (const k of keys) void run(`MERGE (n:GraphTest {k: $k}) SET n.n = 0`, { k })
       })
       let attempts = 0
       let arrived = 0
@@ -233,24 +280,35 @@ describe.skipIf(!dockerUp)('AuraClient against a real Cypher engine', () => {
       const locked = new Promise<void>((resolve) => {
         bothHoldALock = resolve
       })
-      // Two transactions that take the same two locks in opposite order: the
-      // server ends one of them with a deadlock, which is safe to retry.
       const countUp = ([held, wanted]: string[]) =>
-        graph.transaction(async (run) => {
+        client.transaction(async (run) => {
           attempts += 1
           await run(`MATCH (n:GraphTest {k: $k}) SET n.n = n.n + 1`, { k: held })
           arrived += 1
           if (arrived === 2) bothHoldALock()
           await locked
           void run(`MATCH (n:GraphTest {k: $k}) SET n.n = n.n + 1`, { k: wanted })
+          await rest(run)
         })
       await Promise.all([countUp(keys), countUp([...keys].reverse())])
-      expect(attempts).toBe(3)
-      const rows = await graph.read(
-        `MATCH (n:GraphTest) WHERE n.k IN $keys RETURN n.k AS k, n.n AS n ORDER BY k`,
-        { keys },
-      )
-      expect(rows).toEqual(keys.map((k) => ({ k, n: 2 })))
+      const rows = await client.read(`MATCH (n:GraphTest) WHERE n.k IN $keys RETURN n.n AS n`, { keys })
+      return { attempts, counted: rows.map((row) => row.n) }
+    }
+
+    it('are all sent again when the server asks for a retry, though the caller did not look', async () => {
+      expect(await deadlock(graph, async () => {})).toEqual({ attempts: 3, counted: [2, 2] })
+    }, 30_000)
+
+    // The pause ends while the driver resets the connection after the deadlock.
+    it('are all sent again when the driver refuses the next one before it reports the failure', async () => {
+      const delayMs = 50
+      await throughRelay(delayMs, async (client) => {
+        const outcome = await deadlock(client, async (run) => {
+          await new Promise((resolve) => setTimeout(resolve, 3 * delayMs))
+          await run(`RETURN 1 AS n`)
+        })
+        expect(outcome).toEqual({ attempts: 3, counted: [2, 2] })
+      })
     }, 30_000)
   })
 
