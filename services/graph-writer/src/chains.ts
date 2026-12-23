@@ -5,7 +5,8 @@ import { haversineMeters, type RunFn } from '@wos/shared'
  * event, `TRACK` over the events with coordinates, `FIRST`, and the day. An
  * event at the end of its trip is appended to the last ones, which the ledger
  * remembers. One that arrives late is spliced in between its neighbours in
- * the graph, and a moved event is linked again the same way (revise.ts).
+ * the graph, alone or with others that have the same neighbours, and a moved
+ * event is linked again the same way (revise.ts).
  *
  * The functions that return nothing issue their statements without waiting
  * for the answers (`GraphClient.transaction`).
@@ -125,10 +126,19 @@ export async function findNeighbors(
   return { pred, succ, geoPred, geoSucc }
 }
 
-/** Splice the node between its neighbours in `NEXT`, and in `TRACK` when it has coordinates. */
-export function spliceNode(run: RunFn, node: ChainNode, neighbors: Neighbors): void {
-  spliceChain(run, 'NEXT', node, neighbors.pred, neighbors.succ)
-  if (node.geo) spliceChain(run, 'TRACK', node, neighbors.geoPred, neighbors.geoSucc)
+/** The order of the chains, by `(t, seq)`. */
+const byTime = (a: Pick<ChainNode, 't' | 'seq'>, b: Pick<ChainNode, 't' | 'seq'>): number =>
+  a.t - b.t || (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0)
+
+/**
+ * Splice nodes that have the same neighbours between those, in the order of
+ * `(t, seq)`: in `NEXT`, and the ones with coordinates in `TRACK`.
+ */
+export function spliceNodes(run: RunFn, nodes: ChainNode[], neighbors: Neighbors): void {
+  const ordered = [...nodes].sort(byTime)
+  const located = ordered.filter((node) => node.geo)
+  spliceChain(run, 'NEXT', ordered, neighbors.pred, neighbors.succ)
+  if (located.length > 0) spliceChain(run, 'TRACK', located, neighbors.geoPred, neighbors.geoSucc)
 }
 
 /** Point the trip's `FIRST` at the node. */
@@ -233,7 +243,7 @@ async function neighborQuery(
 
 /**
  * The splice (§6.2): delete the edges out of pred and into succ, then wire
- * pred→node→succ with recomputed weights, and distances on `TRACK`. In an
+ * pred→nodes→succ with recomputed weights, and distances on `TRACK`. In an
  * intact chain the edge deleted is the one between pred and succ. A replay
  * into a kept graph sends the two ends of a gap before the events in it, and
  * the fast path links those ends to each other from the reset pointers; the
@@ -242,7 +252,7 @@ async function neighborQuery(
 function spliceChain(
   run: RunFn,
   edge: 'NEXT' | 'TRACK',
-  node: ChainNode,
+  nodes: ChainNode[],
   pred: Neighbor | undefined,
   succ: Neighbor | undefined,
 ): void {
@@ -256,8 +266,12 @@ function spliceChain(
       succId: succ.eventId,
     })
   }
-  if (pred) link(run, edge, linkEndOf(pred), node)
-  if (succ) link(run, edge, node, linkEndOf(succ))
+  const chain: LinkEnd[] = [
+    ...(pred ? [linkEndOf(pred)] : []),
+    ...nodes,
+    ...(succ ? [linkEndOf(succ)] : []),
+  ]
+  for (let i = 1; i < chain.length; i += 1) link(run, edge, chain[i - 1]!, chain[i]!)
 }
 
 interface LinkEnd {

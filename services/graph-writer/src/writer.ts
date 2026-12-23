@@ -26,7 +26,7 @@ import {
   appendNode,
   findNeighbors,
   movedPointers,
-  spliceNode,
+  spliceNodes,
   takeFirst,
   wireDay,
   type ChainNode,
@@ -228,7 +228,7 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     }
 
     if (neighbors) {
-      spliceNode(run, node, neighbors)
+      spliceNodes(run, [node], neighbors)
       // New-earliest event takes over FIRST (§6.2).
       if (moved.firstEventId !== undefined) takeFirst(run, tripId, env.eventId)
     } else {

@@ -14,7 +14,7 @@ import {
   type RunFn,
 } from '@wos/shared'
 import { anchorNode, anchorToNearestFix } from './anchors.js'
-import { findNeighbors, spliceNode, takeFirst, wireDay, type ChainNode } from './chains.js'
+import { findNeighbors, spliceNodes, takeFirst, wireDay, type ChainNode } from './chains.js'
 import { labelForType } from './labels.js'
 import type { RecomputedTrip, WriterPorts } from './writer.js'
 
@@ -275,7 +275,7 @@ export async function moveTarget(
     const geo = place === undefined ? coordinatesOf(target) : place
     const node: ChainNode = { eventId, t, seq: target.seq ?? '', geo }
     const neighbors = await findNeighbors(run, tripId, node)
-    spliceNode(run, node, neighbors)
+    spliceNodes(run, [node], neighbors)
     if (!neighbors.pred) takeFirst(run, tripId, eventId)
     wireDay(run, tripId, eventId, day, offset ?? state?.tz ?? null)
     // The events anchored to the node take the nearest other fix before their
