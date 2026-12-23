@@ -208,6 +208,8 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: `${tripId}#` })
     })
 
+  type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: { eventId: string }[] }
+
   type Stats = { nodes: { label: string; count: number }[]; edges: { type: string; count: number }[] }
   const readStats = async (via: Client): Promise<Stats> => {
     const { contents } = await via.readResource({ uri: 'graph://stats' })
@@ -845,6 +847,36 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
   })
 
+  it('where_at leaves a hidden or deleted trip out for the owner too', async () => {
+    // Its rows name no trip, so its queries alone keep one out.
+    const trip = `test-mcp-withheld-${randomUUID()}`
+    const noon = '2026-08-21T12:00:00.000Z'
+    const start = makeEnvelope({ eventId: eid(9204), type: 'trip_start', tripId: trip, createdAt: noon, text: 'Withheld' })
+    const fix = makeEnvelope({
+      eventId: eid(9205), type: 'location', tripId: trip, createdAt: noon, meta: { lat: 34.05, lon: -118.24 },
+    })
+    const ports = harness.makePorts()
+    /** The trip's events in the owner's answer, while the ledger withholds the trip for this reason. */
+    const answered = async (reason: WithheldReason | null): Promise<unknown[]> => {
+      const { client: owner, close } = await connectAs('owner', ledgerOf([[trip, reason]]))
+      try {
+        const { nearestFix, nearbyEvents } = (await call('where_at', { iso_time: noon }, owner)) as WhereAt
+        const ids = [nearestFix?.eventId, ...nearbyEvents.map((event) => event.eventId)]
+        return ids.filter((id) => id === start.eventId || id === fix.eventId)
+      } finally {
+        await close()
+      }
+    }
+    try {
+      for (const envelope of [start, fix]) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+      expect(await answered(null)).toEqual([fix.eventId, start.eventId, fix.eventId])
+      expect(await answered('hidden')).toEqual([])
+      expect(await answered('deleted')).toEqual([])
+    } finally {
+      await deleteTrip(trip)
+    }
+  })
+
   it('a trip the ledger scan does not know reaches the owner and no other tier', async () => {
     // A trip in the graph whose STATE row is not in the cached scan, as in the
     // minute after its trip_start. where_at's filter runs in its own query.
@@ -867,7 +899,6 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       expect(await tripIds(friend.client)).toEqual([TRIP])
       expect(await tripIds(owner.client)).toContain(newTrip)
 
-      type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: { eventId: string }[] }
       const asFriend = (await call('where_at', { iso_time: newAt(60) }, friend.client)) as WhereAt
       expect(asFriend.nearestFix?.eventId).not.toBe(fix)
       expect(asFriend.nearbyEvents.map((e) => e.eventId)).not.toContain(fix)
@@ -899,7 +930,6 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const friend = new Client({ name: 'int-test-friend-without-list', version: '0.0.0' })
     await friend.connect(clientTransport)
     const seeded = new Set<string>(Object.values(E))
-    type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: { eventId: string }[] }
     try {
       expect(((await call('list_trips', {}, friend)) as { trips: unknown[] }).trips).toEqual([])
 
