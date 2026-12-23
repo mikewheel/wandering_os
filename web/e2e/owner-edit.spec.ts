@@ -208,7 +208,9 @@ test("owner mode: a deleted question takes the bot's reply off the page with it"
   await openCard(page, 7)
   await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events} events`)
   await page.getByRole('button', { name: 'Delete photo' }).click()
-  await page.getByRole('alertdialog', { name: 'Delete this photo?' }).getByRole('button', { name: 'Delete' }).click()
+  const question = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  await expect(question).toContainText("The bot's reply to it is deleted too.")
+  await question.getByRole('button', { name: 'Delete' }).click()
 
   await expect(counter(page)).toHaveText(`Event 7 / ${CARDS - 2}`)
   await expect(card(page)).toContainText(FERRY.text!)

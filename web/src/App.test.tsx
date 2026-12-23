@@ -325,6 +325,20 @@ describe('Viewer after an owner change', () => {
     expect(cardText()).toContain(REPLY.text!)
   })
 
+  it("says before a delete that the bot's reply goes too, while the page shows one", async () => {
+    await openTrip(`${OWNER_PAGE}#e=${QUESTION.id}`)
+    const question = () => screen.getByRole('alertdialog', { name: 'Delete this photo?' }).textContent
+    fireEvent.click(screen.getByRole('button', { name: 'Delete photo' }))
+    expect(question()).toContain("The bot's reply to it is deleted too.")
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    fireEvent.click(navButton('Next event'))
+    await deleteCard('Delete reply')
+    fireEvent.click(navButton('Previous event'))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete photo' }))
+    expect(question()).not.toContain('reply')
+  })
+
   it('shows the next event when the reply to the deleted question is listed before it', async () => {
     // The question was moved to a later time than its reply and the Ferry Building note.
     site.published = withTime(archived, QUESTION.id, '2026-06-26T18:04:00.000Z')

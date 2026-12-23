@@ -19,7 +19,7 @@ import { OSM_RASTER_STYLE, basemapNameOf, flattenBuildings, styleOf } from '../l
 import { typeColor, typeLabel } from '../lib/colors'
 import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
 import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
-import type { OwnerChange } from '../lib/ownerChanges'
+import { repliesTo, type OwnerChange } from '../lib/ownerChanges'
 import { eventName } from '../lib/ownerRules'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
 import {
@@ -573,6 +573,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     setStrayDeleted(change.kind === 'delete' ? strayDeletedStatus(stray) : '')
     if (change.kind === 'delete') setStrayFocus((n) => n + 1)
   }
+  const replied = (stray: AtlasStrayEntry) => atlas.strays.some((other) => repliesTo(other, stray.eventId))
   const editPending = (stray: AtlasStrayEntry) =>
     strayChanges.pending.some((change) => change.kind === 'text' && change.eventId === stray.eventId)
   const popupStray = popup && atlas.strays.find((s) => s.eventId === popup.eventId)
@@ -619,6 +620,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
               <StrayOwnerActions
                 key={popup.eventId}
                 stray={popupStray}
+                replied={replied(popupStray)}
                 apiBase={owner.apiBase}
                 token={owner.token}
                 onAccepted={onStrayAccepted(popupStray)}
@@ -747,6 +749,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                     {owner && (
                       <StrayOwnerActions
                         stray={stray}
+                        replied={replied(stray)}
                         apiBase={owner.apiBase}
                         token={owner.token}
                         onAccepted={onStrayAccepted(stray)}

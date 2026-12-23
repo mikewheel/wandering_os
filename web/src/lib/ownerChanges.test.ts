@@ -11,6 +11,7 @@ import {
   changeTarget,
   recordChange,
   replaces,
+  repliesTo,
   settle,
   unshownStatus,
   type OwnerChange,
@@ -339,6 +340,16 @@ describe('replaces', () => {
     expect(replaces(move('photo', at(5)), older)).toBe(false)
     expect(replaces(text('note', 'Again'), older)).toBe(false)
     expect(replaces(remove('note'), older)).toBe(false)
+  })
+})
+
+describe('repliesTo', () => {
+  it("is true for the bot's reply to the event, in any case of the id, and for nothing else", () => {
+    expect(repliesTo(REPLY, 'photo')).toBe(true)
+    expect(repliesTo(REPLY, 'PHOTO')).toBe(true)
+    expect(repliesTo(REPLY, 'note')).toBe(false)
+    expect(repliesTo({ ...REPLY, replyTo: null }, 'photo')).toBe(false)
+    expect(repliesTo({ ...REPLY, type: 'note' }, 'photo')).toBe(false)
   })
 })
 

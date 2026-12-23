@@ -444,6 +444,17 @@ describe('AtlasView owner mode: strays', () => {
       expect(facts()).toBe('0 trips · 4 stray captures')
     })
 
+    it("says before a delete that the bot's reply goes too, and says nothing of it for another stray", async () => {
+      atlasBody = answered()
+      await renderOwner()
+      const question = () => screen.getByRole('alertdialog', { name: 'Delete this note?' })
+      fireEvent.click(within(rowOf('q1')!).getByRole('button', { name: 'Delete note' }))
+      expect(question().textContent).toContain("The bot's reply to it is deleted too.")
+      fireEvent.click(within(question()).getByRole('button', { name: 'Cancel' }))
+      fireEvent.click(within(rowOf('n1')!).getByRole('button', { name: 'Delete note' }))
+      expect(question().textContent).not.toContain('reply')
+    })
+
     it('stays when its reply is deleted', async () => {
       atlasBody = answered()
       await renderOwner()

@@ -97,13 +97,13 @@ function takeOver(change: OwnerChange, older: OwnerChange): OwnerChange {
   return change
 }
 
-/**
- * Whether a delete of `eventId` takes this event off a page: the event
- * itself, and a `bot_reply` to it. The reply is matched as `questionOf` in
- * services/shared/src/revisions.ts does.
- */
+/** Whether the event is a bot reply to `eventId`, matched as `questionOf` in services/shared/src/revisions.ts does. */
+export const repliesTo = (event: Pick<Ev, 'type' | 'replyTo'>, eventId: string): boolean =>
+  event.type === 'bot_reply' && event.replyTo?.toLowerCase() === eventId.toLowerCase()
+
+/** Whether a delete of `eventId` takes this event off a page: the event itself, and the bot's reply to it. */
 export const leavesWith = (event: Pick<Ev, 'id' | 'type' | 'replyTo'>, eventId: string): boolean =>
-  event.id === eventId || (event.type === 'bot_reply' && event.replyTo?.toLowerCase() === eventId.toLowerCase())
+  event.id === eventId || repliesTo(event, eventId)
 
 /** The fetched data with the changes applied, in the order they were accepted. */
 export function applyChanges(data: TripData, changes: readonly OwnerChange[]): TripData {

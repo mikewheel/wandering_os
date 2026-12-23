@@ -22,6 +22,7 @@ import {
   catchUpStatus,
   changeTarget,
   recordChange,
+  repliesTo,
   replaces,
   settle,
   unshownStatus,
@@ -351,6 +352,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
       {ownerToken && dialog?.kind === 'delete' && (
         <DeleteEventDialog
           event={target}
+          replied={events.some((e) => repliesTo(e, dialog.eventId))}
           tripId={view.trip.id}
           apiBase={config.apiBase}
           token={ownerToken}

@@ -36,6 +36,8 @@ const strayEvent = (stray: AtlasStrayEntry): Ev => ({
 
 export interface StrayOwnerActionsProps {
   stray: AtlasStrayEntry
+  /** The homepage lists the bot's reply to the stray, which a delete takes along. */
+  replied: boolean
   apiBase: string
   token: string
   /** The API accepted an edit or a delete of the stray. */
@@ -63,6 +65,7 @@ export interface StrayOwnerActionsProps {
  */
 export function StrayOwnerActions({
   stray,
+  replied,
   apiBase,
   token,
   onAccepted,
@@ -159,6 +162,7 @@ export function StrayOwnerActions({
       {deleting && (
         <DeleteEventDialog
           event={strayEvent(stray)}
+          replied={replied}
           tripId={null}
           apiBase={apiBase}
           token={token}

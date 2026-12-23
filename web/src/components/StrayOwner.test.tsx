@@ -62,6 +62,7 @@ function renderActions(stray: AtlasStrayEntry = NOTE) {
       <span id="stray-name">{stray.text}</span>
       <StrayOwnerActions
         stray={stray}
+        replied={false}
         apiBase={API}
         token={TOKEN}
         onAccepted={onAccepted}
@@ -188,7 +189,14 @@ describe('StrayOwnerActions', () => {
           <ul>
             {[NOTE, OTHER].map((stray) => (
               <li key={stray.eventId} aria-label={stray.eventId}>
-                <StrayOwnerActions stray={stray} apiBase={API} token={TOKEN} onAccepted={vi.fn()} editPending={false} />
+                <StrayOwnerActions
+                  stray={stray}
+                  replied={false}
+                  apiBase={API}
+                  token={TOKEN}
+                  onAccepted={vi.fn()}
+                  editPending={false}
+                />
               </li>
             ))}
           </ul>

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { typeColor } from '../lib/colors'
 import { buildDeleteEnvelope, buildEditEnvelope, postEvent, type DeleteEnvelope, type EditEnvelope } from '../lib/owner'
-import type { OwnerChange } from '../lib/ownerChanges'
+import { repliesTo, type OwnerChange } from '../lib/ownerChanges'
 import { canClearPlace, canMove, deleteLabel, deleteTitle, editLabel, eventName, fieldLabel } from '../lib/ownerRules'
 import { initialPickerCenter, samePlace, type LonLat } from '../lib/place'
 import { pickedTime, readerTime, timeProblem, toLocalInputValue, zoneLabel } from '../lib/tripTime'
@@ -14,9 +14,9 @@ const GONE = 'This event is no longer on the page.'
 const EDIT_NOTE = 'The page and the AI tools show the new text. The private archive keeps the original.'
 const MOVE_NOTE =
   'The page and the AI tools show the new text, time and place. The private archive keeps the original.'
-const DELETE_NOTE =
-  'It leaves the page, the map and the AI tools. This cannot be undone from the website or the app. ' +
-  'The private archive keeps the original.'
+const LEAVES_NOTE = 'It leaves the page, the map and the AI tools.'
+const REPLY_NOTE = "The bot's reply to it is deleted too."
+const FINAL_NOTE = 'This cannot be undone from the website or the app. The private archive keeps the original.'
 
 /** False once the component has unmounted, for work that finishes after a request. */
 function useMounted() {
@@ -34,7 +34,10 @@ export interface EditEventDialogProps {
   /** The event, looked up by id on each render; undefined once it has left the page. */
   event: Ev | undefined
   trip: TripMeta
-  /** The events on the page; the place picker opens near the nearest one in time. */
+  /**
+   * The events on the page. The place picker opens near the nearest one in
+   * time, and Delete says whether the bot's reply goes too.
+   */
   events: readonly Ev[]
   /** The trip's route, which the place picker draws. */
   route: LineString
@@ -293,6 +296,7 @@ function EditForm({
       {confirmingDelete && (
         <DeleteEventDialog
           event={event}
+          replied={events.some((e) => repliesTo(e, event.id))}
           tripId={trip.id}
           apiBase={apiBase}
           token={token}
@@ -307,6 +311,8 @@ function EditForm({
 export interface DeleteEventDialogProps {
   /** The event, looked up by id on each render; undefined once it has left the page. */
   event: Ev | undefined
+  /** The page shows the bot's reply to the event, which a delete takes along. */
+  replied: boolean
   /** The event's trip; null for a stray, an event outside any trip. */
   tripId: string | null
   apiBase: string
@@ -318,7 +324,15 @@ export interface DeleteEventDialogProps {
 }
 
 /** Asks before deleting one event, which it names by its first words and time, and sends the delete. */
-export function DeleteEventDialog({ event, tripId, apiBase, token, onAccepted, onClose }: DeleteEventDialogProps) {
+export function DeleteEventDialog({
+  event,
+  replied,
+  tripId,
+  apiBase,
+  token,
+  onAccepted,
+  onClose,
+}: DeleteEventDialogProps) {
   const [opened] = useState(event)
   // Built on the first press and kept, so a retry after a lost answer
   // reaches the API as a duplicate.
@@ -336,7 +350,7 @@ export function DeleteEventDialog({ event, tripId, apiBase, token, onAccepted, o
     <ConfirmDialog
       title={title}
       subject={eventName(event)}
-      body={DELETE_NOTE}
+      body={[LEAVES_NOTE, ...(replied ? [REPLY_NOTE] : []), FINAL_NOTE].join(' ')}
       confirmLabel="Delete"
       busyLabel="Deleting…"
       onConfirm={confirm}

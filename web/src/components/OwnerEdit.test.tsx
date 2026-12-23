@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatDayTime } from '../lib/format'
 import type { OwnerChange } from '../lib/ownerChanges'
@@ -56,6 +56,7 @@ const PLACED: Ev = { ...PHOTO, t: '2026-06-26T16:41:05.250Z', coords: [-122.3999
 /** The same photo with no place of its own, at the one the route lends it. */
 const LENT: Ev = { ...PLACED, coordsFrom: 'route' }
 const EDIT_NOTE = 'The page and the AI tools show the new text. The private archive keeps the original.'
+const REPLY_NOTE = "The bot's reply to it is deleted too."
 const MOVE_NOTE = 'The page and the AI tools show the new text, time and place. The private archive keeps the original.'
 
 type FetchArgs = [url: string, init: RequestInit]
@@ -85,14 +86,17 @@ function respondLater() {
   return (res: Response) => act(async () => respond(res))
 }
 
-function renderEdit(event: Ev | undefined = PHOTO, trip: TripMeta = TRIP) {
+/** The bot's reply to PHOTO. */
+const REPLY: Ev = { ...ev('0e6a4a5e-8a43-4a5c-8f0f-6b1a2c3d4e5f', 'bot_reply', 'At the west entrance.'), replyTo: PHOTO.id }
+
+function renderEdit(event: Ev | undefined = PHOTO, trip: TripMeta = TRIP, events: Ev[] = [START, PLACED]) {
   const onAccepted = vi.fn<(changes: OwnerChange[]) => void>()
   const onClose = vi.fn()
   const dialogFor = (shown: Ev | undefined) => (
     <EditEventDialog
       event={shown}
       trip={trip}
-      events={[START, PLACED]}
+      events={events}
       route={ROUTE}
       styleUrl="osm"
       apiBase={API}
@@ -295,6 +299,17 @@ describe('EditEventDialog', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(editDialog()).toBeTruthy()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete photo…' }))
+  })
+
+  it("says that the bot's reply goes too when the form's Delete asks about a question the page shows answered", () => {
+    const question = () => screen.getByRole('alertdialog', { name: 'Delete this photo?' }).textContent
+    renderEdit(PHOTO, TRIP, [START, PHOTO, REPLY])
+    fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
+    expect(question()).toContain(REPLY_NOTE)
+    cleanup()
+    renderEdit(PHOTO, TRIP, [START, PHOTO, { ...REPLY, replyTo: START.id }])
+    fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
+    expect(question()).not.toContain('reply')
   })
 
   it('reports a delete confirmed from the form', async () => {
@@ -616,12 +631,13 @@ describe('EditEventDialog: time and place', () => {
   })
 })
 
-function renderDelete() {
+function renderDelete(replied = false) {
   const onAccepted = vi.fn<(change: OwnerChange) => void>()
   const onClose = vi.fn()
   const dialogFor = (event: Ev | undefined) => (
     <DeleteEventDialog
       event={event}
+      replied={replied}
       tripId={TRIP.id}
       apiBase={API}
       token={TOKEN}
@@ -644,6 +660,16 @@ describe('DeleteEventDialog', () => {
     )
     expect(document.activeElement).toBe(within(confirmDialog()).getByRole('button', { name: 'Cancel' }))
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("says that the bot's reply is deleted too when the page shows one, and nothing of a reply otherwise", () => {
+    renderDelete(true)
+    expect(confirmDialog().textContent).toContain(
+      `It leaves the page, the map and the AI tools. ${REPLY_NOTE} This cannot be undone from the website or the app.`,
+    )
+    cleanup()
+    renderDelete()
+    expect(confirmDialog().textContent).not.toContain('reply')
   })
 
   it('names the event by its first words and its time', () => {

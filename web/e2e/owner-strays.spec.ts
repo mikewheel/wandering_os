@@ -270,7 +270,9 @@ test('a deleted question to the bot takes the reply along, with its marker and i
   await expect(popup).toContainText(REPLY.text!)
 
   await rowOf(page, QUESTION.text!).getByRole('button', { name: 'Delete note' }).click()
-  await page.getByRole('alertdialog', { name: 'Delete this note?' }).getByRole('button', { name: 'Delete' }).click()
+  const question = page.getByRole('alertdialog', { name: 'Delete this note?' })
+  await expect(question).toContainText("The bot's reply to it is deleted too.")
+  await question.getByRole('button', { name: 'Delete' }).click()
 
   await expect(rowOf(page, QUESTION.text!)).toHaveCount(0)
   await expect(rowOf(page, REPLY.text!)).toHaveCount(0)
