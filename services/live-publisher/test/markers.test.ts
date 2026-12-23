@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { createServer, type AddressInfo, type Socket } from 'node:net'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
 import {
   DynamoDBDocumentClient,
   GetCommand,
@@ -301,5 +303,33 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     expect(deps.publish.withheldReason).toBeDefined()
     expect(deps.tripStarted).toBeDefined()
     expect(deps.markers).toBeDefined()
+  })
+
+  it('waits five seconds for a graph that does not answer, then reads the archive', async () => {
+    const s3Mock = mockClient(S3Client)
+    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] })
+    const sockets: Socket[] = []
+    const silent = createServer((socket) => void sockets.push(socket.on('error', () => {})))
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { strays } = depsFromEnv({
+        ...base,
+        WOS_ARCHIVE_BUCKET: 'archive',
+        WOS_GRAPH_URI: `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`,
+      })
+      const loaded = vi.fn()
+      void strays.loadStrays().then(loaded, loaded)
+      await vi.advanceTimersByTimeAsync(4_900)
+      expect(loaded).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(loaded.mock.calls).toEqual([[[]]])
+      expect(s3Mock.calls()).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      s3Mock.restore()
+      for (const socket of sockets) socket.destroy()
+      silent.close()
+    }
   })
 })

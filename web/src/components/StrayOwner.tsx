@@ -167,8 +167,8 @@ export interface StrayDialogsProps {
   /** The API accepted an edit or a delete of the stray, whose dialog was on the screen or had been closed. */
   onAccepted: (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => void
   /**
-   * A dialog is done, and the buttons that opened it can have left with the stray. `show` is set when the stray is
-   * gone and the dialog was on the screen.
+   * A dialog is done or off the screen, and the buttons that opened it can have left with the stray. `show` is set
+   * when the stray is gone and the dialog was on the screen.
    */
   onDone: (show: boolean) => void
 }
@@ -192,6 +192,10 @@ export function StrayDialogs({ dialogs, strays, apiBase, token, onAccepted, onDo
       // A stray that left while its dialog was open can be back by now, without the button that had the focus.
       if (!current || shown) onDone(!current && (shown || closedOnScreen.current.has(key)))
     }
+    const onLeave = () => {
+      host.onLeave()
+      onDone(!current)
+    }
     const accept = (change: OwnerChange) => {
       const onScreen = dialogs.isShown(key)
       if (onScreen) closedOnScreen.current.add(key)
@@ -199,7 +203,7 @@ export function StrayDialogs({ dialogs, strays, apiBase, token, onAccepted, onDo
       dialogs.close(key)
       onAccepted(stray, change, onScreen)
     }
-    const props = { ...host, onClose, gone: !current, apiBase, token }
+    const props = { ...host, onClose, onLeave, gone: !current, apiBase, token }
     if (action.kind === 'edit') {
       return <StrayEditDialog key={key} {...props} stray={stray} event={action.event} onAccepted={accept} />
     }

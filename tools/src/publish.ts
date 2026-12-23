@@ -31,6 +31,7 @@ import {
   type GraphClient,
 } from '@wos/shared'
 import {
+  GRAPH_WAIT_MS,
   createArchiveStraySource,
   createArchiveTripLister,
   createArchiveTripSource,
@@ -150,7 +151,9 @@ export async function publish(argv: string[]): Promise<void> {
   let strays: StraySource | undefined
   let trips: TripLister | undefined
   if (graphConfigured) {
-    graph = createGraphClient(graphConfigFromEnv(env))
+    // With no archive to read instead, the graph gets the driver's full wait.
+    const limits = env.WOS_ARCHIVE_BUCKET ? { giveUpAfterMs: GRAPH_WAIT_MS } : {}
+    graph = createGraphClient(graphConfigFromEnv(env), limits)
     source = createGraphTripSource(graph)
     strays = createGraphStraySource(graph)
     trips = createGraphTripLister(graph)
@@ -241,8 +244,11 @@ export async function publish(argv: string[]): Promise<void> {
 
 const invokedDirectly = process.argv[1]?.endsWith('publish.ts')
 if (invokedDirectly) {
-  publish(process.argv.slice(2)).catch((err) => {
-    console.error(err instanceof Error ? err.message : err)
-    process.exitCode = 1
-  })
+  publish(process.argv.slice(2))
+    .catch((err) => {
+      console.error(err instanceof Error ? err.message : err)
+      process.exitCode = 1
+    })
+    // The driver leaves the connection of a graph that never answered open, which keeps the process alive.
+    .finally(() => setTimeout(() => process.exit(), 1_000).unref())
 }

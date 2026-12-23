@@ -460,6 +460,7 @@ describe('StrayOwnerActions', () => {
     it('drops the failure of an edit once the homepage shows the text it sent', async () => {
       const { list, onDone } = renderActions()
       const answer = await saveAndLeave()
+      onDone.mockClear()
       await answer(json(503, {}))
       list({ ...NOTE, text: 'Changed on the phone.' })
       expect(pageLine()).toMatch(/^Edit of .+ failed: HTTP 503/)

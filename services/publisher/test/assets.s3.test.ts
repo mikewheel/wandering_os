@@ -40,8 +40,10 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
     s3Mock.on(PutObjectCommand).resolves({})
 
     const store = createS3AssetStore({ s3, assetsBucket: 'assets', webBucket: 'web' })
-    const asset = await store.publishPhoto('trips/trip-1', 'ev-1', 'assets/ev-1/attachment.jpg')
+    const onMade = vi.fn(() => expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(2))
+    const asset = await store.publishPhoto('trips/trip-1', 'ev-1', 'assets/ev-1/attachment.jpg', onMade)
 
+    expect(onMade).toHaveBeenCalledOnce()
     expect(asset).toEqual({ src: 'assets/ev-1.jpg', thumb: 'assets/ev-1.thumb.jpg', w: 1600, h: 1067 })
     const puts = s3Mock.commandCalls(PutObjectCommand).map((c) => c.args[0].input)
     expect(puts.map((p) => p.Key).sort()).toEqual([
@@ -66,7 +68,9 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
       webBucket: 'web',
       skipExisting: true,
     })
-    const asset = await store.publishPhoto('trips/trip-1', 'ev-2', 'assets/ev-2/attachment.jpg')
+    const onMade = vi.fn()
+    const asset = await store.publishPhoto('trips/trip-1', 'ev-2', 'assets/ev-2/attachment.jpg', onMade)
+    expect(onMade).not.toHaveBeenCalled()
     expect(asset).toEqual({ src: 'assets/ev-2.jpg', thumb: 'assets/ev-2.thumb.jpg', w: 1600, h: 1200 })
     expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
     expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
@@ -75,11 +79,13 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
   it('a missing or corrupt original degrades to a null asset, never a failed publish', async () => {
     s3Mock.on(GetObjectCommand).rejects(new Error('NoSuchKey'))
     const store = createS3AssetStore({ s3, assetsBucket: 'assets', webBucket: 'web' })
-    await expect(store.publishPhoto('trips/trip-1', 'ev-3', 'assets/gone.jpg')).resolves.toBeNull()
+    const onMade = vi.fn()
+    await expect(store.publishPhoto('trips/trip-1', 'ev-3', 'assets/gone.jpg', onMade)).resolves.toBeNull()
 
     s3Mock.reset()
     s3Mock.on(GetObjectCommand).resolves({ Body: body(Buffer.from('not a jpeg')) })
-    await expect(store.publishPhoto('trips/trip-1', 'ev-4', 'assets/bad.jpg')).resolves.toBeNull()
+    await expect(store.publishPhoto('trips/trip-1', 'ev-4', 'assets/bad.jpg', onMade)).resolves.toBeNull()
+    expect(onMade).not.toHaveBeenCalled()
   })
 })
 
@@ -275,6 +281,32 @@ describe('S3 asset store: voice notes and videos', () => {
     ])
     expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
     expect(puts()).toHaveLength(0)
+  })
+
+  it('tells of a file it made once it is stored, and of none that it found, refused or could not store', async () => {
+    const onMade = vi.fn(() => expect(puts()).toHaveLength(3)) // the two JPEGs of the poster, then the video
+    const publish = (kind: 'audio' | 'video') => {
+      published(kind === 'audio' ? { v: '0', d: '3' } : undefined)
+      return storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', kind, onMade)
+    }
+    original(fixture('clip-cover.mp4'))
+    s3Mock.on(PutObjectCommand).resolves({})
+    await publish('video')
+    expect(onMade).toHaveBeenCalledOnce()
+    onMade.mockClear()
+
+    original(fixture('clip-hevc.mov'))
+    await expect(publish('video')).resolves.toBeNull()
+
+    original(fixture('tone.m4a'))
+    s3Mock.on(PutObjectCommand).rejects(new Error('SlowDown'))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    await expect(publish('audio')).resolves.toBeNull()
+
+    s3Mock.reset()
+    published({ v: MEDIA_PIPELINE_VERSION, d: '3' })
+    await expect(storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', 'audio', onMade)).resolves.not.toBeNull()
+    expect(onMade).not.toHaveBeenCalled()
   })
 
   it('publishes again a file from another version, or one whose metadata it cannot read', async () => {

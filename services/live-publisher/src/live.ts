@@ -137,9 +137,10 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  * The live path (PRD §9.3). The function has two triggers:
  * - Kafka batches from `wos.graphed.v1` (group `wos-live-publisher-graphed`),
  *   where the graph-writer forwards each `wos.events.v1` and `wos.derived.v1`
- *   record unchanged once it is in the graph, and each trip_delete before it
- *   writes its batch. A page therefore never renders without the events that
- *   triggered it.
+ *   record unchanged once it is in the graph. Two kinds come sooner: a
+ *   trip_delete, before its batch is written, and the edits and deletes of a
+ *   batch whose write failed. The publisher core reads both from the ledger,
+ *   so a page never renders without the records that triggered it.
  * - A tick of the one-minute schedule, `FLUSH_PENDING_EVENT`.
  *
  * Per batch, each trip touched gets `data.json` and `live.json` rebuilt
@@ -154,7 +155,9 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  * debounce:
  * - trip_start and trip_end; trip_end rebuilds with status `archived`.
  * - event_edit and event_delete, for trips and strays: removed content
- *   leaves the page at once.
+ *   leaves the page at once, also while the graph is unreachable. After the
+ *   rebuild of a delete, one wildcard invalidation, `delete-<eventId>`,
+ *   drops the event's files from the CDN.
  * - a stay, which is added to the page directly; the last one of a trip
  *   arrives seconds after trip_end.
  * - trip_delete. It can arrive while the trip is still in the graph, or

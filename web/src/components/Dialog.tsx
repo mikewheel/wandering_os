@@ -214,6 +214,11 @@ export function Dialog({
       openersLeft.length = 0
       const opener = openerRef.current
       if (opener && canFocus(opener)) opener.focus()
+      // When the opener is gone, a control in a hidden dialog keeps the focus
+      // until the browser draws the page. The page's effects run before that,
+      // and look for a focus that is on nothing.
+      const active = document.activeElement
+      if (active instanceof HTMLElement && !canFocus(active)) active.blur()
     }
   }, [hidden])
 

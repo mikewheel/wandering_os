@@ -279,6 +279,7 @@ const container = (anthropic = fakeAnthropic()) => {
     fetchImage: vi.fn(async () => ({ mediaType: 'image/jpeg' as const, base64: '' })),
     reserveDailySlot: createDdbDailyCap(ddb, 'wos-inbox', 30, () => new Date('2026-07-02T18:00:00.000Z')),
     claimCapNotice: vi.fn(async () => false),
+    isDeleted: vi.fn(async () => false),
     listInboxAskedGaps: vi.fn(async () => []),
     loadZones: vi.fn(async () => []),
     emitReply: vi.fn(async (reply: Envelope) => {

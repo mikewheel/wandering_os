@@ -30,8 +30,9 @@ const snapshot = (over: Partial<TripSnapshot> = {}): TripSnapshot => ({
   trackMeters: 0,
   stays: [],
   events: [
-    { id: 'e1', type: 'note', t: at(10), text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
+    { id: 'e1', type: 'note', t: at(10), seq: null, text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
   ],
+  others: [],
   totalEvents: 1,
   ...over,
 })
@@ -204,6 +205,7 @@ describe('publishTrip holds a trip until it ends', () => {
       id: 'p1',
       type: 'photo' as const,
       t: at(20),
+      seq: null,
       text: null,
       lat: null,
       lon: null,

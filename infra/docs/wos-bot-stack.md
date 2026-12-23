@@ -7,7 +7,7 @@ Answers trail notes that start with `@bot`. One Lambda reads jobs from Kafka, ga
 ## How a reply is made
 
 1. The graph-writer sees text starting with `@bot` and publishes a job to `wos.bot.jobs.v1`.
-2. The responder ([services/responder](../../services/responder/README.md)) loads recent trip context from the graph, and the photo from S3 if the note has one. Coordinates inside privacy zones are removed.
+2. The responder ([services/responder](../../services/responder/README.md)) ends the job if the note was deleted meanwhile. Otherwise it loads recent trip context from the graph, and the photo from S3 if the note has one. Coordinates inside privacy zones are removed.
 3. It calls the Anthropic API, which it [signs in to](#signing-in-to-anthropic) as its IAM role.
 4. It posts a `bot_reply` event to `POST /v1/produce`, so the reply is archived, graphed and published like any other event.
 5. It writes the reply to the inbox table, which the phone polls.
@@ -55,7 +55,7 @@ The policy is a resource of its own. The function waits for its role's default p
 | `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID` | The federation rule, and the organization, service account and workspace it names. They come from the `anthropic*` context keys in [cdk.json](../cdk.json) and are identifiers, which grant nothing |
 | `WOS_OWNER_TOKEN_SECRET_ARN` | ARN of the owner token secret |
 | `WOS_GRAPH_MODE`, `WOS_GRAPH_SECRET_ARN` or `WOS_NEPTUNE_ENDPOINT` | Graph connection |
-| `WOS_INBOX_TABLE`, `WOS_ASSETS_BUCKET`, `WOS_ZONES_TABLE` | Storage |
+| `WOS_INBOX_TABLE`, `WOS_LEDGER_TABLE`, `WOS_ASSETS_BUCKET`, `WOS_ZONES_TABLE` | Storage |
 
 ## Outputs
 
@@ -64,4 +64,4 @@ The policy is a resource of its own. The function waits for its role's default p
 
 ## Permissions
 
-The responder can read and write the inbox table, read the zones table and the assets bucket, read its owner token secret and the graph and Confluent secrets, send to `wos-events-dlt`, and request an identity token for Anthropic. In Neptune mode it can connect to the cluster and read.
+The responder can read and write the inbox table, read the ledger, the zones table and the assets bucket, read its owner token secret and the graph and Confluent secrets, send to `wos-events-dlt`, and request an identity token for Anthropic. In Neptune mode it can connect to the cluster and read.

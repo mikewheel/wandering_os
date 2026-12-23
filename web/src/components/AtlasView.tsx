@@ -563,8 +563,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   // What became of the owner's last change, where its row does not say it. It
   // replaces the line about expired changes until one more expires.
   const [strayOutcome, setStrayOutcome] = useState('')
-  // Set when a trip or a stray leaves with the control that had the focus, which the heading of its list then
-  // takes. The page scrolls there only from a dialog, as the owner can have scrolled on after they closed one.
+  // Set when a trip or a stray leaves, or can have left, with the control that had the focus. The heading of its
+  // list takes the focus when no control has it. The page scrolls there only from a dialog, as the owner can have
+  // scrolled on after they closed one.
   const [headingFocus, setHeadingFocus] = useState<{ of: 'trips' | 'strays'; scroll: boolean } | null>(null)
   const [popup, setPopup] = useState<OpenPopup | null>(null)
   const mapCellRef = useRef<HTMLElement>(null)
@@ -679,6 +680,8 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     if (change.kind !== 'delete') {
       const listed = straysRef.current.some((s) => s.eventId === stray.eventId)
       setStrayOutcome(onScreen && listed ? '' : straySavedStatus(stray))
+      // The button that opened the edit is gone when an atlas had left the stray out for a while.
+      if (onScreen) setHeadingFocus({ of: 'strays', scroll: !listed })
       return
     }
     setStrayOutcome(strayDeletedStatus(stray))

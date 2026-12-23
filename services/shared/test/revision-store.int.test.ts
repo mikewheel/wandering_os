@@ -99,6 +99,24 @@ describe.skipIf(!dockerUp)('revision store (DynamoDB Local)', () => {
     expect(await store.get('t-again', uuid(11))).toEqual({ deleted: true, fixT: FIX_T })
   })
 
+  it('keeps what the first delete says of the capture, a missing place included', async () => {
+    const deleted = async (tripId: string, ...captures: Parameters<RevisionStore['record']>[1][]) => {
+      for (const capture of captures) await store.record(del(4, uuid(13), tripId), capture)
+      return store.get(tripId, uuid(13))
+    }
+    const located = { t: FIX_T, located: true }
+    const unlocated = { t: FIX_T, located: false }
+    expect(await deleted('t-located', located, undefined)).toEqual({ deleted: true, fixT: FIX_T })
+    // the attribute exists although its value is null
+    expect(await deleted('t-unlocated', undefined, unlocated, located)).toEqual({ deleted: true, fixT: null })
+    await store.recordDeletedFix('t-unlocated', uuid(13), FIX_T)
+    expect(await store.get('t-unlocated', uuid(13))).toEqual({ deleted: true, fixT: null })
+    // an EV# row from before the API kept whether an event came with coordinates
+    expect(await deleted('t-older', { t: FIX_T })).toEqual({ deleted: true, captureT: FIX_T })
+    await store.recordDeletedFix('t-older', uuid(13), null)
+    expect(await store.get('t-older', uuid(13))).toEqual({ deleted: true, captureT: FIX_T, fixT: null })
+  })
+
   it('files an untripped fix under REV#UNTRIPPED, apart from every trip', async () => {
     await store.record(del(3, uuid(12), null))
     await store.recordDeletedFix(null, uuid(12), FIX_T)

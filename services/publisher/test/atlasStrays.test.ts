@@ -98,6 +98,7 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
             id: eid(1),
             type: 'note',
             createdAt: at(60),
+            seq: 'a1',
             text: 'stray 1',
             lat: 37.7833,
             lon: -122.4021,
@@ -112,7 +113,7 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     }
     const rows = await createGraphStraySource(graph).loadStrays()
     expect(rows).toEqual([
-      { id: eid(1), type: 'note', t: at(60), text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
+      { id: eid(1), type: 'note', t: at(60), seq: 'a1', text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
     ])
     expect(queries[0]!.cypher).toContain('INCLUDES')
     // Synthetic (smoke) nodes are excluded in the query itself so they never
@@ -148,12 +149,12 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
   it('both sources keep untripped videos now that video is a published type', async () => {
     const rows = strayEventsFromEnvelopes([
       makeEnvelope({
-        eventId: eid(7), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(60),
+        eventId: eid(7), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(60), seq: 'a7',
         meta: { s3Key: 'assets/ferry.mp4', lat: 37.7955, lon: -122.3937 },
       }),
     ])
     expect(rows).toEqual([
-      { id: eid(7), type: 'video', t: at(60), text: 'Ferry leaving', lat: 37.7955, lon: -122.3937, s3Key: 'assets/ferry.mp4' },
+      { id: eid(7), type: 'video', t: at(60), seq: 'a7', text: 'Ferry leaving', lat: 37.7955, lon: -122.3937, s3Key: 'assets/ferry.mp4' },
     ])
 
     let params: unknown
@@ -510,7 +511,7 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
 
       // the graph has dropped the question, and the ledger has no delete of it
       const reply: StrayEvent = {
-        id: eid(2), type: 'bot_reply', t: at(70), text: 'On the pier.', lat: null, lon: null, s3Key: null, replyTo: eid(1),
+        id: eid(2), type: 'bot_reply', t: at(70), seq: null, text: 'On the pier.', lat: null, lon: null, s3Key: null, replyTo: eid(1),
       }
       const strays = await publishedStrays(strayPorts([], { strays: { loadStrays: async () => [reply] } }))
       expect(strays).toHaveLength(1)

@@ -309,8 +309,9 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     commit(dataRef.current, nextChanges, brushRef.current.state.live, select)
     setOwnerStatus(acceptedStatus(last))
     // A deleted card takes its buttons with it, and an inserted note is new.
+    // After an edit the card takes the focus only when no control has it (`hostOf`).
     const cardChanges = accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')
-    if (cardChanges && onScreen) setCardFocus({ always: true })
+    if (onScreen) setCardFocus({ always: cardChanges })
     const placed = accepted.find((change) => change.kind === 'place')
     const port = portRef.current
     if (onScreen && placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) {
@@ -341,7 +342,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   /**
    * What a dialog takes from the page. The button that opened it leaves with
    * its event, which a later file can have again. The card takes the focus
-   * when the dialog is done and no control has it.
+   * when the dialog is done or off the screen and no control has it.
    */
   const hostOf = (dialog: OwnerDialog<OwnerAction>, subject: string, gone = false): DialogHost => {
     const host = dialogs.hostOf(dialog, subject)
@@ -350,7 +351,11 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
       host.onClose()
       if (gone || onScreen) setCardFocus({ always: false })
     }
-    return { ...host, onClose }
+    const onLeave = () => {
+      host.onLeave()
+      setCardFocus({ always: false })
+    }
+    return { ...host, onClose, onLeave }
   }
 
   const renderDialog = (dialog: OwnerDialog<OwnerAction>, token: string) => {
