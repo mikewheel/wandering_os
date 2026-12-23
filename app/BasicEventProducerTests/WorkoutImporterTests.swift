@@ -1176,6 +1176,16 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertTrue(importer.routesWaitForZones)
     }
 
+    func testAnIndoorWorkoutHasNoRouteThatWaitsForThePrivacyZones() async {
+        await launchWithoutTheZones()
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+
+        await importWithRoutes([workout(startingAgo: 3_600, indoor: true)])
+
+        XCTAssertEqual(workoutEvents.count, 1)
+        XCTAssertFalse(importer.routesWaitForZones)
+    }
+
     func testARouteWaitsForThePrivacyZonesPast24HoursAndIsReadWithThem() async {
         await launchWithoutTheZones()
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))

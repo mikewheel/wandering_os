@@ -221,6 +221,17 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertTrue(app.engine.isStreaming)
     }
 
+    func testALaunchWatchesHealthBeforeTrackingBegins() async {
+        await app.workouts.setEnabled(true)
+        app.engine.start()
+
+        var watchesHealth: Bool?
+        app = app.relaunched { launched in
+            launched.location.onBegin = { [health = launched.health] in watchesHealth = health.isObserving }
+        }
+        XCTAssertEqual(watchesHealth, true)
+    }
+
     func testALaunchForAWorkoutLeavesTrackingOffDuringAPause() async {
         await app.workouts.setEnabled(true)
         app.engine.start()
@@ -450,6 +461,8 @@ private final class FakeLocation {
     private(set) var permissionRequests = 0
     /// Background sessions begun and not ended.
     private(set) var backgroundSessions = 0
+    /// Runs as tracking begins one.
+    var onBegin: () -> Void = {}
     /// Times live updates were asked for.
     private(set) var streams = 0
     private var updates: AsyncThrowingStream<LocationStreamEngine.Update, any Error>.Continuation?
@@ -461,6 +474,7 @@ private final class FakeLocation {
             authorization: { _ in self.authorization },
             requestAuthorization: { _ in self.permissionRequests += 1 },
             beginBackgroundSession: {
+                self.onBegin()
                 self.backgroundSessions += 1
                 return { self.backgroundSessions -= 1 }
             },
