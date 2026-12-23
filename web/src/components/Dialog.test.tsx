@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { StrictMode, useRef, useState, type FormEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog } from './Dialog'
@@ -343,13 +343,13 @@ describe('Dialog', () => {
     expect(screen.getByRole('dialog')).toBeTruthy()
   })
 
-  it('ignores Escape while busy', () => {
+  it('closes on Escape while busy too, as a request can take half a minute', () => {
     const onClose = vi.fn()
     const { rerender } = openDialog({ onClose })
     rerender(<Host busy onClose={onClose} />)
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog').getAttribute('aria-busy')).toBe('true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('holds focus on the dialog while its controls are disabled, then hands it back', () => {
@@ -490,6 +490,81 @@ describe('Dialog opened from another dialog', () => {
     expect(root.style.overflow).toBe('clip')
     expect(root.style.getPropertyValue('overscroll-behavior')).toBe('contain')
     expect(root.style.getPropertyValue('scrollbar-gutter')).toBe('')
+  })
+})
+
+describe('Dialog off the screen', () => {
+  const root = document.documentElement
+  const onClose = vi.fn()
+  beforeEach(() => onClose.mockReset())
+
+  function HidingHost({ hidden, busy = false }: { hidden: boolean; busy?: boolean }) {
+    return (
+      <>
+        <button type="button">Open</button>
+        <Dialog role="dialog" title="Edit note" hidden={hidden} busy={busy} onClose={onClose}>
+          <textarea aria-label="Note" disabled={busy} />
+          <button type="button">Close</button>
+        </Dialog>
+      </>
+    )
+  }
+  const note = () => within(screen.getByRole('dialog', { name: 'Edit note' })).getByRole('textbox') as HTMLTextAreaElement
+
+  /** Shows the dialog from its focused opener, with a text typed into it. */
+  function showTyped() {
+    const { rerender } = render(<HidingHost hidden />)
+    const opener = screen.getByRole('button', { name: 'Open' })
+    opener.focus()
+    rerender(<HidingHost hidden={false} />)
+    fireEvent.change(note(), { target: { value: 'Low tide at noon' } })
+    return { opener, rerender }
+  }
+
+  it('gives back the focus, the keys and the page', () => {
+    const { opener, rerender } = showTyped()
+    expect(document.activeElement).toBe(note())
+    expect(root.style.overflow).toBe('hidden')
+
+    rerender(<HidingHost hidden />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.querySelector('[aria-modal]')).toBeNull() // which turns off the card's arrow keys
+    expect(document.activeElement).toBe(opener)
+    expect(root.style.overflow).toBe('')
+    expect(fireEvent.keyDown(opener, { key: 'Tab' })).toBe(true) // left to the browser
+    fireEvent.keyDown(opener, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('comes back as it was, with the focus and the keys', () => {
+    const { opener, rerender } = showTyped()
+    rerender(<HidingHost hidden />)
+    rerender(<HidingHost hidden={false} />)
+    expect(note().value).toBe('Low tide at noon')
+    expect(document.activeElement).toBe(note())
+    fireEvent.keyDown(note(), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    rerender(<HidingHost hidden />)
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('leaves the focus alone when it turns busy or idle out of sight', () => {
+    const { opener, rerender } = showTyped()
+    rerender(<HidingHost hidden={false} busy />)
+    rerender(<HidingHost hidden busy />)
+    expect(document.activeElement).toBe(opener)
+    rerender(<HidingHost hidden />)
+    expect(document.activeElement).toBe(opener)
+    rerender(<HidingHost hidden={false} />)
+    expect(document.activeElement).toBe(note())
+  })
+
+  it('comes back busy on the control that is not disabled', () => {
+    const { rerender } = showTyped()
+    rerender(<HidingHost hidden={false} busy />)
+    rerender(<HidingHost hidden busy />)
+    rerender(<HidingHost hidden={false} busy />)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }))
   })
 })
 

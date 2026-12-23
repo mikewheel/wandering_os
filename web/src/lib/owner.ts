@@ -243,6 +243,15 @@ export class OwnerRequestError extends Error {
 /** What a page shows of a failure. */
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
+/**
+ * A failure's message with what the action was about after its name, for a
+ * page that shows it apart from the question: "Delete of the trip failed: …".
+ */
+export const failureOf = (message: string, action: string, target: string): string =>
+  message.startsWith(action)
+    ? `${action} of ${target}${message.slice(action.length)}`
+    : `${action} of ${target}: ${message}`
+
 /** The origin of a full URL, or null for a path. */
 function originOf(value: string): string | null {
   try {

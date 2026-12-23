@@ -60,11 +60,13 @@ button {
   padding: 0.35rem 0.8rem;
   cursor: pointer;
 }
-button:hover:not(:disabled) {
+button:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--ink-faint);
   background: rgba(236, 231, 222, 0.04);
 }
-button:disabled {
+/* A button with `aria-disabled` keeps its focus and its place in the Tab order. */
+button:disabled,
+button[aria-disabled='true'] {
   opacity: 0.35;
   cursor: default;
 }
@@ -554,6 +556,8 @@ button:disabled {
   font-size: 0.85rem;
   color: var(--ink-dim);
   text-align: center;
+  /* A line for the trip, and one for the changes to its events. */
+  white-space: pre-line;
 }
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
@@ -874,6 +878,10 @@ button:disabled {
   /* The app's tab bar covers the end of its web view. */
   padding-bottom: calc(1rem + var(--viewport-covered, 0px));
 }
+/* Closed while its request runs, a dialog keeps its state out of sight. */
+.composer-backdrop[hidden] {
+  display: none;
+}
 .composer {
   width: min(480px, 100%);
   background: var(--bg-card);
@@ -942,11 +950,6 @@ button:disabled {
 /* Delete sits apart from Save and Cancel, at the start of the row. */
 .dialog-delete {
   margin-right: auto;
-}
-/* A confirmation's button, until it takes presses (components/ConfirmDialog.tsx). */
-.dialog button[aria-disabled='true'] {
-  opacity: 0.35;
-  cursor: default;
 }
 .dialog-hint {
   font-size: 0.8rem;

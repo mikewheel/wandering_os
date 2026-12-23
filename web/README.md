@@ -106,6 +106,20 @@ The confirmations and forms are dialogs drawn by the page. The Blog tab's web vi
 
 Below 900 px and on touch screens, the gear, the controls in its panel, the link to the homepage after a delete, the buttons on the card, the trip names and buttons in the homepage's list, and the buttons under each stray are at least 44 px high, as the dialog buttons are.
 
+### Closing a dialog while its request runs
+
+On a weak connection an answer can take the full 35 seconds. While a request runs, the confirmations of Publish now, Unpublish and Delete trip have **Close** in place of Cancel. Close and Escape take the dialog off the page, and the request goes on. The page says what is running and how it went:
+
+| The dialog of | Where the page says it |
+|---|---|
+| Re-publish, Unpublish or Delete trip… in the gear panel | The panel, or the status line under the card while the panel is closed |
+| Re-publish or Delete… in the homepage's list | The trip's row, or the line under the list's heading once the row has left |
+| Re-publish or Delete trip… on a hidden trip's page | The status line under the buttons, or the one under the card when the trip comes back |
+
+- The trip's button reads "Publishing…", "Hiding…" or "Deleting…" until the answer is in, and none of the trip's buttons takes a press meanwhile.
+- A failure starts with the action's name and stays until the trip's next request.
+- A dialog closed less than half a second after its request failed hands the failure to the page too (`UNREAD_MS` in [src/hooks/useDialogRequest.ts](src/hooks/useDialogRequest.ts)): the press was meant for the running request.
+
 ### Edits and deletes
 
 The buttons under each card follow the type, by the rules in [src/lib/ownerRules.ts](src/lib/ownerRules.ts), which mirror `services/shared/src/revisions.ts`:
@@ -189,11 +203,11 @@ With a token stored, the homepage asks the API for the owner's trips (`GET /v1/t
 
 - Each name links to the trip's page (`/?trip=trips/<id>`), whose error screen offers Re-publish too.
 - Under the name are the trip's dates, with the hours for a trip of one day. The app names a trip after its place and month unless the owner types another name, so several can share one; the confirmations give the dates too.
-- **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A refused Re-publish shows the API's error in the row until the next press.
+- **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A Re-publish or a delete that failed says why in the row until the trip's next request.
 - Re-publish first asks in a confirmation that names the trip and says what publishing does: a held trip shows on the site while it is live, and its hold cannot be put back. The button reads **Publish now**, and Cancel sends nothing.
 - A hidden trip that has ended also offers **Delete…** ([Delete a trip](#delete-a-trip)). A deleted trip leaves the list at once, and later answers that still list it do not bring it back.
 - When a trip leaves the list because friends now see it, a line under the heading says so, such as "Porto is no longer hidden." If the row had keyboard focus, focus moves to the heading.
-- The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload. While a confirmation is open the list stays as it is, and the newest answer shows once the confirmation closes.
+- The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload. While a confirmation is open or its request runs, the list stays as it is, and the newest answer shows after that.
 - When the page opens with no hidden or held trip, or the request fails, the homepage shows no list. A list that empties later stays and says "No trip is hidden or held." A `401` or `403` shows the API's refusal and "Check the owner token in the gear menu." in its place.
 - A visitor's homepage, and one without an API address, send the API nothing. The list comes from the API alone, so nothing of it is in the published files. A trip removed by `trip_delete` is not listed.
 
@@ -221,9 +235,9 @@ A trip that has ended gets **Delete trip…**, and one still live a line saying 
 After the API accepts Re-publish, the page waits for the trip:
 
 - It loads `data.json` again 10 times in the two minutes after the API's answer, a few seconds apart at first and 20 seconds apart at the end (`REPUBLISH_LOOK_TIMES_MS` in [src/lib/republish.ts](src/lib/republish.ts)). Each load starts on time, whether or not the ones before it have answered. The publisher runs after the API has answered and writes `data.json` once the trip's photos are in place, and CloudFront keeps the error for a missing file for 10 seconds at most.
-- A status line, a polite live region, says it is waiting. The trip renders as soon as a load succeeds, or once an open confirmation closes, without a reload, and a second live region, which `App` keeps on the page across the change, says `<trip name> is published again.`
+- A status line, a polite live region, says it is waiting. The trip renders as soon as a load succeeds, or once an open confirmation and its request are done, without a reload, and a second live region, which `App` keeps on the page across the change, says `<trip name> is published again.`
 - When the last load fails, or 10 seconds after it started if it has not answered (`REPUBLISH_GIVE_UP_MS`), the status line says the trip has not come back, and **Try again** appears under it. Try again looks for the trip for another two minutes and sends nothing: a trip with many photos can take longer than two minutes to publish, and Lambda retries a failed publisher run twice on its own. **Re-publish** stays on the screen to send the publish again.
-- A refused Re-publish shows the API's error, such as `Publish failed: no trip <id>`, in the status line until the next press, or until the wait from an earlier accepted Re-publish ends. A Re-publish with no answer in 35 seconds says there that it may still have gone through.
+- A Re-publish or a delete that failed says why, such as `Publish failed: no trip <id>`, in the status line until the next request, or until the wait from an earlier accepted Re-publish ends. One with no answer in 35 seconds says there that it may still have gone through.
 
 The screen leaves out Unpublish, which stays on the trip page, where the owner sees the trip before hiding it: the screen also shows for a trip that is still public when its data fails to load, on a network error for example. Fixture paths (`fixtures/...`) keep the plain error without owner mode.
 

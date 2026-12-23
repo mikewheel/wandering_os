@@ -57,8 +57,8 @@ Both resolve a relative value with the URL parser on a placeholder origin (`path
 After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and resolves to a function that replaces the screen with `Viewer`. That function also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
 
 1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`. It asks `requestTrip` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips/<id>` and passes on the trip's name and dates, `ended` (`tripHasEnded`), and the text of the question before Re-publish (`confirmPublish`), which `publishBody` words for the answer, or for no answer yet.
-2. `TripAdminActions` hands each Re-publish request to `onPublish` and shows no note of its own. `TripLoadError` shows a refusal in its status line until the next press, or until the wait from an earlier accepted Re-publish ends.
-3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening. A trip found while a confirmation is open (`onAsking`) shows once it closes, as the screen holds the confirmation.
+2. `TripAdminActions` hands each request to `onRequest` and shows no note of its own. `TripLoadError` shows why one failed in its status line until the next request, or until the wait from an earlier accepted Re-publish ends.
+3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening. A trip found while a confirmation is open or its request runs (`onAsking`) shows after that, as the screen holds the confirmation and says how the request went. The function from `reload` takes why a delete failed, for the status line of `Viewer` (`initialStatus`).
 4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
 
 A delete accepted from `TripAdminActions` (`onDeleted`) ends the wait and hides the owner text and the status line, and a call that was out can no longer show the trip; `TripAdminActions` shows its own line with a link to the homepage. Signing out in the gear, or showing the trip, unmounts the part that waits, and its timers stop.
@@ -73,11 +73,11 @@ When `requestTrip` answers 410, a line that the trip was deleted and a link to t
 
 1. `OwnerTripList` asks `requestTrips` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips` when it mounts. It asks again every `OWNER_LIST_POLL_MS` while `poll` is set, which `AtlasView` does while a trip on the atlas is live, and while an accepted Re-publish waits for the next answer.
 2. It renders nothing while the first request is out, when the first request fails, and until an answer lists a withheld trip. A later failure keeps the list on screen. An `OwnerRequestError` with status 401 or 403 replaces the list with its message, and the list stops asking.
-3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish and Delete… is described by its trip. `tripDates` puts the dates that the row shows (`formatTripDates`) in the confirmations, since trips can share a name. `confirmPublish` is set, `publishBody(trip)` in `lib/owner.ts` gives the question's text, and `ended` is set for a hidden trip that has ended, which gets Delete…. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
-4. The section's own status line, under the heading, names the trips that the newest answer lists with `withheld: null` and the one before withheld. Once a withheld trip has been listed, the section stays when the list empties, and says so.
-5. An answer that arrives while a row's confirmation is open (`onAsking`) waits until it closes: the row holds the confirmation, and an error of the request it sends shows there.
+3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onRequest` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish and Delete… is described by its trip. `tripDates` puts the dates that the row shows (`formatTripDates`) in the confirmations, since trips can share a name. `confirmPublish` is set, `publishBody(trip)` in `lib/owner.ts` gives the question's text, and `ended` is set for a hidden trip that has ended, which gets Delete…. The row's status line (`role="status"`) shows the outcome: an accepted Re-publish until the next answer to the list, and a Re-publish or a delete that failed until the trip's next request.
+4. The section's own status line, under the heading, names the trips that the newest answer lists with `withheld: null` and the one before withheld. It also says a failure whose row has left, with the trip's name (`failureOf`). Once a withheld trip has been listed, the section stays when the list empties, and says so.
+5. An answer that arrives while a row's confirmation is open or its request runs (`onAsking`) waits until both are over: the row holds the confirmation, and says how the request went.
 6. When an answer removes the row that holds focus, the browser leaves focus on `<body>`, and the list moves it to its heading (`tabIndex={-1}`). Focus outside the list stays where it is.
-7. A delete accepted from a row (`onDeleted`) drops the row at once and gives the trip's name and dates in the section's status line, and the list leaves the trip out of every later answer. An answer that waited for the confirmation is dropped. Focus, which was in the confirmation, moves to the heading.
+7. A delete accepted from a row (`onDeleted`) drops the row at once and gives the trip's name and dates in the section's status line, and the list leaves the trip out of every later answer. An answer that waited for the confirmation is dropped. Focus that was in the confirmation or on its button moves to the heading.
 
 In `styles.css` the list takes the `owner` area of the atlas grid, under the map. Below 900 px the cells stack in page order: the map, the list, the side panel.
 
@@ -98,6 +98,8 @@ With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([componen
 1. A button on the card calls `onOwnerAction`, and `Viewer` opens the matching dialog. Dialogs find their event by id. A fetch that moves the event while a dialog is open leaves the dialog on the same event, and one that removes it makes the dialog say the event is no longer on the page.
 2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event, or selects the next one still in the list when it is gone; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
 3. [hooks/useRefetchSchedule.ts](hooks/useRefetchSchedule.ts) fetches `data.json` at each of `REFETCH_DELAYS_MS` after the newest change. Every fetch, from the schedule or the live poll, replaces `data` and runs `settle`, which drops the changes the file shows and expires those it has not shown within `OVERLAY_TTL_MS`. `Viewer` keeps the expired ones aside (`unshown`) and looks for them in each later file; `unshownStatus` counts them in the status line when no newer change has a line there. A fetch that started earlier than the last one applied is ignored when it answers.
+
+`OwnerGear` keeps `TripAdminActions` mounted while its panel is closed, and passes on what they have to say meanwhile (`onTripStatus`): which request runs, and how the last one went. `Viewer` shows it in the card's status line, above the line on the owner's changes.
 
 When `OwnerGear` reports that the trip is deleted (`onTripDeleted`), `Viewer` keeps rendering `applyChanges(data, changes)`, closes the dialog, renders the card without owner mode, stops the refetches and ignores a fetch that is still out.
 
@@ -151,8 +153,8 @@ The page draws its own dialogs. The iPhone app's Blog tab answers the browser's 
 | Component | Use |
 |---|---|
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
-| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. `subject` adds a line under the title that says which item it is about, such as a note's first words and time (`eventName` in `lib/ownerRules.ts`). The confirm button takes a press that starts `CONFIRM_DELAY_MS` (half a second) or more after the dialog opens, as the second press of a double-click on the opener can land on it. An earlier press starts the delay again. The delay runs in steps of 50 ms (`DELAY_STEP_MS`), so a stretch in which the page is busy passes one step, and a press that waited for the page comes too early. The repeats of a held Enter or Space press neither button. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
-| [hooks/useDialogRequest.ts](hooks/useDialogRequest.ts) | The request behind a dialog's main button, for `ConfirmDialog` and the owner's forms. `send` runs one request at a time and closes the dialog when it succeeds; `busy` and `error` say how it goes. |
+| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. `subject` adds a line under the title that says which item it is about, such as a note's first words and time (`eventName` in `lib/ownerRules.ts`). The confirm button takes a press that starts `CONFIRM_DELAY_MS` (half a second) or more after the dialog opens, as the second press of a double-click on the opener can land on it. An earlier press starts the delay again. The delay runs in steps of 50 ms (`DELAY_STEP_MS`), so a stretch in which the page is busy passes one step, and a press that waited for the page comes too early. The repeats of a held Enter or Space press neither button. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. With `onLeave` it has Close in the place of Cancel meanwhile. |
+| [hooks/useDialogRequest.ts](hooks/useDialogRequest.ts) | The request behind a dialog's main button, for `ConfirmDialog` and the owner's forms. `send` runs one request at a time and calls `onClose` when it succeeds; `busy` and `error` say how it goes. A dialog that is closed while the request runs calls `onLeave`, and `onFail` if the request then fails. |
 
 What the shell does:
 
@@ -161,7 +163,8 @@ What the shell does:
 | Semantics | The `role` it is given, `aria-modal="true"`, and `aria-labelledby` pointing at the heading it renders from `title` |
 | Focus | Moves to `initialFocus`, or the first control, on open. Returns to the element that had focus when the dialog closes. |
 | Tab | Tab and Shift+Tab, with or without Option, move to the next or previous control and wrap at the ends. The shell moves focus on every press, since Safari's own Tab skips buttons and links. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
-| Escape | Calls `onClose`, unless `busy` is set |
+| Escape | Calls `onClose`, also while `busy` is set |
+| Off the screen | `hidden` takes the dialog off the page and keeps its content mounted. It lets go of the focus, the keys, the page and `aria-modal` until it shows again. |
 | A dialog over a dialog | A dialog can open another, such as a confirmation over a form. Tab and Escape act on the one that opened last. |
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
@@ -172,6 +175,7 @@ What the shell does:
 To add a dialog:
 
 - Render it while it is open, and unmount it to close.
+- Give one that sends a request with `useDialogRequest` the `DialogHost` callbacks. On `onLeave` the component that renders it sets `hidden` and says what is running, on `onFail` it says why the request failed, and on `onClose` it unmounts the dialog.
 - Render it where no React ancestor acts on clicks or key presses from inside it. React passes a dialog's events to the ancestors of the component that renders it, wherever the dialog sits in the page, and the backdrop stops only submit and touch events. `TripAdminActions` is a sibling of the token form for that reason, and `Viewer` renders the owner dialogs after the footer, outside the card's swipe area.
 - Have the button that opens it call `focus()` on itself first. Safari does not focus a button on click, and the shell returns focus to whatever had it.
 
@@ -212,6 +216,7 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
 | Unpublish, Delete trip and Publish now confirmation texts, and which trips may be deleted | `TripAdminActions` in `components/OwnerMode.tsx`; `publishBody`, for what publishing does, and `tripHasEnded` in `lib/owner.ts` |
+| What a trip's buttons and the page say while a request runs | `TRIP_ACTIONS` in `components/OwnerMode.tsx` |
 | Which cards the owner can edit, move or delete, and the button labels | `lib/ownerRules.ts`, which mirrors `services/shared/src/revisions.ts`; its test compares the two |
 | Edit and delete dialog texts | `components/OwnerEdit.tsx` |
 | The place picker's map, pin and coordinate fields | `components/PlacePicker.tsx`, and its section of `styles.css` |
@@ -233,14 +238,14 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `basemap.ts` | Map styles, the OpenStreetMap fallback, route bounds |
 | `brushLink.ts` | Selection and live-follow rules |
 | `colors.ts` | Event colors and labels |
-| `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
+| `focusTrap.ts` | The controls Tab stops on inside a dialog, where each Tab press moves focus, and whether any control has it |
 | `format.ts` | Dates, times, lengths, and the first words of a text |
 | `liveFeed.ts` | Finds the selected event again, or the next one still there, after a fetch or an owner change replaces the list |
 | `maplibre.ts` | MapLibre for the components, with its stylesheet loaded and the URL of its worker file set. MapLibre 6 needs that URL before it builds a map, so components import MapLibre from here rather than from `maplibre-gl`. |
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
-| `owner.ts` | Owner requests: insert, edit (text, time, place), delete, trip delete, publish, unpublish, the trip list, one trip, and one event's whole text. A refused request throws `OwnerRequestError`, which carries the status. Also which trips may be deleted, and what the question before Re-publish says. |
+| `owner.ts` | Owner requests: insert, edit (text, time, place), delete, trip delete, publish, unpublish, the trip list, one trip, and one event's whole text. A refused request throws `OwnerRequestError`, which carries the status, and `failureOf` adds to its message what the action was about. Also which trips may be deleted, and what the question before Re-publish says. |
 | `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
 | `ownerRules.ts` | Which cards the owner can edit, move or delete, the button labels, and an event's name in a question or status line |
 | `place.ts` | Coordinates typed or pasted into the place picker, rounding to six decimals, comparing places, and where the picker opens |

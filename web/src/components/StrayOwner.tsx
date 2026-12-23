@@ -180,7 +180,7 @@ interface StrayEditDialogProps {
 function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: StrayEditDialogProps) {
   const initial = event.text ?? ''
   const [draft, setDraft] = useState(initial)
-  const { busy, error, send, close } = useDialogRequest(onClose)
+  const { busy, error, send, close } = useDialogRequest({ onClose })
   // The envelope of the last attempt. The same text sends it again, so a
   // retry after a lost answer reaches the API as a duplicate.
   const sentRef = useRef<EditEnvelope | null>(null)

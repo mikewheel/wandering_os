@@ -5,7 +5,7 @@ import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS } from '../lib/republish'
 import { waitToConfirm } from '../test-confirm'
 import { sentEvent } from '../test-produce'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
-import { TripLoadError } from './TripLoadError'
+import { TripLoadError, type ShowTrip } from './TripLoadError'
 
 const API = 'https://api.example.com'
 const TRIP = 'sf-jul-2026'
@@ -35,15 +35,15 @@ const HIDDEN_TRIP = {
 }
 const tripAnswer = (trip: object) => async () => new Response(JSON.stringify(trip), { status: 200 })
 /** Loads the trip again for the screen; rejects while the trip is missing. */
-const reload = vi.fn<() => Promise<() => void>>()
+const reload = vi.fn<() => Promise<ShowTrip>>()
 /** Shows the trip a look has found. */
-const show = vi.fn<() => void>()
+const show = vi.fn<ShowTrip>()
 
 /** A look the test settles by hand, standing in for a request in flight. */
 function lookInFlight() {
-  let resolve!: (show: () => void) => void
+  let resolve!: (show: ShowTrip) => void
   let reject!: (reason: unknown) => void
-  const promise = new Promise<() => void>((res, rej) => {
+  const promise = new Promise<ShowTrip>((res, rej) => {
     resolve = res
     reject = rej
   })
@@ -51,7 +51,7 @@ function lookInFlight() {
 }
 
 /** A look that never answers, as a request the network holds. */
-const hangingLook = () => new Promise<() => void>(() => {})
+const hangingLook = () => new Promise<ShowTrip>(() => {})
 
 /**
  * The browser storage the owner token is kept in. Node 25 and later define
@@ -593,6 +593,27 @@ describe('TripLoadError: what the API says about the trip', () => {
     })
   })
 
+  it.each([
+    ['Re-publish', 'Publish now', 'Publishing…', 'Publish failed: HTTP 500'],
+    ['Delete trip…', 'Delete trip', 'Deleting…', 'Delete failed: HTTP 500 from the server. Trying again is safe.'],
+  ])('says in the status line why %s failed after its question was closed', async (name, confirm, running, failure) => {
+    let settle!: (res: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (settle = resolve)))
+    await renderOwnerScreen()
+    fireEvent.click(screen.getByRole('button', { name }))
+    waitToConfirm()
+    await press(screen.getByRole('button', { name: confirm }))
+    await press(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.activeElement?.textContent).toBe(running)
+
+    await act(async () => settle(new Response('<html>bad</html>', { status: 500 })))
+    await advance(10 * 60_000)
+    expect(screen.getAllByRole('status')).toEqual([waitStatus()])
+    expect(waitStatus().textContent).toBe(failure)
+    expect(buttonNames()).toEqual(['⚙', 'Re-publish', 'Delete trip…'])
+  })
+
   it('says to end a trip that is still live on the phone before deleting it', async () => {
     tripLookup.mockImplementation(tripAnswer({ ...HIDDEN_TRIP, status: 'live', endedAt: null }))
     await renderOwnerScreen()
@@ -643,7 +664,7 @@ describe('TripLoadError: a look that finds the trip while a question is open', (
     await runLooks(1)
     await press(screen.getByRole('button', { name: 'Delete trip…' }))
     waitToConfirm()
-    return (found: () => void) => act(async () => look.resolve(found))
+    return (found: ShowTrip) => act(async () => look.resolve(found))
   }
 
   it('waits for Cancel before it shows the trip', async () => {
@@ -653,7 +674,52 @@ describe('TripLoadError: a look that finds the trip while a question is open', (
 
     await pressIn(question(), 'Cancel')
     expect(show).toHaveBeenCalledTimes(1)
+    expect(show).toHaveBeenCalledWith(null)
     expect(produceCalls()).toEqual([])
+  })
+
+  describe('closed while the delete runs', () => {
+    /** Confirms the delete, closes the question, and lets the look find the trip. */
+    async function leaveDelete() {
+      const answerLook = await askDuringLook()
+      let settle!: (res: Response) => void
+      fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (settle = resolve)))
+      await pressIn(question(), 'Delete trip')
+      await pressIn(question(), 'Close')
+      await answerLook(show)
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Deleting…' })).toBeTruthy()
+      expect(show).not.toHaveBeenCalled()
+      return (res: Response) => act(async () => settle(res))
+    }
+
+    it('waits for the answer, and hands the trip what went wrong', async () => {
+      const answerDelete = await leaveDelete()
+      await answerDelete(new Response('{"error":"internal error"}', { status: 500 }))
+      expect(show).toHaveBeenCalledTimes(1)
+      expect(show).toHaveBeenCalledWith('Delete of the trip failed: HTTP 500 from the server. Trying again is safe.')
+    })
+
+    it('does not show the trip when the API accepts the delete', async () => {
+      const answerDelete = await leaveDelete()
+      await answerDelete(new Response('{"duplicate":false}', { status: 202 }))
+      expect(show).not.toHaveBeenCalled()
+      expect(screen.getByRole('status').textContent).toMatch(/^Deleted\./)
+    })
+  })
+
+  it('hands the trip no refusal of a second Re-publish, as the trip is back', async () => {
+    const look = lookInFlight()
+    reload.mockReturnValueOnce(look.promise)
+    await renderOwnerScreen()
+    await publishNow()
+    await runLooks(1)
+    fetchMock.mockImplementation(async () => new Response('{"error":"try later"}', { status: 503 }))
+    await publishNow()
+    await press(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+    expect(waitStatus().textContent).toBe('Publish failed: try later')
+    await act(async () => look.resolve(show))
+    expect(show).toHaveBeenCalledWith(null)
   })
 
   it('leaves a refused delete its error, and shows the trip after Cancel', async () => {

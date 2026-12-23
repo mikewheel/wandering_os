@@ -79,7 +79,7 @@ const site = {
   ownerTrip: null as OwnerTrip | null,
   /** The id of a trip that the API says was deleted. */
   deletedTrip: null as string | null,
-  /** The API answers the next event it gets only once this resolves. */
+  /** The API answers the events it gets only once this resolves. The connection drops when it rejects. */
   heldEvent: null as Promise<void> | null,
 }
 
@@ -158,6 +158,27 @@ function holdNextLoad(): (trip: TripData) => Promise<void> {
   return async (trip) => {
     answer(trip)
     await advance(0)
+  }
+}
+
+/** Holds the API's answer to an event back, until the test lets it through or drops the connection. */
+function holdEvent(): { accept: () => Promise<void>; drop: () => Promise<void> } {
+  let accept!: () => void
+  let drop!: (err: Error) => void
+  const held = new Promise<void>((resolve, reject) => {
+    accept = resolve
+    drop = reject
+  })
+  site.heldEvent = held
+  return {
+    accept: async () => {
+      accept()
+      await advance(0)
+    },
+    drop: async () => {
+      drop(new TypeError('Failed to fetch'))
+      await advance(0)
+    },
   }
 }
 
@@ -520,6 +541,62 @@ describe('Viewer: deleting the trip from the gear', () => {
     expect(ownerParts()).toEqual([])
   })
 
+  describe('while the panel is closed', () => {
+    const gear = () => screen.getByRole('button', { name: 'Owner mode (on)' })
+    const DELETED = "Deleted. The trip's page and its homepage entry go within a minute."
+    /** Confirms the delete, and closes the question and the panel while the API has not answered. */
+    const deleteAndLeave = async () => {
+      const dialog = askToDelete()
+      waitToConfirm()
+      const answer = holdEvent()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete trip' }))
+      await advance(0)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      fireEvent.click(gear())
+      return answer
+    }
+
+    it("says in the card's status line that the delete runs, and then that the trip is deleted", async () => {
+      await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+      const answer = await deleteAndLeave()
+      expect(ownerStatus()).toBe('Deleting the trip…')
+      expect(screen.getByRole('button', { name: 'Edit caption' })).toBeTruthy()
+
+      await answer.accept()
+      expect(ownerStatus()).toBe(DELETED)
+      expect(screen.queryByRole('button', { name: 'Edit caption' })).toBeNull()
+
+      // The panel says it itself while it is open.
+      fireEvent.click(gear())
+      expect(ownerParts()).toEqual([])
+      expect(screen.getByText(DELETED)).toBeTruthy()
+    })
+
+    it("keeps the failure of a delete beside what became of the owner's changes", async () => {
+      await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+      const answer = await deleteAndLeave()
+      await answer.drop()
+      const failed = ownerStatus()!
+      expect(failed).toMatch(/^Delete of the trip: couldn't reach the API/)
+
+      site.heldEvent = null
+      await editCard('Edit caption', 'Caption', CAPTION)
+      expect(ownerStatus()).toBe(`${failed}\nSaved. The public page updates within a minute.`)
+      await advance(5_000)
+      expect(ownerStatus()).toContain(failed)
+    })
+
+    it('says nothing of the trip after a sign-out', async () => {
+      await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+      const answer = await deleteAndLeave()
+      fireEvent.click(gear())
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+      await answer.drop()
+      expect(ownerParts()).toEqual([])
+    })
+  })
+
   it('says to end a live trip on the phone before deleting it', async () => {
     vi.setSystemTime(Date.parse('2026-07-02T16:45:41.886Z'))
     site.folder = '/fixtures/sf-live'
@@ -598,17 +675,30 @@ describe("App on a hidden trip's page, while Re-publish looks for the trip", () 
   it('says the trip is deleted when a look finds it while the delete is out', async () => {
     const answerLook = await republishAndLook()
     await press(screen.getByRole('button', { name: 'Delete trip…' }))
-    let acceptDelete!: () => void
-    site.heldEvent = new Promise<void>((resolve) => (acceptDelete = resolve))
+    const answer = holdEvent()
     await confirmDelete()
 
     await answerLook(PUBLISHED)
     expect(question()).toBeTruthy()
-    acceptDelete()
-    await advance(0)
+    await answer.accept()
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(tripShown()).toBe(false)
     expect(screen.getByText(DELETED)).toBeTruthy()
+  })
+
+  it("shows the trip once a delete has failed whose question was closed, and says so on the trip's page", async () => {
+    const answerLook = await republishAndLook()
+    await press(screen.getByRole('button', { name: 'Delete trip…' }))
+    const answer = holdEvent()
+    await confirmDelete()
+    await press(within(question()).getByRole('button', { name: 'Close' }))
+    await answerLook(PUBLISHED)
+    expect(tripShown()).toBe(false)
+
+    await answer.drop()
+    expect(tripShown()).toBe(true)
+    expect(announced()).toBe(`${archived.trip.name} is published again.`)
+    expect(ownerStatus()).toMatch(/^Delete of the trip: couldn't reach the API/)
   })
 
   it('keeps the question before a delete on the page, and shows the trip once the owner cancels', async () => {

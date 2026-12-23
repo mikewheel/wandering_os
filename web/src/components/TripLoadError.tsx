@@ -1,8 +1,25 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { nothingHasFocus } from '../lib/focusTrap'
 import { formatTripDates } from '../lib/format'
-import { messageOf, OwnerRequestError, publishBody, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
+import {
+  failureOf,
+  messageOf,
+  OwnerRequestError,
+  publishBody,
+  requestTrip,
+  tripHasEnded,
+  type OwnerTrip,
+} from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
-import { HomeLink, loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
+import {
+  HomeLink,
+  loadOwnerToken,
+  OwnerGear,
+  storeOwnerToken,
+  TRIP_ACTIONS,
+  TripAdminActions,
+  type TripAction,
+} from './OwnerMode'
 
 const OWNER_TEXT =
   'If you unpublished this trip, Re-publish brings it back. It also publishes a trip that has no page yet.'
@@ -10,6 +27,12 @@ const WAITING = 'Re-publish accepted. The trip shows here as soon as its page is
 const GAVE_UP =
   `The trip has not come back after ${Math.round(REPUBLISH_WAIT_MS / 60_000)} minutes. ` +
   'A trip with many photos can take longer to publish.'
+
+/**
+ * Shows the trip in place of the error screen. `failure` says why the last
+ * delete sent from the screen failed, which the trip's page then shows.
+ */
+export type ShowTrip = (failure: string | null) => void
 
 export interface TripLoadErrorProps {
   /** The trip the page's path names. */
@@ -20,7 +43,7 @@ export interface TripLoadErrorProps {
    * Loads the trip again. Resolves to a function that shows the trip in place
    * of this screen, and rejects while the trip's data is missing.
    */
-  reload: () => Promise<() => void>
+  reload: () => Promise<ShowTrip>
   /** What went wrong, as the page words it for any trip that fails to load. */
   children: ReactNode
   /** What the reader can try next, such as a reload. It goes once the owner's part says that the trip was deleted. */
@@ -37,13 +60,14 @@ export interface TripLoadErrorProps {
  *   the trip, which asks first, because friends may not see the trip now.
  *   Once the API accepts it, the screen looks for the trip with `reload` at
  *   each time in `REPUBLISH_LOOK_TIMES_MS`, and shows the trip a look finds
- *   as soon as no question is open. When the last look fails, or has not
- *   answered by `REPUBLISH_GIVE_UP_MS`, the screen offers Try again, which
- *   starts the looks over without another publish: a trip with many photos
- *   can still be publishing, and Lambda retries a failed publisher run twice.
- *   Re-publish stays, to send the publish again. A refused Re-publish shows
- *   the API's error in the status line until the next press, or until the
- *   wait from an earlier accepted Re-publish ends.
+ *   as soon as no question is open and no request runs. When the last look
+ *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers
+ *   Try again, which starts the looks over without another publish: a trip
+ *   with many photos can still be publishing, and Lambda retries a failed
+ *   publisher run twice. Re-publish stays, to send the publish again.
+ * - A Re-publish or a delete that failed shows why in the status line until
+ *   the next request, or until the wait from an earlier accepted Re-publish
+ *   ends.
  * - The owner's screen asks `GET /v1/trips/<id>` about the trip. The question
  *   before Re-publish says what publishing does to a trip that is held, live
  *   or ended, and has a text of its own while the answer is out or after it
@@ -110,7 +134,7 @@ interface OwnerRepublishProps {
   tripId: string
   apiBase: string
   token: string
-  reload: () => Promise<() => void>
+  reload: () => Promise<ShowTrip>
   /** Hears true once the trip is known to be deleted, and false when that no longer holds or this part leaves. */
   onTripDeleted: (deleted: boolean) => void
 }
@@ -126,10 +150,11 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
   const [wait, setWait] = useState<'idle' | 'waiting' | 'gaveUp'>('idle')
   // Counts accepted Re-publishes: each one starts the looks over.
   const [round, setRound] = useState(0)
-  // Why the last Re-publish failed, shown until the next press or the end of the looks.
-  const [failure, setFailure] = useState<string | null>(null)
+  // Why the last request failed, shown until the next one or the end of the looks.
+  const [failure, setFailure] = useState<{ action: TripAction; message: string } | null>(null)
   // Shows the trip a look has found.
-  const [show, setShow] = useState<(() => void) | null>(null)
+  const [show, setShow] = useState<ShowTrip | null>(null)
+  // A question is open, or its request is out.
   const [asking, setAsking] = useState(false)
   const ownerRef = useRef<HTMLDivElement>(null)
   const homeRef = useRef<HTMLAnchorElement>(null)
@@ -202,11 +227,13 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
     return stop
   }, [wait, round])
 
-  // The trip takes the place of this screen, which holds an open question. A
-  // look sent before a delete can still find the trip's files after it.
+  // The trip takes the place of this screen, which holds an open question and
+  // says how its request went. A look sent before a delete can still find the
+  // trip's files after it. A trip that is back needs no word of a refused publish.
   useEffect(() => {
-    if (show && !asking && !deleted) show()
-  }, [show, asking, deleted])
+    if (!show || asking || deleted) return
+    show(failure?.action === 'delete' ? failureOf(failure.message, TRIP_ACTIONS.delete.name, 'the trip') : null)
+  }, [show, asking, deleted, failure])
 
   // The buttons leave with the line that says so, and browsers leave their
   // focus on <body>. A question gives its focus back to its button first.
@@ -214,8 +241,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
   useEffect(() => {
     if (!showsGone || !hadFocusRef.current) return
     hadFocusRef.current = false
-    const active = document.activeElement
-    if (active === null || active === document.body) homeRef.current?.focus()
+    if (nothingHasFocus()) homeRef.current?.focus()
   }, [showsGone])
 
   const lookAgain = () => {
@@ -224,10 +250,15 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
     setRound((r) => r + 1)
   }
 
-  // A refusal leaves the looks of an earlier accepted Re-publish running.
-  const onPublish = (request: Promise<unknown>) => {
+  // A failure leaves the looks of an earlier accepted Re-publish running.
+  const onRequest = (action: TripAction, request: Promise<unknown>) => {
     setFailure(null)
-    request.then(lookAgain, (err: unknown) => setFailure(messageOf(err)))
+    request.then(
+      () => {
+        if (action === 'publish') lookAgain()
+      },
+      (err: unknown) => setFailure({ action, message: messageOf(err) }),
+    )
   }
 
   // The looks stop with the wait.
@@ -259,13 +290,13 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
         ended={trip ? tripHasEnded(trip) : undefined}
         confirmPublish
         publishBody={publishBody(trip ?? null)}
-        onPublish={onPublish}
+        onRequest={onRequest}
         onDeleted={onDeleted}
         onAsking={setAsking}
       />
       {!deleted && (
         <p className="load-error-status" role="status" data-testid="republish-status">
-          {failure ?? (wait === 'waiting' ? WAITING : wait === 'gaveUp' ? GAVE_UP : '')}
+          {failure?.message ?? (wait === 'waiting' ? WAITING : wait === 'gaveUp' ? GAVE_UP : '')}
         </p>
       )}
       {wait === 'gaveUp' && (

@@ -16,11 +16,16 @@ export interface DialogProps {
   title: string
   /** Id of the element that describes the dialog, or several ids with spaces between, for `aria-describedby`. */
   describedBy?: string
-  /** A request is in flight. Escape is ignored until it settles. */
+  /** A request is in flight, and the controls that would send another are disabled. */
   busy?: boolean
+  /**
+   * Off the screen: the dialog keeps what is in it, and lets go of the focus,
+   * the keys and the page until it shows again.
+   */
+  hidden?: boolean
   /** The element that takes focus on open. Defaults to the first tab stop. */
   initialFocus?: RefObject<HTMLElement | null>
-  /** Escape was pressed. The caller closes the dialog by unmounting it. */
+  /** Escape was pressed. The caller closes the dialog by unmounting it, or hides it. */
   onClose: () => void
   children: ReactNode
 }
@@ -82,14 +87,14 @@ function unlockPage(): void {
 
 /**
  * The shell of a modal dialog: a backdrop and a titled panel that keeps
- * keyboard focus inside while it is mounted.
+ * keyboard focus inside while it is on the screen.
  *
  * - Focus moves in on open and returns to the element that had it on close.
  *   Safari does not focus a button on click, so an opener that wants focus
  *   back calls `focus()` on itself before it opens the dialog.
  * - Tab and Shift+Tab, with or without Option, cycle through the panel's
  *   controls. The panel moves focus on every press.
- * - Escape calls `onClose`, unless `busy` is set.
+ * - Escape calls `onClose`, also while `busy` is set.
  * - A dialog can open another, such as a confirmation over a form. Tab and
  *   Escape act on the one that opened last.
  * - The page behind does not scroll or bounce while any dialog is open.
@@ -107,6 +112,7 @@ export function Dialog({
   title,
   describedBy,
   busy = false,
+  hidden = false,
   initialFocus,
   onClose,
   children,
@@ -117,30 +123,28 @@ export function Dialog({
   // The control that last had focus, to hand focus back to after `busy`.
   const lastFocusRef = useRef<HTMLElement | null>(null)
   const wasBusyRef = useRef(false)
-  const busyRef = useRef(busy)
-  busyRef.current = busy
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
   // Focus in on open, back to the opener on close.
   useEffect(() => {
     const panel = panelRef.current
-    if (!panel) return
+    if (!panel || hidden) return
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     ;(initialFocus?.current ?? tabbableIn(panel)[0] ?? panel).focus()
     return () => {
       if (opener?.isConnected) opener.focus()
     }
-    // Runs once per mount: the opener is whatever had focus at that moment.
+    // Runs each time the dialog shows: the opener is whatever had focus at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [hidden])
 
   // Locks the page while any dialog is open, and tells the key handler below
   // which dialog is on top.
   useEffect(() => {
     const panel = panelRef.current
-    return panel ? registerOpen(panel) : undefined
-  }, [])
+    return panel && !hidden ? registerOpen(panel) : undefined
+  }, [hidden])
 
   // The backdrop covers the visible part of the page. On a phone the keyboard
   // and pinch zoom shrink it, which 100dvh does not follow, so the panel would
@@ -193,7 +197,7 @@ export function Dialog({
       if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         moveFocus(panel, e.shiftKey)
-      } else if (e.key === 'Escape' && !busyRef.current) {
+      } else if (e.key === 'Escape') {
         e.preventDefault()
         onCloseRef.current()
       }
@@ -206,7 +210,7 @@ export function Dialog({
   // sending key events. Park focus on the panel for the length of the request.
   useEffect(() => {
     const panel = panelRef.current
-    if (!panel) return
+    if (!panel || hidden) return
     const active = document.activeElement
     if (busy) {
       wasBusyRef.current = true
@@ -218,12 +222,13 @@ export function Dialog({
       const back = last?.isConnected && !last.matches(':disabled') ? last : tabbableIn(panel)[0]
       ;(back ?? panel).focus()
     }
-  }, [busy])
+  }, [busy, hidden])
 
   return createPortal(
     <div
       ref={backdropRef}
       className="composer-backdrop"
+      hidden={hidden}
       onMouseDown={(e) => {
         // A press on the backdrop would move focus to <body>.
         if (e.target === e.currentTarget) e.preventDefault()
@@ -241,7 +246,7 @@ export function Dialog({
         ref={panelRef}
         className="composer dialog"
         role={role}
-        aria-modal="true"
+        aria-modal={hidden ? undefined : true}
         aria-labelledby={titleId}
         aria-describedby={describedBy}
         aria-busy={busy || undefined}

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
-import { useDialogRequest } from '../hooks/useDialogRequest'
+import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
 import { Dialog } from './Dialog'
 
 /**
@@ -17,7 +17,7 @@ export const CONFIRM_DELAY_MS = 500
  */
 const DELAY_STEP_MS = 50
 
-export interface ConfirmDialogProps {
+export interface ConfirmDialogProps extends DialogHost {
   title: string
   /**
    * The item the question is about, on a line of its own, where the title
@@ -34,8 +34,6 @@ export interface ConfirmDialogProps {
    * rejects the dialog stays open and shows the error's message.
    */
   onConfirm: () => Promise<void>
-  /** Cancel or Escape was pressed, or `onConfirm` resolved. The caller unmounts the dialog. */
-  onClose: () => void
 }
 
 /**
@@ -43,6 +41,9 @@ export interface ConfirmDialogProps {
  * so a stray Enter or Space does not confirm, and the confirm button takes
  * only a press that starts `CONFIRM_DELAY_MS` later. A key held down is one
  * press, which starts when the key goes down.
+ *
+ * While `onConfirm` is pending, Close stands in the place of Cancel. It and
+ * Escape take the dialog off the screen and leave `onConfirm` to go on.
  */
 export function ConfirmDialog({
   title,
@@ -51,7 +52,7 @@ export function ConfirmDialog({
   confirmLabel,
   busyLabel,
   onConfirm,
-  onClose,
+  ...host
 }: ConfirmDialogProps) {
   const subjectId = useId()
   const bodyId = useId()
@@ -59,13 +60,16 @@ export function ConfirmDialog({
   const [armed, setArmed] = useState(false)
   // Presses that started too early.
   const [early, setEarly] = useState(0)
-  const { busy, error, send, close } = useDialogRequest(onClose)
+  const { busy, error, send, close } = useDialogRequest(host)
+  const { hidden, onLeave } = host
   // Whether the button took presses when the current one started. Null for one
   // that starts with no pointer or key, as a screen reader's does.
   const startedArmedRef = useRef<boolean | null>(null)
 
+  // Runs again when the dialog comes back on the screen.
   useEffect(() => {
     setArmed(false)
+    if (hidden) return
     let steps = CONFIRM_DELAY_MS / DELAY_STEP_MS
     let id: ReturnType<typeof setTimeout>
     const wait = () => {
@@ -77,7 +81,7 @@ export function ConfirmDialog({
     }
     wait()
     return () => clearTimeout(id)
-  }, [early])
+  }, [early, hidden])
 
   const startPress = () => {
     startedArmedRef.current = armed
@@ -99,6 +103,7 @@ export function ConfirmDialog({
       title={title}
       describedBy={subject === undefined ? bodyId : `${subjectId} ${bodyId}`}
       busy={busy}
+      hidden={hidden}
       initialFocus={cancelRef}
       onClose={close}
     >
@@ -127,8 +132,8 @@ export function ConfirmDialog({
         >
           {busy ? busyLabel : confirmLabel}
         </button>
-        <button type="button" ref={cancelRef} disabled={busy} onClick={close}>
-          Cancel
+        <button type="button" ref={cancelRef} disabled={busy && !onLeave} onClick={close}>
+          {busy && onLeave ? 'Close' : 'Cancel'}
         </button>
       </div>
     </Dialog>

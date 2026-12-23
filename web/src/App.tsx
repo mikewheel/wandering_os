@@ -8,7 +8,7 @@ import { MapView } from './components/MapView'
 import { DeleteEventDialog, EditEventDialog } from './components/OwnerEdit'
 import { InsertComposer, loadOwnerToken, OwnerGear, storeOwnerToken } from './components/OwnerMode'
 import { TimelineScrubber } from './components/TimelineScrubber'
-import { TripLoadError } from './components/TripLoadError'
+import { TripLoadError, type ShowTrip } from './components/TripLoadError'
 import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
 import { useRefetchSchedule } from './hooks/useRefetchSchedule'
@@ -70,7 +70,15 @@ function adoptQueryToken(): void {
   history.replaceState(null, '', url.toString())
 }
 
-function Viewer({ initial, initialLive, config }: { initial: TripData; initialLive: LiveInfo | null; config: ViewerConfig }) {
+interface ViewerProps {
+  initial: TripData
+  initialLive: LiveInfo | null
+  config: ViewerConfig
+  /** What the owner's status line says first. */
+  initialStatus: string
+}
+
+function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   // The last data.json fetched, and the owner's accepted changes it may not
   // show yet. The page shows the two combined (lib/ownerChanges.ts).
   const [data, setData] = useState(initial)
@@ -83,8 +91,10 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   const [dialog, setDialog] = useState<OwnerAction | null>(null)
   // The status line speaks for the last change, and else for the changes that
   // left the page before the public file showed them.
-  const [ownerStatus, setOwnerStatus] = useState('')
+  const [ownerStatus, setOwnerStatus] = useState(initialStatus)
   const [unshown, setUnshown] = useState<Unshown>({ expired: [], unmoved: [], checked: true })
+  // What the gear's trip actions have to say while its panel is closed.
+  const [tripStatus, setTripStatus] = useState('')
   // The API accepted a delete of the trip. The page keeps what it shows, to read, and stops being the owner's.
   const [tripDeleted, setTripDeleted] = useState(false)
   // Counts requests to focus the card, made once a dialog has closed.
@@ -274,6 +284,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
     setDialog(null)
   }
   const target = dialog && dialog.kind !== 'insert' ? events.find((e) => e.id === dialog.eventId) : undefined
+  const changeStatus = tripDeleted ? '' : ownerStatus || (unshownStatus(unshown) ?? '')
 
   return (
     <div className="viewer">
@@ -288,6 +299,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             tripName={view.trip.name}
             ended={view.trip.status === 'archived'}
             onTripDeleted={onTripDeleted}
+            onTripStatus={setTripStatus}
             apiBase={config.apiBase}
           />
         }
@@ -316,7 +328,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             onOwnerAction={openOwnerDialog}
             pendingIds={pendingIds}
             cardRef={cardRef}
-            status={ownerStatus || (unshownStatus(unshown) ?? '')}
+            status={ownerToken === null ? '' : [tripStatus, changeStatus].filter((line) => line !== '').join('\n')}
           />
         </section>
       </main>
@@ -396,6 +408,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   // Said when a trip comes back in place of its load error after Re-publish.
   const [announcement, setAnnouncement] = useState('')
+  // Why a delete sent from the load error failed, for the trip that comes back.
+  const [failure, setFailure] = useState('')
   const isAtlas = config.mode === 'atlas'
 
   useEffect(() => {
@@ -434,7 +448,7 @@ export default function App() {
 
   if (error) {
     const tripId = tripIdFromPath(config.tripPath)
-    const failure = (
+    const loadFailure = (
       <>
         <p className="kicker">Wandering OS</p>
         <p>{error}</p>
@@ -442,13 +456,14 @@ export default function App() {
     )
     // A trip page offers owner mode here: after Unpublish this is the trip's own page.
     if (tripId !== null) {
-      const reload = async () => {
+      const reload = async (): Promise<ShowTrip> => {
         const { data, live } = await loadTrip(`${import.meta.env.BASE_URL}${config.tripPath}`)
-        return () => {
+        return (failed) => {
           document.title = `${data.trip.name} — Wandering OS`
           setError(null)
           setLoaded({ data, live })
           setAnnouncement(`${data.trip.name} is published again.`)
+          setFailure(failed ?? '')
         }
       }
       return (
@@ -464,14 +479,14 @@ export default function App() {
               </p>
             }
           >
-            {failure}
+            {loadFailure}
           </TripLoadError>
         </>
       )
     }
     return (
       <div className="load-state" role="alert">
-        {failure}
+        {loadFailure}
         <p className="load-hint">
           Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
           <a href="?trip=fixtures/sf-live">the live fixture</a>.
@@ -490,7 +505,13 @@ export default function App() {
   return (
     <>
       {announcement !== '' ? announcer : null}
-      <Viewer key={config.tripPath} initial={loaded.data} initialLive={loaded.live} config={config} />
+      <Viewer
+        key={config.tripPath}
+        initial={loaded.data}
+        initialLive={loaded.live}
+        config={config}
+        initialStatus={failure}
+      />
     </>
   )
 }

@@ -8,6 +8,7 @@ import {
   buildInsertEnvelope,
   buildTripDeleteEnvelope,
   midpointIso,
+  failureOf,
   OwnerRequestError,
   postEvent,
   postInsert,
@@ -896,6 +897,16 @@ describe('what the site knows of a trip in the owner list', () => {
 
   it('covers a live and an ended trip in one text when the page knows nothing about it', () => {
     expect(publishBody(null)).toBe('It will show on the site at once, even if it is still live.')
+  })
+})
+
+describe('failureOf', () => {
+  it.each([
+    ['Delete failed: HTTP 502', 'Delete of the trip failed: HTTP 502'],
+    ["Delete: couldn't reach the API at X", "Delete of the trip: couldn't reach the API at X"],
+    ['No API endpoint configured', 'Delete of the trip: No API endpoint configured'],
+  ])('says what the action was about: %s', (message, named) => {
+    expect(failureOf(message, 'Delete', 'the trip')).toBe(named)
   })
 })
 

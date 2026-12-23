@@ -126,9 +126,18 @@ describe('EventCard in owner mode', () => {
     expect(line.textContent).toBe('')
   })
 
-  it('has no status line without owner mode', () => {
-    render(<EventCard events={EVENTS} activeIndex={1} onNav={vi.fn()} status="Saved." />)
+  it('has no status line for a visitor', () => {
+    render(<EventCard events={EVENTS} activeIndex={1} onNav={vi.fn()} />)
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('keeps the status line when the trip is deleted and the buttons leave', () => {
+    const { rerender } = renderCard(1, { status: 'Deleting the trip…' })
+    const line = screen.getByRole('status')
+    rerender(<EventCard events={EVENTS} activeIndex={1} onNav={vi.fn()} status="Deleted." />)
+    expect(screen.queryByRole('group', { name: 'Owner actions' })).toBeNull()
+    expect(screen.getByRole('status')).toBe(line)
+    expect(line.textContent).toBe('Deleted.')
   })
 
   it('gives the card to cardRef, which can take focus without a tab stop', () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { tabbableIn, tabTrapTarget } from './focusTrap'
+import { nothingHasFocus, tabbableIn, tabTrapTarget } from './focusTrap'
 
 describe('tabTrapTarget', () => {
   const stops = ['first', 'middle', 'last']
@@ -86,5 +86,17 @@ describe('tabbableIn', () => {
     const root = mount('<button id="inner" type="button">inner</button>')
     root.tabIndex = 0
     expect(ids(root)).toEqual(['inner'])
+  })
+})
+
+describe('nothingHasFocus', () => {
+  afterEach(() => document.body.replaceChildren())
+
+  it('holds once the control that had the focus has left the page', () => {
+    const button = document.body.appendChild(document.createElement('button'))
+    button.focus()
+    expect(nothingHasFocus()).toBe(false)
+    button.remove()
+    expect(nothingHasFocus()).toBe(true)
   })
 })

@@ -65,7 +65,10 @@ export interface EventCardProps {
   pendingIds?: ReadonlySet<string>
   /** The card, which takes focus after a delete or an insert. */
   cardRef?: Ref<HTMLElement>
-  /** The owner status line: what became of the last change. */
+  /**
+   * The owner status line: what became of the last change, and of the trip.
+   * It shows without `owner` too, as the buttons leave with a deleted trip.
+   */
   status?: string
 }
 
@@ -197,7 +200,7 @@ export function EventCard({
         </button>
       )}
 
-      {owner && (
+      {(owner || status !== '') && (
         // One polite live region for the whole owner session, mounted while owner mode is on.
         <p className="owner-status" role="status">
           {status}

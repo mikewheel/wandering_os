@@ -1,6 +1,7 @@
 /**
  * Keyboard focus containment for a modal dialog: which elements Tab stops on,
- * and where each Tab press moves focus so that it stays inside.
+ * and where each Tab press moves focus so that it stays inside. And whether
+ * any control has the focus, for a page that takes a focused control away.
  */
 
 const CANDIDATES = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]'
@@ -41,3 +42,7 @@ export function tabTrapTarget<T>(
   if (at === -1) return backward ? last : first
   return stops[at + (backward ? -1 : 1)] ?? (backward ? last : first)
 }
+
+/** No control has the focus. Browsers leave it on <body> when the control that had it goes. */
+export const nothingHasFocus = (): boolean =>
+  document.activeElement === null || document.activeElement === document.body

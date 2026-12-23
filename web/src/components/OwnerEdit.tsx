@@ -86,7 +86,7 @@ function EditForm({
   const [draft, setDraft] = useState(initial)
   const [timeDraft, setTimeDraft] = useState(opened.time)
   const [placeDraft, setPlaceDraft] = useState<PickedPlace>(opened.coords)
-  const { busy, error, send, close } = useDialogRequest(onClose)
+  const { busy, error, send, close } = useDialogRequest({ onClose })
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   // The envelope of the last attempt, and the fields it carries. The same
   // fields send it again, so a retry after a lost answer reaches the API as a

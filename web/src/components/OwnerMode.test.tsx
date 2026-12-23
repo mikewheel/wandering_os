@@ -4,7 +4,7 @@ import type { OwnerChange } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
 import { sentEvent } from '../test-produce'
 import type { Ev } from '../types'
-import { InsertComposer, OwnerGear, TripAdminActions } from './OwnerMode'
+import { InsertComposer, OwnerGear, TripAdminActions, type TripAction } from './OwnerMode'
 
 const API = 'https://api.example.com'
 const TRIP = 'sf-jul-2026'
@@ -150,59 +150,46 @@ describe('OwnerGear: panel', () => {
     expect(screen.getByRole('status').textContent).toBe('Publishing… the page refreshes shortly.')
   })
 
-  it('disables both trip actions while a Re-publish is in flight', async () => {
-    let respond!: (res: Response) => void
-    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
-    openGear()
-    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
-
-    const publishing = screen.getByRole('button', { name: 'Publishing…' }) as HTMLButtonElement
-    expect(publishing.disabled).toBe(true)
-    expect((unpublishButton() as HTMLButtonElement).disabled).toBe(true)
-
-    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
-    expect((screen.getByRole('button', { name: 'Re-publish' }) as HTMLButtonElement).disabled).toBe(false)
-    expect((unpublishButton() as HTMLButtonElement).disabled).toBe(false)
-  })
-
-  it('gives focus back to Re-publish when disabling it dropped focus', async () => {
+  it('takes no press on a trip action while a Re-publish is in flight, and leaves the focus on it', async () => {
     let respond!: (res: Response) => void
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
     openGear()
     const republish = screen.getByRole('button', { name: 'Re-publish' })
-    republish.focus()
     fireEvent.click(republish)
-    // Browsers drop focus to <body> from a control that becomes disabled;
-    // jsdom does that only for a focused element that leaves the page.
-    const stand = document.body.appendChild(document.createElement('button'))
-    stand.focus()
-    stand.remove()
-    expect(document.activeElement).toBe(document.body)
 
+    expect(republish.textContent).toBe('Publishing…')
+    for (const button of [republish, unpublishButton()]) {
+      expect(button.getAttribute('aria-disabled')).toBe('true')
+      fireEvent.click(button)
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+
+    republish.focus()
     await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Re-publish' }))
+    expect(republish.textContent).toBe('Re-publish')
+    expect(document.activeElement).toBe(republish)
+    for (const button of [republish, unpublishButton()]) expect(button.hasAttribute('aria-disabled')).toBe(false)
   })
 
-  it('leaves focus where the owner moved it during the request', async () => {
-    let respond!: (res: Response) => void
-    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+  it('shows a failed Re-publish in the status note until the next press', async () => {
+    fetchMock.mockImplementationOnce(async () => new Response('<html>bad</html>', { status: 502 }))
     openGear()
     const republish = screen.getByRole('button', { name: 'Re-publish' })
-    republish.focus()
-    fireEvent.click(republish)
-    screen.getByLabelText('Owner token').focus()
-
-    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
-    expect(document.activeElement).toBe(screen.getByLabelText('Owner token'))
-  })
-
-  it('shows a failed Re-publish in the status note', async () => {
-    fetchMock.mockImplementation(async () => new Response('<html>bad</html>', { status: 502 }))
-    openGear()
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
-    })
+    await act(async () => fireEvent.click(republish))
+    act(() => void vi.advanceTimersByTime(60_000))
     expect(screen.getByRole('status').textContent).toBe('Publish failed: HTTP 502')
+
+    await act(async () => fireEvent.click(republish))
+    expect(screen.getByRole('status').textContent).toBe('Publishing… the page refreshes shortly.')
+  })
+
+  it('takes away the note about an accepted request after a few seconds', async () => {
+    openGear()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Re-publish' })))
+    expect(screen.getByRole('status')).toBeTruthy()
+    act(() => void vi.advanceTimersByTime(8_000))
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('Save stores the trimmed token and closes the panel', () => {
@@ -284,20 +271,20 @@ describe('OwnerGear: hint', () => {
   })
 })
 
-describe('TripAdminActions for a page that reports the publish itself', () => {
+describe('TripAdminActions for a page that reports the requests itself', () => {
   function renderActions(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
-    const onPublish = vi.fn<(request: Promise<unknown>) => void>()
+    const onRequest = vi.fn<(action: TripAction, request: Promise<unknown>) => void>()
     render(
       <TripAdminActions
         tripId={TRIP}
         apiBase={API}
         token="owner-secret"
         offerUnpublish={false}
-        onPublish={onPublish}
+        onRequest={onRequest}
         {...props}
       />,
     )
-    return { onPublish }
+    return { onRequest }
   }
 
   it('offers Re-publish alone', () => {
@@ -305,15 +292,16 @@ describe('TripAdminActions for a page that reports the publish itself', () => {
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
   })
 
-  it('hands the page each Re-publish request as it is sent, and shows no note of its own', async () => {
+  it('hands the page each request as it is sent, and shows no note of its own', async () => {
     let respond!: (res: Response) => void
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
-    const { onPublish } = renderActions()
+    const { onRequest } = renderActions()
     fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
 
     expect(screen.getByRole('button', { name: 'Publishing…' })).toBeTruthy()
-    expect(onPublish).toHaveBeenCalledTimes(1)
-    const request = onPublish.mock.calls[0]![0]
+    expect(onRequest).toHaveBeenCalledTimes(1)
+    const [action, request] = onRequest.mock.calls[0]!
+    expect(action).toBe('publish')
 
     await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
     await expect(request).resolves.toEqual({ status: 'publishing' })
@@ -321,20 +309,20 @@ describe('TripAdminActions for a page that reports the publish itself', () => {
     const [url, init] = fetchMock.mock.calls[0]!
     expect(url).toBe(`${API}/v1/trips/${TRIP}/publish`)
     expect(init.method).toBe('POST')
-    expect(onPublish).toHaveBeenCalledTimes(1)
+    expect(onRequest).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.getByRole('button', { name: 'Re-publish' })).toBeTruthy()
   })
 
   it('hands the page a refused request, and shows no note of its own', async () => {
     fetchMock.mockImplementation(async () => new Response(`{"error":"no trip ${TRIP}"}`, { status: 404 }))
-    const { onPublish } = renderActions()
+    const { onRequest } = renderActions()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
     })
 
-    expect(onPublish).toHaveBeenCalledTimes(1)
-    await expect(onPublish.mock.calls[0]![0]).rejects.toThrow(`Publish failed: no trip ${TRIP}`)
+    expect(onRequest).toHaveBeenCalledTimes(1)
+    await expect(onRequest.mock.calls[0]![1]).rejects.toThrow(`Publish failed: no trip ${TRIP}`)
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.getByRole('button', { name: 'Re-publish' })).toBeTruthy()
   })
@@ -547,7 +535,7 @@ describe('TripAdminActions: Delete trip', () => {
 describe('TripAdminActions: Re-publish of a trip that may be held', () => {
   const NAME = 'Lisbon'
   function renderHeld(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
-    const onPublish = vi.fn<(request: Promise<unknown>) => void>()
+    const onRequest = vi.fn<(action: TripAction, request: Promise<unknown>) => void>()
     render(
       <TripAdminActions
         tripId={TRIP}
@@ -556,16 +544,16 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
         token="owner-secret"
         offerUnpublish={false}
         confirmPublish
-        onPublish={onPublish}
+        onRequest={onRequest}
         {...props}
       />,
     )
-    return { onPublish }
+    return { onRequest }
   }
   const publishDialog = () => screen.getByRole('alertdialog', { name: `Publish ${NAME} now?` })
 
   it('asks first, naming the trip, and Cancel sends nothing', () => {
-    const { onPublish } = renderHeld()
+    const { onRequest } = renderHeld()
     const republish = screen.getByRole('button', { name: 'Re-publish' })
     fireEvent.click(republish)
 
@@ -575,7 +563,7 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
 
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(onPublish).not.toHaveBeenCalled()
+    expect(onRequest).not.toHaveBeenCalled()
     expect(nativeConfirm).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(republish)
   })
@@ -583,7 +571,7 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
   it('Publish now sends the publish once and hands the page the request', async () => {
     let respond!: (res: Response) => void
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
-    const { onPublish } = renderHeld()
+    const { onRequest } = renderHeld()
     fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
     waitToConfirm()
     fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' }))
@@ -595,8 +583,8 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
     const [url, init] = fetchMock.mock.calls[0]!
     expect(url).toBe(`${API}/v1/trips/${TRIP}/publish`)
     expect(init.method).toBe('POST')
-    expect(onPublish).toHaveBeenCalledTimes(1)
-    await expect(onPublish.mock.calls[0]![0]).resolves.toEqual({ status: 'publishing' })
+    expect(onRequest).toHaveBeenCalledTimes(1)
+    await expect(onRequest.mock.calls[0]![1]).resolves.toEqual({ status: 'publishing' })
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
@@ -616,7 +604,7 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
   })
 
   it('shows a note of its own when the page does not report the publish', async () => {
-    renderHeld({ onPublish: undefined })
+    renderHeld({ onRequest: undefined })
     fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
     waitToConfirm()
     await act(async () => fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' })))
@@ -678,6 +666,213 @@ describe('OwnerGear: Re-publish after Unpublish', () => {
     await press(republish())
     expect(question()).not.toBeNull()
     expect(methods()).toEqual(['DELETE'])
+  })
+})
+
+describe('TripAdminActions: a question closed while its request runs', () => {
+  const NAME = 'Lisbon'
+  const FAILED = new Response('<html>bad gateway</html>', { status: 502 })
+  const buttons = () => within(screen.getByTestId('trip-actions')).getAllByRole('button') as HTMLButtonElement[]
+  const labels = () => buttons().map((b) => b.textContent)
+  const press = (button: HTMLElement) => act(async () => fireEvent.click(button))
+  /** The question of each button, its confirm button, and what the buttons read while its request runs. */
+  const QUESTIONS = {
+    'Re-publish': { title: `Publish ${NAME} now?`, confirm: 'Publish now', running: ['Publishing…', 'Unpublish', 'Delete trip…'] },
+    Unpublish: { title: 'Unpublish this trip?', confirm: 'Unpublish', running: ['Re-publish', 'Hiding…', 'Delete trip…'] },
+    'Delete trip…': { title: `Delete ${NAME}?`, confirm: 'Delete trip', running: ['Re-publish', 'Unpublish', 'Deleting…'] },
+  }
+  type Name = keyof typeof QUESTIONS
+
+  function renderActions() {
+    const onAsking = vi.fn<(asking: boolean) => void>()
+    render(
+      <div data-testid="trip-actions">
+        <TripAdminActions
+          tripId={TRIP}
+          tripName={NAME}
+          apiBase={API}
+          token="owner-secret"
+          ended
+          confirmPublish
+          onAsking={onAsking}
+        />
+      </div>,
+    )
+    return { onAsking }
+  }
+
+  /** Answers a button's question with yes. `answer` is what the API says, now or later. */
+  async function confirm(name: Name, answer: Promise<Response>) {
+    fetchMock.mockImplementationOnce(() => answer)
+    fireEvent.click(screen.getByRole('button', { name }))
+    waitToConfirm()
+    const { title, confirm: label } = QUESTIONS[name]
+    const question = screen.getByRole('alertdialog', { name: title })
+    await press(within(question).getByRole('button', { name: label }))
+  }
+
+  /** Confirms, and closes the question before the API has answered. */
+  async function leave(name: Name) {
+    let answer!: (res: Response) => void
+    await confirm(name, new Promise<Response>((resolve) => (answer = resolve)))
+    await press(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    return (res: Response) => act(async () => answer(res))
+  }
+
+  it.each(Object.keys(QUESTIONS) as Name[])('%s goes on: its button says so, and none takes a press', async (name) => {
+    const { onAsking } = renderActions()
+    const answer = await leave(name)
+    expect(labels()).toEqual(QUESTIONS[name].running)
+    expect(document.activeElement?.textContent).toBe(QUESTIONS[name].running.find((label) => label.endsWith('ing…')))
+    for (const button of buttons()) {
+      expect(button.getAttribute('aria-disabled')).toBe('true')
+      await press(button)
+    }
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    // A page that waits for the question to close waits for its request too.
+    expect(onAsking.mock.calls).toEqual([[true]])
+
+    await answer(FAILED.clone())
+    expect(labels()).toEqual(['Re-publish', 'Unpublish', 'Delete trip…'])
+    for (const button of buttons()) expect(button.hasAttribute('aria-disabled')).toBe(false)
+    expect(onAsking.mock.calls).toEqual([[true], [false]])
+  })
+
+  it.each([
+    ['Re-publish', 'Publish failed: HTTP 502'],
+    ['Unpublish', 'Unpublish failed: HTTP 502'],
+    ['Delete trip…', 'Delete of the trip failed: HTTP 502 from the server. Trying again is safe.'],
+  ] as const)('says that %s failed, until the next request', async (name, failure) => {
+    renderActions()
+    const answer = await leave(name)
+    expect(screen.queryByRole('status')).toBeNull()
+    await answer(FAILED.clone())
+    act(() => void vi.advanceTimersByTime(60_000))
+    expect(screen.getByRole('status').textContent).toBe(failure)
+
+    await confirm('Unpublish', new Promise(() => {}))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('says that an Unpublish went through', async () => {
+    renderActions()
+    const answer = await leave('Unpublish')
+    await answer(new Response('{"status":"hidden"}', { status: 202 }))
+    expect(screen.getByRole('status').textContent).toBe(UNPUBLISHED)
+  })
+
+  it('says that the trip is deleted, and gives the focus of its button to the link', async () => {
+    renderActions()
+    const answer = await leave('Delete trip…')
+    await answer(new Response('{"duplicate":false}', { status: 202 }))
+    expect(screen.getByRole('status').textContent).toContain('Deleted.')
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Go to the homepage' }))
+  })
+
+  it('leaves the focus where it was when the trip is deleted after the owner has moved on', async () => {
+    renderActions()
+    const answer = await leave('Delete trip…')
+    act(() => (document.activeElement as HTMLElement).blur())
+    await answer(new Response('{"duplicate":false}', { status: 202 }))
+    expect(screen.getByRole('link', { name: 'Go to the homepage' })).toBeTruthy()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('sends the same trip_delete again after a lost answer', async () => {
+    renderActions()
+    let drop!: (reason: unknown) => void
+    await confirm('Delete trip…', new Promise<Response>((_resolve, reject) => (drop = reject)))
+    await press(screen.getByRole('button', { name: 'Close' }))
+    await act(async () => drop(new TypeError('Failed to fetch')))
+    expect(screen.getByRole('status').textContent).toBe(
+      `Delete of the trip: couldn't reach the API at ${API} — if the request got through, trying again is safe.`,
+    )
+
+    await confirm('Delete trip…', Promise.resolve(new Response('{"duplicate":true}', { status: 202 })))
+    const ids = fetchMock.mock.calls.map(([, init]) => sentEvent(init).eventId)
+    expect(ids).toHaveLength(2)
+    expect(new Set(ids).size).toBe(1)
+  })
+})
+
+describe('OwnerGear: what the page says while the panel is closed', () => {
+  const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
+  const press = (button: HTMLElement) => act(async () => fireEvent.click(button))
+
+  /** The gear on a page that shows what the gear has to say. */
+  function renderGear() {
+    let page = ''
+    render(
+      <OwnerGear
+        token="owner-secret"
+        onToken={vi.fn()}
+        tripId={TRIP}
+        tripName="Lisbon"
+        ended
+        apiBase={API}
+        onTripStatus={(status) => (page = status)}
+      />,
+    )
+    fireEvent.click(gear())
+    return { page: () => page }
+  }
+  function answerLater() {
+    let answer!: (res: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)))
+    return (res: Response) => act(async () => answer(res))
+  }
+  const confirmUnpublish = async () => {
+    fireEvent.click(unpublishButton())
+    waitToConfirm()
+    await press(within(dialog()).getByRole('button', { name: 'Unpublish' }))
+  }
+
+  it('hands the page the line about a running request, and how it went', async () => {
+    const { page } = renderGear()
+    const answer = answerLater()
+    await confirmUnpublish()
+    await press(screen.getByRole('button', { name: 'Close' }))
+    expect(page()).toBe('') // the panel is open, and its button says it
+    await press(gear())
+    expect(page()).toBe('Hiding the trip…')
+
+    await answer(new Response('<html>bad gateway</html>', { status: 502 }))
+    expect(page()).toBe('Unpublish failed: HTTP 502')
+    act(() => void vi.advanceTimersByTime(60_000))
+    expect(page()).toBe('Unpublish failed: HTTP 502')
+
+    // Open again, the panel says it.
+    await press(gear())
+    expect(page()).toBe('')
+    expect(screen.getByRole('status').textContent).toBe('Unpublish failed: HTTP 502')
+  })
+
+  it('hands over the line about a Re-publish that takes one press', async () => {
+    const { page } = renderGear()
+    const answer = answerLater()
+    await press(screen.getByRole('button', { name: 'Re-publish' }))
+    await press(gear())
+    expect(page()).toBe('Publishing the trip…')
+    await answer(new Response('{"status":"publishing"}', { status: 202 }))
+    expect(page()).toBe('Publishing… the page refreshes shortly.')
+    act(() => void vi.advanceTimersByTime(8_000))
+    expect(page()).toBe('')
+  })
+
+  it('says on the page that the trip is deleted, and leaves the focus on the gear', async () => {
+    const { page } = renderGear()
+    const answer = answerLater()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
+    waitToConfirm()
+    await press(screen.getByRole('button', { name: 'Delete trip' }))
+    await press(screen.getByRole('button', { name: 'Close' }))
+    await press(gear())
+    expect(page()).toBe('Deleting the trip…')
+    await answer(new Response('{"duplicate":false}', { status: 202 }))
+    expect(page()).toBe("Deleted. The trip's page and its homepage entry go within a minute.")
+    expect(document.activeElement).toBe(gear())
   })
 })
 

@@ -522,6 +522,84 @@ describe('OwnerTripList: Delete…', () => {
     expect(document.activeElement).toBe(heading())
   })
 
+  describe('while the delete runs and its question is closed', () => {
+    const FAILED = 'HTTP 500 from the server. Trying again is safe.'
+    const hiddenRow = () => rowOf('SF · Jul 2026')
+    const pressIn = (container: HTMLElement, name: string) =>
+      act(async () => fireEvent.click(within(container).getByRole('button', { name })))
+
+    /** Confirms the delete and closes the question before the API answers. */
+    async function leaveDelete() {
+      await renderList(true)
+      let settle!: (res: Response) => void
+      deleteAnswer = new Promise<Response>((resolve) => (settle = resolve))
+      await deleteHidden()
+      await pressIn(deleteDialog(), 'Close')
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      return {
+        accept: () => act(async () => settle(new Response('{"duplicate":false}', { status: 202 }))),
+        refuse: () => act(async () => settle(new Response('{"error":"internal error"}', { status: 500 }))),
+      }
+    }
+
+    it('says in the row that the delete runs, and then why it failed', async () => {
+      const { refuse } = await leaveDelete()
+      expect(within(hiddenRow()).getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish', 'Deleting…'])
+      await pressIn(hiddenRow(), 'Deleting…')
+      expect(produceCalls()).toHaveLength(1)
+
+      await refuse()
+      expect(within(hiddenRow()).getByRole('status').textContent).toBe(`Delete failed: ${FAILED}`)
+      await advance(5 * OWNER_LIST_POLL_MS)
+      expect(within(hiddenRow()).getByRole('status').textContent).toBe(`Delete failed: ${FAILED}`)
+    })
+
+    it('drops the row once the API accepts the delete, and moves the focus of its button to the heading', async () => {
+      const { accept } = await leaveDelete()
+      await accept()
+      expect(names()).toEqual(['Lisbon'])
+      expect(sectionStatus().textContent).toContain('is deleted')
+      expect(document.activeElement).toBe(heading())
+    })
+
+    it('leaves the focus alone when the owner has moved on', async () => {
+      const { accept } = await leaveDelete()
+      act(() => (document.activeElement as HTMLElement).blur())
+      await accept()
+      expect(names()).toEqual(['Lisbon'])
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('keeps the row for the outcome, and says a failure in the section when the row has to go', async () => {
+      const { refuse } = await leaveDelete()
+      listAnswer = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] } // re-published in another tab
+      await advance(OWNER_LIST_POLL_MS)
+      // The question of another row opens and closes meanwhile.
+      fireEvent.click(republishButton('Lisbon'))
+      fireEvent.click(within(question('Lisbon')).getByRole('button', { name: 'Cancel' }))
+      expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+
+      await refuse()
+      expect(names()).toEqual(['Lisbon'])
+      expect(sectionStatus().textContent).toBe(
+        `SF · Jul 2026 is no longer hidden. Delete of SF · Jul 2026 failed: ${FAILED}`,
+      )
+      await advance(OWNER_LIST_POLL_MS)
+      expect(sectionStatus().textContent).toBe('')
+    })
+
+    it('says a failure under the refusal of a token that takes the whole list away', async () => {
+      const { refuse } = await leaveDelete()
+      listAnswer = { status: 401, error: 'missing or invalid bearer token' }
+      await advance(OWNER_LIST_POLL_MS)
+      await refuse()
+      expect(within(section()).getByRole('status').textContent).toBe(
+        'Trip list failed: missing or invalid bearer token. Check the owner token in the gear menu. ' +
+          `Delete of SF · Jul 2026 failed: ${FAILED}`,
+      )
+    })
+  })
+
   describe('while the question is open and an answer no longer lists the trip', () => {
     /** The question is open, the delete is out if `confirm` is set, and the list has answered since. */
     async function askThenAnswer(answer: typeof listAnswer, { confirm }: { confirm: boolean }) {

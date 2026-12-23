@@ -1,7 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { nothingHasFocus } from '../lib/focusTrap'
 import { formatTripDates } from '../lib/format'
-import { messageOf, OwnerRequestError, publishBody, requestTrips, tripHasEnded, type OwnerTrip } from '../lib/owner'
-import { TripAdminActions } from './OwnerMode'
+import {
+  failureOf,
+  messageOf,
+  OwnerRequestError,
+  publishBody,
+  requestTrips,
+  tripHasEnded,
+  type OwnerTrip,
+} from '../lib/owner'
+import { TRIP_ACTIONS, TripAdminActions, type TripAction } from './OwnerMode'
 
 /** How often the list is asked for again while it polls, as the atlas does. */
 export const OWNER_LIST_POLL_MS = 30_000
@@ -26,8 +35,12 @@ type ListAnswer =
   | { kind: 'refused'; message: string }
   | { kind: 'loaded'; trips: readonly OwnerTrip[]; askedAt: number }
 
-/** What a row says about its last Re-publish, and when the API accepted it. */
-type RowNote = { accepted: true; at: number } | { accepted: false; message: string }
+/**
+ * What a row says about its last request: when the API accepted a
+ * Re-publish, or why a Re-publish or a delete failed. `named` says the
+ * failure with the trip's name, for when the row has left.
+ */
+type RowNote = { accepted: true; at: number } | { accepted: false; message: string; named: string }
 
 function withNote(notes: ReadonlyMap<string, RowNote>, tripId: string, note: RowNote | null) {
   const next = new Map(notes)
@@ -35,6 +48,9 @@ function withNote(notes: ReadonlyMap<string, RowNote>, tripId: string, note: Row
   else next.delete(tripId)
   return next
 }
+
+const isWithheld = (trips: readonly OwnerTrip[], tripId: string): boolean =>
+  trips.some((trip) => trip.tripId === tripId && trip.withheld !== null)
 
 /** The trips withheld in `before` that `after` lists as seen by friends, in words. */
 function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTrip[]): string {
@@ -55,15 +71,16 @@ function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTri
  *   the list as it was, and only the newest request's answer counts.
  * - A 401 or 403 replaces the list with the API's refusal, and the list stops
  *   asking.
- * - An answer that arrives while a row's question is open shows once the
- *   question closes. The row holds the question, and an error of the request
- *   it sends shows there.
+ * - An answer that arrives while a row's question is open, or its request
+ *   runs, shows once both are over. The row holds the question, and says how
+ *   the request went.
  * - Each row links to the trip's page and offers Re-publish, which the trip's
  *   name describes. An accepted Re-publish says the trip is being published,
  *   and the list asks again 30 s later, when the API no longer withholds the
  *   trip. The note stays until an answer to a request sent after the
- *   acceptance. A refused Re-publish shows the API's error in the row until
- *   the next press.
+ *   acceptance. A Re-publish or a delete that failed shows why in the row
+ *   until the next request. When the row leaves, the section's status line
+ *   says it until the next answer.
  * - Re-publish asks first, because friends see none of these trips, and the
  *   question says what publishing does to a held, a live and an ended one.
  * - A hidden trip that has ended also offers Delete…. Once the API accepts
@@ -86,8 +103,8 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set())
   /** The newest answer, until the list shows it. */
   const [answer, setAnswer] = useState<ListAnswer | null>(null)
-  /** A question of a row is open. */
-  const [asking, setAsking] = useState(false)
+  /** How many rows have a question open or a request out. */
+  const [asking, setAsking] = useState(0)
   const loadRef = useRef<() => void>(() => {})
   const tripsRef = useRef<readonly OwnerTrip[]>([])
   const sectionRef = useRef<HTMLElement>(null)
@@ -123,20 +140,25 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
     }
   }, [apiBase, token])
 
-  // Shows the newest answer once no question is open.
+  // Shows the newest answer once no row holds a question.
   useEffect(() => {
-    if (!answer || asking) return
+    if (!answer || asking > 0) return
     setAnswer(null)
     hadFocusRef.current = sectionRef.current?.contains(document.activeElement) ?? false
     setList(answer)
     if (answer.kind === 'refused') return
     const { trips, askedAt } = answer
-    setLeft(noLongerWithheld(tripsRef.current, trips))
+    const before = tripsRef.current
+    setLeft(noLongerWithheld(before, trips))
     tripsRef.current = trips
     if (trips.some((trip) => trip.withheld !== null)) setListed(true)
     // The answer shows the trips of the Re-publishes accepted before it was
-    // asked for. One accepted since keeps its note until the next answer.
-    setNotes((prev) => new Map([...prev].filter(([, note]) => !note.accepted || note.at >= askedAt)))
+    // asked for. One accepted since keeps its note until the next answer, and
+    // so does a failure whose row leaves with this one.
+    setNotes(
+      (prev) =>
+        new Map([...prev].filter(([id, note]) => (note.accepted ? note.at >= askedAt : isWithheld(before, id)))),
+    )
   }, [answer, asking])
 
   // A row that leaves takes focus with it, and browsers leave focus on
@@ -144,8 +166,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   useEffect(() => {
     if (!hadFocusRef.current) return
     hadFocusRef.current = false
-    const active = document.activeElement
-    if (active === null || active === document.body) headingRef.current?.focus()
+    if (nothingHasFocus()) headingRef.current?.focus()
   }, [list, deleted])
 
   const awaitingRepublish = [...notes.values()].some((note) => note.accepted)
@@ -156,19 +177,27 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
     return () => clearInterval(id)
   }, [polling])
 
-  const onPublish = (tripId: string) => (request: Promise<unknown>) => {
-    setNotes((prev) => withNote(prev, tripId, null))
+  const onAsking = (starts: boolean) => setAsking((count) => count + (starts ? 1 : -1))
+
+  const onRequest = (trip: OwnerTrip) => (action: TripAction, request: Promise<unknown>) => {
+    const note = (next: RowNote | null) => setNotes((prev) => withNote(prev, trip.tripId, next))
+    note(null)
     request.then(
-      () => setNotes((prev) => withNote(prev, tripId, { accepted: true, at: Date.now() })),
-      (err: unknown) => setNotes((prev) => withNote(prev, tripId, { accepted: false, message: messageOf(err) })),
+      () => {
+        if (action === 'publish') note({ accepted: true, at: Date.now() })
+      },
+      (err: unknown) => {
+        const message = messageOf(err)
+        note({ accepted: false, message, named: failureOf(message, TRIP_ACTIONS[action].name, trip.name) })
+      },
     )
   }
 
-  // The confirmation had focus, and its row leaves with the delete. An answer
-  // that waited for the confirmation is dropped, so the line about the delete
-  // stays until the next one, which finds nothing to say about the trip.
+  // The focus of the confirmation or of its button leaves with the row. An
+  // answer that waited for the confirmation is dropped, so the line about the
+  // delete stays until the next one, which finds nothing to say about the trip.
   const onDeleted = (trip: OwnerTrip) => () => {
-    hadFocusRef.current = true
+    hadFocusRef.current = !nothingHasFocus()
     tripsRef.current = tripsRef.current.filter((t) => t.tripId !== trip.tripId)
     setAnswer(null)
     setDeleted((prev) => new Set(prev).add(trip.tripId))
@@ -178,6 +207,10 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   }
 
   if (list.kind === 'loading' || list.kind === 'failed') return null
+  const withheld =
+    list.kind === 'loaded' ? list.trips.filter((trip) => trip.withheld !== null && !deleted.has(trip.tripId)) : []
+  // The failures whose rows have left with an answer.
+  const failures = [...notes].flatMap(([id, note]) => (note.accepted || isWithheld(withheld, id) ? [] : note.named))
   const heading = (
     <h2 id={headingId} ref={headingRef} tabIndex={-1} className="atlas-panel-heading">
       Hidden and held trips
@@ -188,18 +221,17 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
       <section ref={sectionRef} className="atlas-owner" aria-labelledby={headingId}>
         {heading}
         <p className="atlas-owner-refused" role="status">
-          {list.message}
+          {[list.message, ...failures].join(' ')}
         </p>
       </section>
     )
   }
-  const withheld = list.trips.filter((trip) => trip.withheld !== null && !deleted.has(trip.tripId))
   if (withheld.length === 0 && !listed) return null
   return (
     <section ref={sectionRef} className="atlas-owner" aria-labelledby={headingId}>
       {heading}
       <p className="atlas-owner-left" role="status">
-        {left}
+        {[left, ...failures].join(' ')}
       </p>
       {withheld.length === 0 ? (
         <p className="atlas-panel-empty">No trip is hidden or held.</p>
@@ -235,9 +267,9 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
                     deleteLabel="Delete…"
                     confirmPublish
                     publishBody={publishBody(trip)}
-                    onPublish={onPublish(trip.tripId)}
+                    onRequest={onRequest(trip)}
                     onDeleted={onDeleted(trip)}
-                    onAsking={setAsking}
+                    onAsking={onAsking}
                     describedBy={nameId}
                   />
                   <p className="atlas-owner-status" role="status">
