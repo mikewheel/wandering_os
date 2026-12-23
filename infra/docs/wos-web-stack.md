@@ -17,7 +17,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | `PublisherFn` | Lambda, 1536 MB, 5 min | Full publish of one trip |
 | `PublishFailureAlarm` | CloudWatch | Lambda dropped a publish. The API starts `PublisherFn` asynchronously, and Lambda drops an event after three failed runs. See [A publish has no effect](../../docs/OBSERVABILITY.md#a-publish-has-no-effect) |
 | `LivePublisherFn` | Lambda, 1536 MB, 5 min | Updates pages as events arrive. Five minutes covers the `trip_end` run of a trip held until it ends, which encodes all of its photos |
-| `PendingRebuildSchedule` | EventBridge rule, every minute | Invokes `LivePublisherFn` with `{"wos":"flush-pending"}` to rebuild pages its debounce left pending |
+| `PendingRebuildSchedule` | EventBridge rule, every minute | Invokes `LivePublisherFn` with `{"wos":"flush-pending"}` to rebuild the pages marked pending. See [The schedule](#the-schedule) |
 | `OffsetLagAlarm` | CloudWatch | Live-publisher lag above 1000 for 30 minutes |
 | `RebuildFailureFilter` | CloudWatch Logs metric filter | Counts the live-publisher's `flush failed` lines and [the lines of its failed runs](../../docs/OBSERVABILITY.md#lines-of-a-failed-run) as the metric `Wos/LivePublisher` `RebuildFailures` |
 | `RebuildFailureAlarm` | CloudWatch | A failure in 3 of the last 12 five-minute periods. See [Failed rebuilds](#failed-rebuilds) |
@@ -87,14 +87,16 @@ In the `AWS/WAFV2` metrics, the `WebACL` dimension is the name CloudFormation gi
 | Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored, a `trip_delete` before it writes the batch, and an edit or delete also when that write fails. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
 | Writes | Pages of trips that received events, at most every 45 s per trip. A trip held until it ends gets its first page from its `trip_end` batch | Every file of one trip |
 
-Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down. A page built from the archive keeps the stays it shows, because stays are not archived. New events stop reaching the pages: the graph-writer forwards an event once it has stored it, Lambda sends its failed batches to the dead-letter queue after 10 retries, and those events reach the pages only after `just replay`. What the owner changes or removes still reaches them, because the publishers read it from the ledger and the graph-writer forwards it on every retry:
+Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down. A page built from the archive keeps the stays it shows, because stays are not archived. It can lack events that the graph has, so `LivePublisherFn` builds it again once the graph answers. `PublisherFn` builds it once.
+
+While the graph is down, a new event starts no rebuild: the graph-writer forwards an event once it has stored it, and Lambda sends its failed batches to the dead-letter queue after 10 retries. The event is in the archive, so it reaches a page that is pending with [the schedule](#the-schedule)'s next rebuild, and the other pages after `just replay`. What the owner changes or removes still reaches every page, because the publishers read it from the ledger and the graph-writer forwards it on every retry:
 
 - a `trip_delete`, before it writes the batch. `LivePublisherFn` takes the page down from the trip's tombstone.
 - the edits and deletes of a batch it could not write. `LivePublisherFn` rebuilds the page with them from the archive, and clears a deleted event's files from CloudFront. `PublisherFn` deletes such files from the bucket only.
 
 ### The schedule
 
-A batch that arrives within 45 seconds of a page's last rebuild marks the page pending in the ledger, and Kafka does not deliver that batch again. `PendingRebuildSchedule` invokes `LivePublisherFn` every minute to rebuild the pending pages whose 45 seconds have passed.
+A batch that arrives within 45 seconds of a page's last rebuild marks the page pending in the ledger, and Kafka does not deliver that batch again. A page built from the archive because the graph did not answer is marked pending too. `PendingRebuildSchedule` invokes `LivePublisherFn` every minute to rebuild the pending pages whose 45 seconds have passed.
 
 | Setting | Value | Effect |
 | --- | --- | --- |
@@ -106,7 +108,7 @@ The Kafka trigger invokes the function synchronously, so these settings leave it
 
 ### Failed rebuilds
 
-A tick that cannot rebuild a page logs `flush failed` and attempts the page again after about 5, 11, 23 and 47 minutes, then at doubling intervals up to six hours. A run that fails as a whole, whether a tick or a Kafka batch, leaves [a line of Lambda's](../../docs/OBSERVABILITY.md#lines-of-a-failed-run): it used its five minutes, it threw, such as a tick whose read of the pending pages fails, or the function did not start. `RebuildFailureFilter` counts these lines too, and `RebuildFailureAlarm` emails through `CostAlerts`.
+A tick that cannot rebuild a page logs `flush failed` and attempts the page again after about 5, 11, 23 and 47 minutes, then at doubling intervals up to six hours. A page that a tick builds from the archive is attempted again at the same intervals. That logs no failure, and `DependencyAlarm` reports the graph that does not answer. A run that fails as a whole, whether a tick or a Kafka batch, leaves [a line of Lambda's](../../docs/OBSERVABILITY.md#lines-of-a-failed-run): it used its five minutes, it threw, such as a tick whose read of the pending pages fails, or the function did not start. `RebuildFailureFilter` counts these lines too, and `RebuildFailureAlarm` emails through `CostAlerts`.
 
 | Setting | Value | Reason |
 | --- | --- | --- |

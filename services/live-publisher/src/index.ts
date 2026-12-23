@@ -13,6 +13,7 @@ export {
   createMemoryMarkerStore,
   type MarkerKey,
   type MarkerStore,
+  type PendingMark,
   type PublishMarker,
   type PublishedState,
 } from './markers.js'

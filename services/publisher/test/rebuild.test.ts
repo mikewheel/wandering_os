@@ -49,27 +49,28 @@ function keepingStore(meanwhile: () => void = () => {}): AssetStore & { made: st
   }
 }
 
-/** Publishes the page of these events, and says what is on it and how often they were read. */
-async function publish(events: Envelope[], assets: AssetStore) {
+/**
+ * Publishes the page of these events, and says what is on it and how often
+ * they were read. The reads named in `fallbackReads` come from the fallback.
+ */
+async function publish(events: Envelope[], assets: AssetStore, fallbackReads: number[] = []) {
   const writer = memoryWebWriter()
   const common = { loadZones: async () => [], assets, writer }
   let reads = 0
-  if (events[0]!.tripId === null) {
-    const loadStrays = async () => {
-      reads += 1
-      return strayEventsFromEnvelopes(events)
-    }
-    await publishAtlasStrays({ ...common, strays: { loadStrays } })
-    const { strays } = atlasSchema.parse(writer.files.get('atlas/data.json'))
-    return { reads, ids: strays.map((stray) => stray.eventId) }
-  }
-  const load = async () => {
+  const read = () => {
     reads += 1
-    return buildSnapshotFromEnvelopes(TRIP, events)
+    return fallbackReads.includes(reads) ? { fromFallback: true } : {}
   }
-  await publishTrip(TRIP, { ...common, source: { load } })
+  if (events[0]!.tripId === null) {
+    const loadStrays = async () => ({ strays: strayEventsFromEnvelopes(events), ...read() })
+    const result = await publishAtlasStrays({ ...common, strays: { loadStrays } })
+    const { strays } = atlasSchema.parse(writer.files.get('atlas/data.json'))
+    return { reads, ids: strays.map((stray) => stray.eventId), result }
+  }
+  const load = async () => ({ ...buildSnapshotFromEnvelopes(TRIP, events), ...read() })
+  const result = await publishTrip(TRIP, { ...common, source: { load } })
   const page = dataJsonSchema.parse(writer.files.get(`trips/${TRIP}/data.json`))
-  return { reads, ids: page.events.map((shown) => shown.id) }
+  return { reads, ids: page.events.map((shown) => shown.id), result }
 }
 
 describe.each([
@@ -93,6 +94,16 @@ describe.each([
     const store = keepingStore()
     expect((await publish(events, store)).reads).toBe(2)
     expect((await publish(events, store)).reads).toBe(1)
+  })
+
+  it.each([
+    ['the graph answers only the first', [2], true],
+    ['the graph answers only the second', [1], false],
+  ])('says of two reads what the second one was: %s', async (_, fallbackReads, fromFallback) => {
+    const events = [event(1, 'photo', tripId)]
+    const { reads, result } = await publish(events, keepingStore(), fallbackReads)
+    expect(reads).toBe(2)
+    expect(result).toMatchObject({ fromFallback })
   })
 
   it('ends after five builds although a photo arrives during each', async () => {
