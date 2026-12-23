@@ -7,15 +7,11 @@ import XCTest
 /// once the server has accepted the trip's deletion.
 @MainActor
 final class RemovedEventScreenTests: XCTestCase {
-    private var fixture: StoreFixture!
-    private var producer: EventProducer!
-    private var tripState: TripStateService!
-    private var engine: LocationStreamEngine!
-    private var zones: PrivacyZoneStore!
-    private var window: UIWindow!
+    private var host: ScreenHost!
     private let screen = Screen()
 
-    private var store: EventStore { fixture.store }
+    private var fixture: StoreFixture { host.fixture }
+    private var store: EventStore { host.fixture.store }
 
     /// What the test puts on screen, and whether it is still there.
     @Observable fileprivate final class Screen {
@@ -24,52 +20,13 @@ final class RemovedEventScreenTests: XCTestCase {
     }
 
     override func setUp() async throws {
-        fixture = try StoreFixture()
-        fixture.settings.produceURLString = "https://example.test/v1/produce"
+        host = try ScreenHost()
         fixture.settings.autoSend = false
-        zones = PrivacyZoneStore(settings: fixture.settings, defaults: fixture.defaults,
-                                 transport: { _ in throw URLError(.notConnectedToInternet) })
-        producer = EventProducer(settings: fixture.settings, store: store,
-                                 network: { NetworkStatus(isOnline: true, isExpensive: false) },
-                                 transport: { _, _, _ in (Data("{}".utf8), HTTPURLResponse.stub(202)) })
-        engine = LocationStreamEngine(settings: fixture.settings, store: store, producer: producer, zones: zones)
-        tripState = TripStateService(trips: fixture.trips, client: NoTripStates(), tracking: engine,
-                                     producer: producer, defaults: fixture.defaults)
     }
 
-    override func tearDown() async throws {
-        window?.isHidden = true
-        window = nil
-    }
+    override func tearDown() async throws { host.close() }
 
     // MARK: Helpers
-
-    private final class NoTripStates: TripStateFetching {
-        func state(of tripId: UUID) async throws -> TripServerState { throw TripStateError.notConfigured }
-    }
-
-    private func show(_ content: some View) async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: content
-            .environment(fixture.settings)
-            .environment(fixture.trips)
-            .environment(store)
-            .environment(producer)
-            .environment(LocationService())
-            .environment(engine)
-            .environment(zones)
-            .environment(tripState)
-            .modelContainer(store.context.container))
-        window.makeKeyAndVisible()
-        await settle { false }
-    }
-
-    /// Lets SwiftUI draw until `done`, for up to `seconds`.
-    private func settle(_ seconds: TimeInterval = 0.6, until done: () -> Bool) async {
-        let end = Date() + seconds
-        while !done(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
-    }
 
     /// An ended trip with a sent note and a sent stream of three fixes.
     private func endedTrip() -> (trip: TripRecord, note: Event, fixes: [Event]) {
@@ -92,7 +49,7 @@ final class RemovedEventScreenTests: XCTestCase {
     /// The owner deletes the trip and the server accepts.
     private func delete(_ trip: TripRecord) async throws {
         let deletion = try XCTUnwrap(store.deleteTrip(trip.id))
-        await producer.send(deletion)
+        await host.producer.send(deletion)
         XCTAssertEqual(deletion.status, .sent)
         XCTAssertEqual(fixture.allEvents.filter { $0.tripId == trip.id }.map(\.id), [deletion.id])
     }
@@ -122,39 +79,39 @@ final class RemovedEventScreenTests: XCTestCase {
 
     func testAnEventsScreenCloses() async throws {
         let (trip, note, _) = endedTrip()
-        try await show(Pushed(screen: screen) { _ in EventDetailView(event: note) })
+        try await host.show(Pushed(screen: screen) { _ in EventDetailView(event: note) })
         screen.pushed = [1]
-        await settle { false }
+        await host.settle { false }
 
         try await delete(trip)
-        await settle(10) { screen.pushed.isEmpty }
+        await host.settle(10) { screen.pushed.isEmpty }
         XCTAssertEqual(screen.pushed, [])
     }
 
     func testAStreamSessionsScreenClosesWithTheFixOnTopOfIt() async throws {
         let (trip, _, fixes) = endedTrip()
-        try await show(Pushed(screen: screen) { [self] in session(fixes, orFix: $0) })
+        try await host.show(Pushed(screen: screen) { [self] in session(fixes, orFix: $0) })
         screen.pushed = [1]
-        await settle { false }
+        await host.settle { false }
         screen.pushed = [1, 2]
-        await settle { false }
+        await host.settle { false }
 
         try await delete(trip)
-        await settle(10) { screen.pushed.isEmpty }
+        await host.settle(10) { screen.pushed.isEmpty }
         XCTAssertEqual(screen.pushed, [])
     }
 
     func testDeletingOneFixGoesBackToItsSession() async throws {
         let (_, _, fixes) = endedTrip()
-        try await show(Pushed(screen: screen) { [self] in session(fixes, orFix: $0) })
+        try await host.show(Pushed(screen: screen) { [self] in session(fixes, orFix: $0) })
         screen.pushed = [1]
-        await settle { false }
+        await host.settle { false }
         screen.pushed = [1, 2]
-        await settle { false }
+        await host.settle { false }
 
         store.delete(fixes[0])
-        await settle(10) { screen.pushed.count < 2 }
-        await settle { false }   // closing the session's screen as well would come now
+        await host.settle(10) { screen.pushed.count < 2 }
+        await host.settle { false }   // closing the session's screen as well would come now
         XCTAssertEqual(screen.pushed, [1])
     }
 
@@ -168,36 +125,36 @@ final class RemovedEventScreenTests: XCTestCase {
 
     func testTheEditSheetCloses() async throws {
         let (trip, note, _) = endedTrip()
-        try await show(Presented(screen: screen) { EditEventSheet(event: note) })
+        try await host.show(Presented(screen: screen) { EditEventSheet(event: note) })
         screen.sheetShown = true
-        await settle(1) { false }
+        await host.settle(1) { false }
 
         try await delete(trip)
-        await settle(10) { !screen.sheetShown }
+        await host.settle(10) { !screen.sheetShown }
         XCTAssertFalse(screen.sheetShown)
     }
 
     func testTheEditSheetClosesWithTheScreenUnderIt() async throws {
         let (trip, note, _) = endedTrip()
-        try await show(Pushed(screen: screen) { [screen] _ in
+        try await host.show(Pushed(screen: screen) { [screen] _ in
             WhileStored([note]) { Presented(screen: screen) { EditEventSheet(event: note) } }
         })
         screen.pushed = [1]
-        await settle { false }
+        await host.settle { false }
         screen.sheetShown = true
-        await settle(1) { false }
+        await host.settle(1) { false }
 
         try await delete(trip)
-        await settle(10) { screen.pushed.isEmpty && !screen.sheetShown }
+        await host.settle(10) { screen.pushed.isEmpty && !screen.sheetShown }
         XCTAssertEqual(screen.pushed, [])
         XCTAssertFalse(screen.sheetShown)
     }
 
     func testTheOutboxStaysUp() async throws {
         let (trip, _, _) = endedTrip()
-        try await show(OutboxView())
+        try await host.show(OutboxView())
         try await delete(trip)
-        await settle(1) { false }
-        XCTAssertNotNil(window.rootViewController)
+        await host.settle(1) { false }
+        XCTAssertNotNil(host.window?.rootViewController)
     }
 }

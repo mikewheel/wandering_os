@@ -24,7 +24,7 @@ struct LibraryCapturePlan: Equatable {
 
     @MainActor
     init(origin: MediaOrigin, includeLocation: Bool, filter: ZoneFilter, trips: TripManager,
-         openedDuring: UUID? = nil, now: Date = Date(), timeZone: TimeZone = .current) {
+         openedDuring: UUID?, now: Date = Date(), timeZone: TimeZone = .current) {
         createdAt = origin.takenAt ?? now
         tzOffsetMin = origin.tzOffsetMin ?? EnvelopeBuilder.tzOffsetMinutes(at: createdAt, in: timeZone)
         hasOwnDate = origin.takenAt != nil

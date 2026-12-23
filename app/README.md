@@ -437,6 +437,8 @@ xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProd
 `xcrun simctl list devices available` prints simulator ids. An id names one simulator, while a name such as "iPhone 17 Pro" can match several
 runtimes or none.
 
+[ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window and presses its buttons, for tests of what a screen does.
+
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
@@ -450,7 +452,7 @@ runtimes or none.
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | Trips released or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `RemovedEventScreenTests` (screens left open on events that are removed) |
-| Captures saved after their trip was deleted | `LateCaptureTests` |
+| Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS
@@ -473,7 +475,8 @@ the phone keeps its zones and trips as they are.
    [EnvelopeBuilder.swift](BasicEventProducer/Core/EnvelopeBuilder.swift). Extend `EnvelopeBuilderTests`.
 2. Write a view in `Features/` that declares `@OpenedTrip private var openedTrip`, then calls
    `store.create(..., trip: .capture(openedDuring: openedTrip))` and `producer.submit(...)`.
-   [NoteComposerView.swift](BasicEventProducer/Features/Notes/NoteComposerView.swift) is a short example.
+   [NoteComposerView.swift](BasicEventProducer/Features/Notes/NoteComposerView.swift) is a short example. Add the view to
+   `LateCaptureScreenTests`, which saves from every capture screen after its trip was deleted.
 3. Add a row between the `capture-rows` markers in [CaptureHomeView.swift](BasicEventProducer/App/CaptureHomeView.swift).
 4. Add the permission text the hardware needs to `Info.plist`.
 

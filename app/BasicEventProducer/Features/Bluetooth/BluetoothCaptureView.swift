@@ -8,7 +8,12 @@ struct BluetoothCaptureView: View {
     @Environment(\.dismiss) private var dismiss
     @OpenedTrip private var openedTrip
 
-    @State private var bluetooth = BluetoothService()
+    @State private var bluetooth: BluetoothService
+
+    /// `bluetooth` can bring a device already connected.
+    init(bluetooth: BluetoothService? = nil) {
+        _bluetooth = State(initialValue: bluetooth ?? BluetoothService())
+    }
 
     var body: some View {
         Form {

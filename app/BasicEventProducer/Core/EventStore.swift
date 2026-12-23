@@ -8,8 +8,10 @@ import SwiftData
 @MainActor
 @Observable
 final class EventStore {
-    /// The trip recorded on a new event.
+    /// The trip recorded on a new event. `create` has no default for it: a late
+    /// capture saved without its deleted trip would go out.
     enum TripStamp {
+        /// The trip under way, for tracked fixes and trip markers.
         case active
         /// The trip of a capture whose screen opened during the given trip
         /// (`TripManager.tripForCapture`).
@@ -40,7 +42,7 @@ final class EventStore {
                 metadata: [String: JSONValue]? = nil,
                 streamSessionId: UUID? = nil,
                 tzOffsetMin: Int? = nil,
-                trip: TripStamp = .active,
+                trip: TripStamp,
                 blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
         var blobFilename: String?
         var blobMIME: String?
@@ -66,7 +68,7 @@ final class EventStore {
                 text: String? = nil,
                 metadata: [String: JSONValue]? = nil,
                 tzOffsetMin: Int? = nil,
-                trip: TripStamp = .active) -> Event {
+                trip: TripStamp) -> Event {
         var blobFilename: String?
         var blobBytes: Int?
         if let adopted = try? BlobStore.shared.adopt(fileAt: fileURL) {
@@ -83,7 +85,7 @@ final class EventStore {
     /// Adds an event without saving it.
     func insert(type: EventType, createdAt: Date, text: String?,
                 metadata: [String: JSONValue]?, streamSessionId: UUID? = nil,
-                tzOffsetMin: Int? = nil, trip: TripStamp = .active,
+                tzOffsetMin: Int? = nil, trip: TripStamp,
                 blobFilename: String? = nil, blobMIME: String? = nil, blobBytes: Int? = nil) -> Event {
         var meta = metadata ?? [:]
         // An edit or deletion is not a capture, so the phone's state says nothing about it.

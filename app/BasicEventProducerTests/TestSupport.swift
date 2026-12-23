@@ -47,6 +47,17 @@ struct StoreFixture {
     }
 }
 
+extension EventStore {
+    /// An event of the trip under way. App code names the trip in every call.
+    @discardableResult
+    func create(type: EventType, createdAt: Date = Date(), text: String? = nil,
+                metadata: [String: JSONValue]? = nil, streamSessionId: UUID? = nil, tzOffsetMin: Int? = nil,
+                blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
+        create(type: type, createdAt: createdAt, text: text, metadata: metadata, streamSessionId: streamSessionId,
+               tzOffsetMin: tzOffsetMin, trip: .active, blob: blob)
+    }
+}
+
 /// The background session of a phone without a network: a request that carries
 /// a file waits until it is cancelled or the network returns.
 @MainActor

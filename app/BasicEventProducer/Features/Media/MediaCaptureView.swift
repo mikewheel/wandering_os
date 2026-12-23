@@ -31,6 +31,11 @@ struct MediaCaptureView: View {
     @State private var isPreparingVideo = false
     @State private var errorText: String?
 
+    /// `photo` is a picture already taken with the camera.
+    init(photo: UIImage? = nil) {
+        _pendingImage = State(initialValue: photo)
+    }
+
     var body: some View {
         Form {
             Section("Source") {
