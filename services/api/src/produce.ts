@@ -384,6 +384,7 @@ export function createProduceHandler(deps: ProduceDeps) {
     const { envelope, blob, upload, legacy } = normalizeEnvelope(input, {
       rawEventJson: rawJson,
       receivedAt,
+      // the trip active before the batch: accept() asks again after storing the events ahead
       activeTripId: isLegacyShaped ? await ledger.getActiveTripId() : null,
     })
     if (file && upload) {

@@ -74,6 +74,7 @@ The events of an `events` array are accepted or refused together. The answer to 
 | `500` | Possibly moved files and ledger rows with status `received`. Sending the batch again completes them |
 
 - An event may build on one ahead of it in the array. An edit or delete finds its target there, a new time is checked against a `trip_start` or `trip_end` there, and a v0.1.0 event joins the trip that a `trip_start` there made active.
+- A v0.1.0 event names no trip, and the ledger learns of a `trip_start` in the batch only after the checks. An edit that gives such an event a new time in the same batch is therefore checked against the trip that was active before the batch.
 - The events share one `receivedAt`, and their `seq` values follow the order of the array.
 
 ### Retries and duplicates
