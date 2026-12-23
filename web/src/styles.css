@@ -1136,9 +1136,11 @@ button:disabled {
 }
 
 /* maplibre chrome, muted for the dark page */
-.maplibregl-ctrl-attrib {
-  background: rgba(19, 17, 16, 0.7) !important;
-  color: var(--ink-faint);
+/* dark enough for 4.5:1 with --ink-dim over white tiles; MapLibre's compact credit sets its own colors */
+.maplibregl-ctrl-attrib,
+.maplibregl-ctrl-attrib.maplibregl-compact {
+  background: rgba(19, 17, 16, 0.88) !important;
+  color: var(--ink-dim) !important;
 }
 .maplibregl-ctrl-attrib a {
   color: var(--ink-dim);
