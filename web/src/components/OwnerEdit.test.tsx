@@ -545,6 +545,26 @@ describe('EditEventDialog: time and place', () => {
     expect(new Set(changes.map((change) => change.acceptedAt)).size).toBe(1)
   })
 
+  it('goes on with what the owner entered when the event has left the page and is there again', async () => {
+    const { rerender } = renderEdit(PLACED)
+    type('Corrected caption')
+    setTime('2026-06-26T09:50')
+    fireEvent.change(latitude(), { target: { value: '37.8024' } })
+    fireEvent.change(longitude(), { target: { value: '-122.4058' } })
+    rerender({ gone: true })
+    expect(editDialog().textContent).toContain('This event is no longer on the page.')
+    rerender({})
+    expect(field().value).toBe('Corrected caption')
+    expect(time().value).toBe('2026-06-26T09:50')
+    expect(latitude().value).toBe('37.8024')
+    expect(longitude().value).toBe('-122.4058')
+    await act(async () => fireEvent.click(save()))
+    expect(await sent()).toMatchObject({
+      text: 'Corrected caption',
+      meta: { newCreatedAt: '2026-06-26T16:50:00.250Z', place: { lat: 37.8024, lon: -122.4058 } },
+    })
+  })
+
   it('removes the place with place: null', async () => {
     const { onAccepted } = renderEdit(PLACED)
     expect(save().disabled).toBe(true)

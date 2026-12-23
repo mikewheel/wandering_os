@@ -92,8 +92,10 @@ export function EditEventDialog({
   const zoneId = useId()
   const timeProblemId = useId()
   const title = editLabel(event.type) ?? 'Edit'
-  // Once an edit was sent, the form stays to say what became of it.
-  if (gone && !sentRef.current) return <GoneDialog title={title} onClose={host.onClose} />
+  // Once an edit was sent, the form stays to say what became of it. Before
+  // that it waits off the screen with what the owner entered, as a later file
+  // can have the event again.
+  const left = gone && !sentRef.current
 
   const text = draft.trim()
   const textChanged =
@@ -166,107 +168,110 @@ export function EditEventDialog({
   }
 
   return (
-    <Dialog role="dialog" title={title} describedBy={noteId} busy={busy} hidden={host.hidden} onClose={close}>
-      {/* The dialog checks the time itself. The browser's own check of the time
-          field's min and max would block a caption edit on an event whose
-          time lies outside the trip. */}
-      <form ref={formRef} className="dialog-form" noValidate onSubmit={submit}>
-        <p id={noteId} className="composer-context">
-          {movable ? MOVE_NOTE : EDIT_NOTE}
-        </p>
-        <label htmlFor={fieldId} className="dialog-label">
-          {fieldLabel(event.type)}
-        </label>
-        {event.type === 'trip_start' ? (
-          <input
-            id={fieldId}
-            type="text"
-            value={draft}
-            autoComplete="off"
-            enterKeyHint="done"
-            disabled={busy}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-        ) : (
-          <textarea
-            id={fieldId}
-            value={draft}
-            rows={5}
-            disabled={busy}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={onFieldKeyDown}
-          />
-        )}
-        {movable && (
-          <>
-            <label htmlFor={timeId} className="dialog-label">
-              Time
-            </label>
-            <input
-              id={timeId}
-              type="datetime-local"
-              step="1"
-              value={timeDraft}
-              min={toLocalInputValue(trip.startedAt, offset)}
-              max={toLocalInputValue(trip.endedAt ?? new Date().toISOString(), offset)}
-              disabled={busy}
-              aria-invalid={timeIssue ? true : undefined}
-              aria-describedby={timeIssue ? `${zoneId} ${timeProblemId}` : zoneId}
-              onChange={(e) => setTimeDraft(e.target.value)}
-            />
-            <p id={zoneId} className="dialog-hint">
-              {zoneNote}
-            </p>
-            {timeIssue && (
-              <p id={timeProblemId} className="composer-error">
-                {timeIssue}
-              </p>
-            )}
-            <fieldset className="dialog-fieldset">
-              <legend className="dialog-label">Place</legend>
-              <PlacePicker
-                initial={opened.coords}
-                center={opened.center}
-                route={route}
-                styleUrl={styleUrl}
-                color={typeColor(event.type)}
-                canRemove={canRemovePlace}
-                lent={opened.lent}
-                disabled={busy}
-                onChange={setPlaceDraft}
-              />
-            </fieldset>
-          </>
-        )}
-        {error && (
-          <p className="composer-error" role="alert">
-            {error}
+    <>
+      {left && <GoneDialog title={title} onClose={host.onClose} />}
+      <Dialog role="dialog" title={title} describedBy={noteId} busy={busy} hidden={host.hidden || left} onClose={close}>
+        {/* The dialog checks the time itself. The browser's own check of the time
+            field's min and max would block a caption edit on an event whose
+            time lies outside the trip. */}
+        <form ref={formRef} className="dialog-form" noValidate onSubmit={submit}>
+          <p id={noteId} className="composer-context">
+            {movable ? MOVE_NOTE : EDIT_NOTE}
           </p>
-        )}
-        <div className="composer-row">
-          {removal && (
-            <button
-              type="button"
-              className="owner-btn-danger dialog-delete"
+          <label htmlFor={fieldId} className="dialog-label">
+            {fieldLabel(event.type)}
+          </label>
+          {event.type === 'trip_start' ? (
+            <input
+              id={fieldId}
+              type="text"
+              value={draft}
+              autoComplete="off"
+              enterKeyHint="done"
               disabled={busy}
-              onClick={(e) => {
-                // Safari does not focus a clicked button; the confirmation returns focus here.
-                e.currentTarget.focus()
-                onDelete()
-              }}
-            >
-              {removal}…
-            </button>
+              onChange={(e) => setDraft(e.target.value)}
+            />
+          ) : (
+            <textarea
+              id={fieldId}
+              value={draft}
+              rows={5}
+              disabled={busy}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={onFieldKeyDown}
+            />
           )}
-          <button type="submit" disabled={busy || !changed || blocked}>
-            {busy ? 'Saving…' : 'Save'}
-          </button>
-          <button type="button" onClick={close}>
-            {busy ? 'Close' : 'Cancel'}
-          </button>
-        </div>
-      </form>
-    </Dialog>
+          {movable && (
+            <>
+              <label htmlFor={timeId} className="dialog-label">
+                Time
+              </label>
+              <input
+                id={timeId}
+                type="datetime-local"
+                step="1"
+                value={timeDraft}
+                min={toLocalInputValue(trip.startedAt, offset)}
+                max={toLocalInputValue(trip.endedAt ?? new Date().toISOString(), offset)}
+                disabled={busy}
+                aria-invalid={timeIssue ? true : undefined}
+                aria-describedby={timeIssue ? `${zoneId} ${timeProblemId}` : zoneId}
+                onChange={(e) => setTimeDraft(e.target.value)}
+              />
+              <p id={zoneId} className="dialog-hint">
+                {zoneNote}
+              </p>
+              {timeIssue && (
+                <p id={timeProblemId} className="composer-error">
+                  {timeIssue}
+                </p>
+              )}
+              <fieldset className="dialog-fieldset">
+                <legend className="dialog-label">Place</legend>
+                <PlacePicker
+                  initial={opened.coords}
+                  center={opened.center}
+                  route={route}
+                  styleUrl={styleUrl}
+                  color={typeColor(event.type)}
+                  canRemove={canRemovePlace}
+                  lent={opened.lent}
+                  disabled={busy}
+                  onChange={setPlaceDraft}
+                />
+              </fieldset>
+            </>
+          )}
+          {error && (
+            <p className="composer-error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="composer-row">
+            {removal && (
+              <button
+                type="button"
+                className="owner-btn-danger dialog-delete"
+                disabled={busy}
+                onClick={(e) => {
+                  // Safari does not focus a clicked button; the confirmation returns focus here.
+                  e.currentTarget.focus()
+                  onDelete()
+                }}
+              >
+                {removal}…
+              </button>
+            )}
+            <button type="submit" disabled={busy || !changed || blocked}>
+              {busy ? 'Saving…' : 'Save'}
+            </button>
+            <button type="button" onClick={close}>
+              {busy ? 'Close' : 'Cancel'}
+            </button>
+          </div>
+        </form>
+      </Dialog>
+    </>
   )
 }
 
