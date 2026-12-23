@@ -95,12 +95,12 @@ Click the gear on the homepage or a trip page and paste an owner token, created 
 | Change an event's time or place | **Time** and **Place** in the edit dialog of a note, photo, voice note, video or workout | The same `event_edit`, with `meta.newCreatedAt` for a new time and `meta.place` (`{lat, lon}`, or `null` to remove the event's own place). One Save sends one event with the fields that changed, and `text: null` when the text stays. |
 | Delete an event | **Delete …** under the card, or in its edit dialog, then **Delete** in the confirmation | `POST /v1/produce` with an `event_delete`. The event leaves the page, the map and the MCP tools; the archive keeps it. |
 | List the hidden and held trips | The homepage, under the map | `GET /v1/trips` |
-| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list. A trip that may be held asks first, with **Publish now**. | `POST /v1/trips/<id>/publish` |
+| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list. The last two ask first, with **Publish now**. | `POST /v1/trips/<id>/publish` |
 | Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
 
 The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS. Every owner request stops waiting after 35 seconds (`OWNER_REQUEST_TIMEOUT_MS`), a little longer than the API's own 30-second limit, and then says the request may still have gone through. All of them are safe to repeat: a note, edit or delete sent again after a failure keeps its `eventId`, and the API answers a repeated `eventId` as a duplicate.
 
-The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. A confirmation takes no confirm press for the first half second, so a double-click or double-tap on the button that opens it leaves the question open. [src/README.md](src/README.md#dialogs) describes the dialog components.
+The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. A confirmation ignores a confirm press that starts in the first half second, and an ignored press starts the half second again, so a double-click or double-tap on the button that opens it does not confirm. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
 Below 900 px and on touch screens, the gear, the controls in its panel, the buttons on the card, and the trip names and Re-publish in the homepage's list are at least 44 px high, as the dialog buttons are.
 
@@ -139,7 +139,7 @@ The types that `canMove` allows in `services/shared/src/revisions.ts` can take a
 |---|---|
 | Time | Shows and reads the clock at the trip's UTC offset, `trip.tzOffsetMin` in `data.json`, under the label "Trip time (UTC−07:00)". When the reader's zone differs, the line beneath gives the time as the card shows it. A page published without the offset uses the browser's zone and says "Your time zone". The field works to the second. A value without seconds, which Chromium holds for a time at :00, names :00, and the event keeps its own milliseconds. |
 | Time limits | The trip's start, and its end or now for a trip still under way. The dialog refuses a new time outside them, as the API does, and shows the API's reason when it still refuses. An event whose own time lies outside them can still take a new text or place. |
-| Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map with a mouse or two fingers, click or tap a spot, type coordinates, or paste "37.8024, -122.4058" into either field. One finger and the plain mouse wheel scroll the dialog, so a swipe to reach Save leaves the place alone; Cmd or Ctrl with the wheel, or a pinch, zooms. The map takes the trip map's basemap, and shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
+| Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map with a mouse or two fingers, click or tap a spot, type coordinates, or paste "37.8024, -122.4058" into either field. One finger and the plain mouse wheel scroll the dialog, so a swipe to reach Save leaves the place alone. Cmd or Ctrl with the wheel, or a pinch, zooms and keeps the place. The map takes the trip map's basemap, and shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
 | Remove place | Sends `place: null`. The publisher then places the event at the route's point nearest its time, when there is one within 15 minutes. `data.json` does not say whether a place is the event's own or one the route lends it, so the button shows for both, and removing a lent place leaves the public page as it was. |
 
 After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. The page counts a change as published when `data.json` shows it:
@@ -170,7 +170,7 @@ With a token stored, the homepage asks the API for the owner's trips (`GET /v1/t
 
 - Each name links to the trip's page (`/?trip=trips/<id>`), whose error screen offers Re-publish too.
 - **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A refused Re-publish shows the API's error in the row until the next press.
-- Publishing a held trip puts it on the site while it is live, so Re-publish first asks in a confirmation that names the trip; its button reads **Publish now**, and Cancel sends nothing. The API reports a trip that is both hidden and held as hidden, so every row asks except a hidden trip that has ended, which publishes with one press.
+- Re-publish first asks in a confirmation that names the trip and says what publishing does: a held trip shows on the site while it is live, and its hold cannot be put back. The button reads **Publish now**, and Cancel sends nothing.
 - When a trip leaves the list because friends now see it, a line under the heading says so, such as "Porto is no longer hidden." If the row had keyboard focus, focus moves to the heading.
 - The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload.
 - When the page opens with no hidden or held trip, or the request fails, the homepage shows no list. A list that empties later stays and says "No trip is hidden or held." A `401` or `403` shows the API's refusal and "Check the owner token in the gear menu." in its place.
@@ -183,7 +183,7 @@ After Unpublish the trip's files leave the site, so its page shows the load erro
 | Who | Sees |
 |---|---|
 | Visitor | The error and the gear. The text is the same for a hidden trip as for one that does not exist. |
-| Owner, with a token stored | The error, and below it **Re-publish** with a line on what it does. It asks first, because the trip may be held until it ends. A token can be pasted in the gear on this screen too. |
+| Owner, with a token stored | The error, and below it **Re-publish** with a line on what it does. It asks first, because the trip may be held or still live. A token can be pasted in the gear on this screen too. |
 | Owner, with no API address | A line saying the page has no API address, in place of Re-publish (`npm run dev` without `?api=`) |
 
 After the API accepts Re-publish, the page waits for the trip:
@@ -267,6 +267,7 @@ Run these in `web/`.
 Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. WebKit leaves out:
 
 - `harness.spec.ts`, which tests Chromium's switches (`playwright.config.ts`)
+- the swipes, two-finger drags and pinches in `owner-edit.spec.ts`, which reach the page through the Chrome DevTools Protocol, as Playwright itself can only tap
 - the keyboard test in `republish.spec.ts`: WebKit's Tab key skips buttons, as Safari's does by default
 - on Linux, which CI runs, the voice note and video tests in `media.spec.ts`. WebKit there plays media through GStreamer, which requests the files differently.
 

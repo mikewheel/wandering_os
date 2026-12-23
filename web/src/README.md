@@ -65,7 +65,7 @@ Signing out in the gear, or a successful `reload`, unmounts the part that waits,
 
 1. `OwnerTripList` asks `requestTrips` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips` when it mounts. It asks again every `OWNER_LIST_POLL_MS` while `poll` is set, which `AtlasView` does while a trip on the atlas is live, and while an accepted Re-publish waits for the next answer.
 2. It renders nothing while the first request is out, when the first request fails, and until an answer lists a withheld trip. A later failure keeps the list on screen. An `OwnerRequestError` with status 401 or 403 replaces the list with its message, and the list stops asking.
-3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish is described by its trip. `confirmPublish` is `publishNeedsConfirm(trip)`. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
+3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish is described by its trip. `confirmPublish` is set, and `publishBody(trip)` in `lib/owner.ts` gives the question's text. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
 4. The section's own status line, under the heading, names the trips that the newest answer lists with `withheld: null` and the one before withheld. Once a withheld trip has been listed, the section stays when the list empties, and says so.
 5. When an answer removes the row that holds focus, the browser leaves focus on `<body>`, and the list moves it to its heading (`tabIndex={-1}`). Focus outside the list stays where it is.
 
@@ -124,7 +124,7 @@ The page draws its own dialogs. The iPhone app's Blog tab answers the browser's 
 | Component | Use |
 |---|---|
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
-| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. The confirm button takes presses from `CONFIRM_DELAY_MS` (half a second) after the dialog opens, as the second press of a double-click on the opener can land on it. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
+| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. The confirm button takes a press that starts `CONFIRM_DELAY_MS` (half a second) or more after the dialog opens, as the second press of a double-click on the opener can land on it. An earlier press starts the delay again. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
 
 What the shell does:
 
@@ -182,7 +182,7 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
-| Unpublish and Publish now confirmation texts, and which trips ask | `TripAdminActions` in `components/OwnerMode.tsx` and, for a trip's error screen, `PUBLISH_BODY` in `components/TripLoadError.tsx`; `publishNeedsConfirm` in `lib/owner.ts` |
+| Unpublish and Publish now confirmation texts | `TripAdminActions` in `components/OwnerMode.tsx`, and `publishBody` in `lib/owner.ts` for what publishing does |
 | Which cards the owner can edit, move or delete, and the button labels | `lib/ownerRules.ts`, which mirrors `services/shared/src/revisions.ts`; its test compares the two |
 | Edit and delete dialog texts | `components/OwnerEdit.tsx` |
 | The place picker's map, pin and coordinate fields | `components/PlacePicker.tsx`, and its section of `styles.css` |
