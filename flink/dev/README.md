@@ -53,8 +53,14 @@ To send the events again, replace `t1` with a new trip id. The job drops events 
 This reads the S3 archive, so it needs AWS credentials. From the repo root:
 
 ```bash
-WOS_ARCHIVE_BUCKET=<archive-bucket> WOS_KAFKA_BROKERS=localhost:19092 just replay --trip <id>
+WOS_ARCHIVE_BUCKET=<archive-bucket> WOS_LEDGER_TABLE=<ledger-table> \
+  WOS_KAFKA_BROKERS=localhost:19092 WOS_KAFKA_API_KEY= WOS_KAFKA_API_SECRET= \
+  just replay --trip <id>
 ```
+
+- [tools/README.md](../../tools/README.md#credentials-and-environment) says where to find the bucket and the table.
+- The local broker has no sign-in, so the Kafka key and its secret must be unset. The command empties both, in case the shell has them.
+- The run also writes to that ledger: it records every archived `trip_delete` and the archived edits and deletes of the trip.
 
 Results stay in the local `wos.derived.v1`. Nothing here writes to the graph or the website.
 

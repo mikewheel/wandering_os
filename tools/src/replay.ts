@@ -9,9 +9,10 @@
  * wos.events.v1 with the `wos-replay: true` header (PRD §6.3). The graph is a
  * disposable projection: replay is the disaster-recovery and
  * reprocess-after-schema-change tool. `--reset` clears the chain positions of
- * the trips in scope, which may name nodes of a lost graph, before it reads the
- * archive, and the `graphed` status of the scope after that, so the writer
- * reprocesses it.
+ * the trip in `--trip`, or of every trip in the ledger, before it reads the
+ * archive, because they may name nodes of a lost graph. After that it clears
+ * the `graphed` status of the events it sends, so the writer reprocesses them.
+ * With `--since`, the positions stay.
  *
  * A trip with an archived `trip_delete` stays deleted: the tombstone of every
  * archived `trip_delete` goes into the ledger before anything is sent, the

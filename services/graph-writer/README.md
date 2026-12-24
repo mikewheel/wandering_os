@@ -252,7 +252,7 @@ just replay --trip <id> --reset
 
 [tools/src/replay.ts](../../tools/src/replay.ts) reads envelopes from the archive, sorts them by `seq` and produces them to `wos.events.v1` again.
 
-- `--reset` removes the chain pointers and counts of the trips in scope, then reads the archive, then removes `graphedAt` from the events in scope. Without it the writer skips events it has already graphed. The reading takes minutes: an event that arrives meanwhile sets the pointers again, so the event after it is linked to it, even when the replay does not send it.
+- `--reset` removes the chain pointers and counts of the trip in `--trip`, or of every trip in the ledger, then reads the archive, then removes `graphedAt` from the events it sends. With `--since`, the pointers and counts stay. Without `--reset` the writer skips events it has already graphed. The reading takes minutes: an event that arrives meanwhile sets the pointers again, so the event after it is linked to it, even when the replay does not send it.
 - The writer stores a trip's hold (PRD §9.3) from the replayed `trip_start` and its `endedAt` from the replayed `trip_end`, so a replay rebuilds both. A release of the hold (`holdReleasedAt`) exists only in the ledger, like `visibility`, and `--reset` keeps all three.
 - The result is the same whether the database is empty or still holds the trip. With the trip still there, its late fixes are written one at a time, so a long backlog takes longer.
 - During a live trip a replay is slow. Once an event has arrived after the clearing, everything the replay sends of its trip counts as late and is written alone, about 0.4 s per event on AuraDB: half an hour for 5,000 fixes instead of two minutes. The trip's new events wait behind them.
