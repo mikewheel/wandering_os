@@ -90,6 +90,10 @@ final class EventProducer {
     /// callers of `fixesAnswered` waiting for them.
     @ObservationIgnored private var fixRequestsInFlight = 0
     @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
+    /// The latest attempt to start each upload that asks for a link, by the
+    /// event's id. An attempt that the owner cancelled can still wait for its
+    /// answer when a tap on Send starts the next one.
+    @ObservationIgnored private var uploadAttempts: [UUID: UUID] = [:]
     /// Requests that carry a file and have no answer yet, by the event's id.
     @ObservationIgnored private var fileRequests: [UUID: Task<(Data, URLResponse), Error>] = [:]
     @ObservationIgnored private let network: () -> NetworkStatus
@@ -500,12 +504,16 @@ final class EventProducer {
     /// link and hand the file to the uploader. The event goes out once
     /// `uploadFinished` reports the file in S3.
     private func startUpload(of event: Event, file: (url: URL, bytes: Int)) async -> Outcome {
+        let id = event.id
+        let attempt = UUID()
+        uploadAttempts[id] = attempt
+        defer { if uploadAttempts[id] == attempt { uploadAttempts[id] = nil } }
         event.status = .sending
         event.lastAttemptAt = now()
         event.isRejected = false
         store.save()
         let running = await uploader.activeEventIDs()
-        guard Self.awaitsLink(event) else { return .held }
+        guard awaitsLink(event, in: attempt) else { return .held }
         // Still uploading from an earlier attempt, perhaps before a relaunch.
         if running.contains(event.id) { return .uploading }
 
@@ -522,7 +530,7 @@ final class EventProducer {
                 guard let link = try? JSONDecoder().decode(UploadLink.self, from: data) else {
                     throw ProducerError.badResponse
                 }
-                guard Self.awaitsLink(event) else { return .held }
+                guard awaitsLink(event, in: attempt) else { return .held }
                 let allowsCellular = !settings.wifiOnlyLargeAttachments
                 try uploader.start(AttachmentUpload(eventID: event.id, uploadKey: link.uploadKey,
                                                     request: link.request(allowsExpensiveNetworkAccess: allowsCellular),
@@ -537,16 +545,18 @@ final class EventProducer {
             message = error.localizedDescription
         }
         // A cancel by the owner stays recorded, so the next pass leaves the event alone.
-        guard Self.awaitsLink(event) else { return .held }
+        guard awaitsLink(event, in: attempt) else { return .held }
         registerFailure([event], message: message, isRejected: outcome == .rejected)
         return outcome
     }
 
-    /// Whether the event still waits for its link. Meanwhile the event may have
-    /// been removed, its upload stopped, or its file reported in S3 by an
-    /// upload from before a relaunch.
-    private static func awaitsLink(_ event: Event) -> Bool {
-        event.isStored && event.status == .sending && event.attachmentUploadKey == nil
+    /// Whether the event still waits for the link that `attempt` asks for.
+    /// Meanwhile the event may have been removed, its upload stopped and
+    /// started again, or its file reported in S3 by an upload from before a
+    /// relaunch.
+    private func awaitsLink(_ event: Event, in attempt: UUID) -> Bool {
+        event.isStored && uploadAttempts[event.id] == attempt
+            && event.status == .sending && event.attachmentUploadKey == nil
     }
 
     /// The uploader's report on a file. A file now in S3 is named in the event,
