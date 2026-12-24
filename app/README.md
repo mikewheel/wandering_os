@@ -404,8 +404,27 @@ Settings → Media quality decides what a photo or video becomes before it is st
 - Clips run up to a minute ([VideoLength.swift](BasicEventProducer/Features/Media/VideoLength.swift)). The camera stops recording at 60 s.
 - Videos recorded in the app are not saved to Photos, so with Optimized the 720p upload is the only copy.
 - Voice notes stop at 30 minutes, about 14 MB at 62 kbit/s, and the recorder shows the limit beside its clock. A recording goes on while the phone
-  is locked. A phone call, an alarm or another app that takes the microphone ends it, and what was recorded until then can be sent. A recording is
-  lost with its screen, so the back button and the tabs are hidden until Stop, and Record asks before it replaces a memo that was not sent.
+  is locked. A phone call, an alarm or another app that takes the microphone ends it, and what was recorded until then can be sent. The back
+  button and the tabs are hidden until Stop.
+
+### A voice memo that was not sent
+
+A memo that was neither sent nor discarded stays on the phone when the Audio screen closes or iOS ends the app
+([UnsentMemos.swift](BasicEventProducer/Features/Audio/UnsentMemos.swift)). The Capture tab then says "A memo has not been sent", and the Audio
+screen offers the memo again. The phone keeps one: Record asks before it replaces a memo.
+
+Sent from the screen it was recorded on, a memo gets the time and place of Send, like every capture. Sent on a later visit, it is saved like a
+[library item](#photos-and-videos-from-the-library), and the screen shows its date, place and trip:
+
+| | Value |
+| --- | --- |
+| Date and timezone offset | Those of the start of the recording |
+| Place | The one the phone had in hand as the recording started, at most a minute old, with "Include Location" on and outside the privacy zones. Otherwise none |
+| Trip | The one that was under way then |
+
+- The caption and the transcript are not kept.
+- Swiping the app closed during a recording ends it, and the memo is kept. After a crash during a recording its file cannot be played, and the
+  Audio screen says that the memo is lost.
 
 ### HTTP calls
 
@@ -644,6 +663,7 @@ runtimes or none.
 [ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window, uses its buttons and switches and reads its labels as
 VoiceOver does, for tests of what a screen does and says. [SilentLocationManager.swift](BasicEventProducerTests/SilentLocationManager.swift) stands in
 for iOS's location manager there, so each test answers the requests for a position itself.
+[SilentMicrophone.swift](BasicEventProducerTests/SilentMicrophone.swift) stands in for the microphone, which a simulator would borrow from the Mac.
 
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
@@ -655,7 +675,8 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests`, `MissingZonesScreenTests` (screens of a phone that cannot read its zones) |
 | Location | `LocationServiceTests`, `LocationScreenTests` ("Capture location now" when no fix comes), `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, what a launch does with it, and a launch for a new workout) |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
-| Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
+| Video preparation and length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests` |
+| Voice notes | `AudioRecorderTests` (length, interruptions, the screen during a recording), `UnsentMemoTests` (a memo that was not sent) |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxGroupingTests` (the rows of a tracking session), `OutboxFeedTests` (when the Outbox reads the events), `OutboxScreenTests` (deleting an unsent event with a swipe, the list after another tab was in front, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | Events edited or deleted on the website | `EventStateTests` (`EventStateClientTests`, `EventStateServiceTests`), `EventStateScreenTests` |
 | Trips released, renamed or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
@@ -700,7 +721,7 @@ both sides.
 | 4 MiB inside the produce request | A larger file takes three requests: the link, the upload to S3, then the event. |
 | One minute per video | The camera stops at 60 s, and a longer library clip is refused when it is picked. |
 | 30 minutes per voice note | The recorder stops by itself; a full-length note is about 14 MB. |
-| A voice note stays on its screen until it is sent | It is lost when the owner leaves the screen, or iOS ends the app, before Send. |
+| One unsent voice note | The next recording replaces it, after a question. |
 | One library item at a time | Use the [import-old-photos skill](../.claude/skills/import-old-photos/SKILL.md) to add a folder of photos as a past trip. |
 | On-device AI needs Apple Intelligence | It runs on an iPhone 15 Pro or later. Other phones, including the iPhone 12 Pro, show the reason it is unavailable. The Apple cloud option needs iOS 27 and a build from Xcode 27. |
 | Free Apple ID signing | The app stops launching 7 days after it was installed. A paid developer account extends this to a year. |
