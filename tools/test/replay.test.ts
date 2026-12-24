@@ -117,15 +117,9 @@ describe('ledger changes before a replay', () => {
   const trips = [env({}), env({ tripId: 'trip-2' }), env({ tripId: 'trip-2' }), env({ tripId: null })]
   const positionReads = () => ddbMock.commandCalls(GetCommand).map((call) => call.args[0].input.Key!.pk)
 
-  it('--reset clears the markers of all events and the positions of each trip once', async () => {
+  it('--reset clears the markers of all events and no position, because an event can have set it since', async () => {
     await prepareLedger(ddb, 'ledger', trips, { reset: true, dryRun: false })
-    expect(updates().filter((u) => u.UpdateExpression === 'REMOVE graphedAt')).toHaveLength(4)
-    expect(positionReads()).toEqual(['TRIP#trip-1', 'TRIP#trip-2'])
-  })
-
-  it('--reset --since keeps the positions, because earlier events are not sent again', async () => {
-    await prepareLedger(ddb, 'ledger', trips, { reset: true, dryRun: false, since: '2026-01-01' })
-    expect(updates()).toHaveLength(4)
+    expect(updates().map((u) => u.UpdateExpression)).toEqual(Array(4).fill('REMOVE graphedAt'))
     expect(positionReads()).toEqual([])
   })
 

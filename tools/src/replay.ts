@@ -5,9 +5,10 @@
  * Stream archived envelopes from S3 in seq order and re-produce them to
  * wos.events.v1 with the `wos-replay: true` header (PRD §6.3). The graph is a
  * disposable projection: replay is the disaster-recovery and
- * reprocess-after-schema-change tool. `--reset` clears `graphed` status for
- * the scope first so the writer reprocesses, and the chain positions of its
- * trips, which may name nodes of a lost graph.
+ * reprocess-after-schema-change tool. `--reset` clears the chain positions of
+ * the trips in scope, which may name nodes of a lost graph, before it reads the
+ * archive, and the `graphed` status of the scope after that, so the writer
+ * reprocesses it.
  *
  * A trip with an archived `trip_delete` stays deleted: the tombstone of every
  * archived `trip_delete` goes into the ledger before anything is sent, the
@@ -28,6 +29,7 @@ import {
   isRevision,
   kafkaConfigFromEnv,
   produceEnvelopes,
+  readTripStates,
   type Envelope,
   type RevisionStore,
   type TripTombstoneStore,
@@ -104,6 +106,31 @@ export async function clearTripPositions(
   )
 }
 
+/**
+ * The first step of `--reset`, before the archive is read, which takes minutes.
+ * An event that arrives after this sets the position of its trip anew, and the
+ * graph-writer links what the replay sends around it. Cleared after the
+ * reading, the position would forget an event that arrived meanwhile and is
+ * not sent again, and the next one would not be linked to it.
+ *
+ * Returns how many trips it cleared. With `--since` the earlier part of a trip
+ * is not sent again, so its position still holds.
+ */
+export async function clearPositions(
+  ddb: DynamoDBDocumentClient,
+  table: string | undefined,
+  args: ReplayArgs,
+): Promise<number> {
+  if (!args.reset || args.dryRun) return 0
+  if (!table) throw new Error('WOS_LEDGER_TABLE is not set (needed for --reset)')
+  if (args.since !== undefined) return 0
+  const tripIds =
+    args.trip !== undefined ? [args.trip] : (await readTripStates(ddb, table)).map(({ tripId }) => tripId)
+  for (const tripId of tripIds) await clearTripPositions(ddb, table, tripId)
+  console.log(`cleared the chain positions of ${tripIds.length} trips`)
+  return tripIds.length
+}
+
 /** Records the tombstone of each `trip_delete`. Returns how many trips are deleted. */
 export async function recordTombstones(store: TripTombstoneStore, tripDeletes: Envelope[]): Promise<number> {
   for (const env of tripDeletes) await store.record(env.tripId!, env.createdAt)
@@ -152,12 +179,21 @@ export async function prepareLedger(
     )
   }
   console.log(`cleared graphedAt on ${envelopes.length} ledger rows (writer will reprocess)`)
+}
 
-  // With --since the earlier part of a trip is not sent again, so its position still holds.
-  if (args.since !== undefined) return
-  const tripIds = new Set(envelopes.flatMap((env) => (env.tripId === null ? [] : [env.tripId])))
-  for (const tripId of tripIds) await clearTripPositions(ddb, table, tripId)
-  console.log(`cleared the chain positions of ${tripIds.size} trips`)
+/** The envelopes in scope, and every `trip_delete` of the archive. */
+async function readArchive(
+  s3: S3Client,
+  bucket: string,
+  scope: ReplayScope,
+): Promise<{ scoped: Envelope[]; tripDeletes: Envelope[] }> {
+  const scoped: Envelope[] = []
+  const tripDeletes: Envelope[] = []
+  for await (const envelope of listArchivedEnvelopes(s3, bucket)) {
+    if (envelope.type === 'trip_delete') tripDeletes.push(envelope)
+    if (inScope(envelope, scope)) scoped.push(envelope)
+  }
+  return { scoped, tripDeletes }
 }
 
 async function* listArchivedEnvelopes(s3: S3Client, bucket: string): AsyncGenerator<Envelope> {
@@ -181,13 +217,17 @@ export async function replay(argv: string[]): Promise<void> {
   const bucket = process.env.WOS_ARCHIVE_BUCKET
   if (!bucket) throw new Error('WOS_ARCHIVE_BUCKET is not set')
   const s3 = new S3Client({})
+  const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  const table = process.env.WOS_LEDGER_TABLE
 
-  const scoped: Envelope[] = []
-  const tripDeletes: Envelope[] = []
-  for await (const envelope of listArchivedEnvelopes(s3, bucket)) {
-    if (envelope.type === 'trip_delete') tripDeletes.push(envelope)
-    if (inScope(envelope, args)) scoped.push(envelope)
-  }
+  const cleared = await clearPositions(ddb, table, args)
+  const { scoped, tripDeletes } = await readArchive(s3, bucket, args).catch((err: Error) => {
+    if (cleared === 0) throw err
+    throw new Error(
+      `${err.message}\nNothing was sent, and the chain positions of ${cleared} trips are cleared: run the replay again, or the next event of a trip is not linked to its earlier ones`,
+      { cause: err },
+    )
+  })
   const { send, leftOut } = withoutDeletedTrips(scoped, tripDeletes)
   const ordered = sortForReplay(send)
   console.log(`replay scope: ${ordered.length} envelopes${args.trip ? ` (trip ${args.trip})` : ''}`)
@@ -200,8 +240,7 @@ export async function replay(argv: string[]): Promise<void> {
     return
   }
 
-  const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
-  await prepareLedger(ddb, process.env.WOS_LEDGER_TABLE, ordered, args, tripDeletes)
+  await prepareLedger(ddb, table, ordered, args, tripDeletes)
 
   const kafka = createKafka(kafkaConfigFromEnv())
   const producer = kafka.producer({ idempotent: true, maxInFlightRequests: 5 })

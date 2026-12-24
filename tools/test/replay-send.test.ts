@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
+import { DynamoDBDocumentClient, GetCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { REPLAY_HEADER, type Envelope } from '@wos/shared'
 import { replay } from '../src/replay.js'
 
@@ -16,6 +17,7 @@ vi.mock('@wos/shared', async (importOriginal) => ({
 }))
 
 const s3Mock = mockClient(S3Client)
+const ddbMock = mockClient(DynamoDBDocumentClient)
 
 const archived: Envelope = {
   schema: 1,
@@ -46,6 +48,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
+  producer.send.mockClear()
 })
 
 describe('replay', () => {
@@ -62,5 +65,70 @@ describe('replay', () => {
       }),
     )
     expect(producer.disconnect).toHaveBeenCalled()
+  })
+
+  describe('with --reset', () => {
+    let steps: string[]
+    beforeEach(() => {
+      vi.stubEnv('WOS_LEDGER_TABLE', 'ledger')
+      steps = []
+      const step = (name: string) => steps.push(name)
+      ddbMock.reset()
+      ddbMock.on(ScanCommand).resolves({
+        Items: ['trip-1', 'trip-2'].map((tripId) => ({ pk: `TRIP#${tripId}`, sk: 'STATE', tripId })),
+      })
+      ddbMock.on(GetCommand).callsFake(({ Key }) => ({ Item: { ...Key, lastEventId: 'e' } }))
+      ddbMock.on(UpdateCommand).callsFake(({ Key, UpdateExpression }) => {
+        step(UpdateExpression === 'REMOVE graphedAt' ? `mark of ${Key.pk}` : `positions of ${Key.pk}`)
+      })
+      const page = { Contents: [{ Key: `events/2026/06/03/${archived.eventId}/event.json` }] }
+      s3Mock.on(ListObjectsV2Command).callsFake(() => {
+        step('archive')
+        return page
+      })
+      producer.send.mockImplementation(async () => {
+        step('send')
+        return []
+      })
+    })
+
+    it('clears the positions of every trip in the ledger before it reads the archive', async () => {
+      await replay(['--reset'])
+      expect(steps).toEqual([
+        'positions of TRIP#trip-1',
+        'positions of TRIP#trip-2',
+        'archive',
+        `mark of EV#${archived.eventId}`,
+        'send',
+      ])
+    })
+
+    it('and with --trip those of that trip alone', async () => {
+      await replay(['--reset', '--trip', 'trip-1'])
+      expect(steps).toEqual(['positions of TRIP#trip-1', 'archive', `mark of EV#${archived.eventId}`, 'send'])
+      expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(0)
+    })
+
+    it('keeps the positions with --since, because earlier events are not sent again', async () => {
+      await replay(['--reset', '--since', '2026-01-01'])
+      expect(steps).toEqual(['archive', `mark of EV#${archived.eventId}`, 'send'])
+    })
+
+    it('changes nothing in a dry run', async () => {
+      await replay(['--reset', '--dry-run'])
+      expect(steps).toEqual(['archive'])
+    })
+
+    it('says that the replay has to run again when the archive cannot be read', async () => {
+      s3Mock.on(ListObjectsV2Command).rejects(new Error('no connection'))
+      await expect(replay(['--reset'])).rejects.toThrow(/no connection.*run the replay again/s)
+      expect(producer.send).not.toHaveBeenCalled()
+    })
+
+    it('needs the ledger table, and says so before it reads the archive', async () => {
+      vi.stubEnv('WOS_LEDGER_TABLE', '')
+      await expect(replay(['--reset'])).rejects.toThrow('WOS_LEDGER_TABLE')
+      expect(steps).toEqual([])
+    })
   })
 })

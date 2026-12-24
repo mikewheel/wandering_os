@@ -250,7 +250,7 @@ just replay --trip <id> --reset
 
 [tools/src/replay.ts](../../tools/src/replay.ts) reads envelopes from the archive, sorts them by `seq` and produces them to `wos.events.v1` again.
 
-- `--reset` removes `graphedAt` from the events in scope, and the chain pointers and counts of their trips. Without it the writer skips events it has already graphed.
+- `--reset` removes the chain pointers and counts of the trips in scope, then reads the archive, then removes `graphedAt` from the events in scope. Without it the writer skips events it has already graphed. The reading takes minutes: an event that arrives meanwhile sets the pointers again, so the event after it is linked to it, although the replay does not send it.
 - The writer stores a trip's hold (PRD §9.3) from the replayed `trip_start` and its `endedAt` from the replayed `trip_end`, so a replay rebuilds both. A release of the hold (`holdReleasedAt`) exists only in the ledger, like `visibility`, and `--reset` keeps all three.
 - The result is the same whether the database is empty or still holds the trip. With the trip still there, its late fixes are written one at a time, so a long backlog takes longer.
 - An event that arrives while a replay into a kept graph runs can leave an edge too many in `NEXT`, `TRACK` or `FIRST`, and the trip's distance then counts a stretch of the route twice. Another replay removes it.

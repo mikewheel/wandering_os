@@ -6,6 +6,7 @@ import {
   deliverInBatches,
   dockerUp,
   eid,
+  forgetPositions,
   makeEnvelope,
   readGraph,
   resetForReplay,
@@ -309,6 +310,20 @@ describe.skipIf(!dockerUp && !external)('runs of location fixes', () => {
       const { processed } = await deliverInBatches(ports, [again!, ...added], 3)
       expect(runsOf(processed)).toEqual([3])
       expect(await readAll(ports)).toEqual(want)
+    })
+
+    it('a fix that arrives while the replay reads the archive, and is not sent again', async () => {
+      const events = received([start, fix(1, 1), fix(2, 10), fix(3, 20), fix(4, 30)])
+      const [kept, arrived, next] = [events.slice(0, 3), events[3]!, events[4]!]
+      const want = await oneByOne(events)
+      const ports = await emptyTrip()
+      await deliverInBatches(ports, kept, 1)
+      await forgetPositions(ports, TRIP)
+      await deliverInBatches(ports, [arrived], 1)
+      for (const { eventId } of kept) ports.ledger.graphed.delete(eventId)
+      await deliverInBatches(ports, [...kept, next], 1)
+      expect(await readGraph(h.graph, TRIP)).toEqual(want.graph)
+      expect(await ports.ledger.getTripState(TRIP)).toEqual(want.state)
     })
 
     it.each<[string, Envelope, Envelope]>([
