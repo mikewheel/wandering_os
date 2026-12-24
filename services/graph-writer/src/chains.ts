@@ -42,11 +42,11 @@ export interface TripPointers {
  * event when it is before the present one. In a trip without pointers it is
  * both the first event and the last.
  *
- * The last event itself, sent again, does not move `lastEventId`, and is
- * spliced in like a late one, because its links can be missing. On a replay
- * into a kept graph, a move or a delete takes the pointers from the graph
- * (revise.ts), and they can name an event that the replay has yet to send and
- * that is not linked to what has arrived meanwhile.
+ * An event that a pointer names already does not move it when it is sent
+ * again, and is spliced in like a late one, because its links can be missing.
+ * On a replay into a kept graph, a move or a delete takes the pointers from the
+ * graph (revise.ts), and they can name an event that the replay has yet to send
+ * and that is not linked to what has arrived meanwhile.
  */
 export function movedPointers(pointers: TripPointers, node: ChainNode): TripPointers {
   const { eventId, t, seq, geo } = node
@@ -63,6 +63,7 @@ export function movedPointers(pointers: TripPointers, node: ChainNode): TripPoin
   }
   if (
     geo &&
+    eventId !== pointers.lastGeoEventId &&
     (pointers.lastGeoEventT === undefined ||
       t > pointers.lastGeoEventT ||
       (t === pointers.lastGeoEventT && seq >= (pointers.lastGeoEventSeq ?? '')))
@@ -84,6 +85,16 @@ export function movedPointers(pointers: TripPointers, node: ChainNode): TripPoin
   }
   return moved
 }
+
+/**
+ * Whether an event that moves these pointers goes to the end of its trip: after
+ * the last event, and after the last located one when it has coordinates. The
+ * last located event is later than the last event when `just replay --reset`
+ * cleared the pointers while a late event was being stored, which then moved
+ * the one and not the other.
+ */
+export const isAtEnd = (node: ChainNode, moved: TripPointers): boolean =>
+  moved.lastEventId !== undefined && (!node.geo || moved.lastGeoEventId !== undefined)
 
 /**
  * Append an event at the end of its trip: `NEXT` from the last event, and

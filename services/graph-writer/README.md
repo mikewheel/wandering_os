@@ -52,7 +52,7 @@ Stays get `INCLUDES` and `ON` edges only. A stay node carries `t` at its start a
 
 Events are ordered by `t`, the device's `createdAt` in epoch milliseconds, or the time an edit gave the event. Ties break on `seq`, the receipt id.
 
-**Fast path.** The ledger remembers each trip's last event, last located event and first event. When a new event is at or after the last one, the writer adds one `NEXT` edge, and one `TRACK` edge if it has coordinates.
+**Fast path.** The ledger remembers each trip's last event, last located event and first event. When a new event is at or after the last one, the writer adds one `NEXT` edge, and one `TRACK` edge if it has coordinates. It also deletes an edge that leads from the last event past the new one. Only a kept graph has such an edge, when an event arrived after a replay that ended part way. An event with coordinates that is before the last located one is spliced in: that one can be later than the last event when a replay cleared the pointers while a late event was being stored.
 
 **Splice.** Late uploads and imports land earlier in the trip. [src/chains.ts](src/chains.ts) then:
 
@@ -252,10 +252,12 @@ just replay --trip <id> --reset
 
 [tools/src/replay.ts](../../tools/src/replay.ts) reads envelopes from the archive, sorts them by `seq` and produces them to `wos.events.v1` again.
 
-- `--reset` removes the chain pointers and counts of the trips in scope, then reads the archive, then removes `graphedAt` from the events in scope. Without it the writer skips events it has already graphed. The reading takes minutes: an event that arrives meanwhile sets the pointers again, so the event after it is linked to it, although the replay does not send it.
+- `--reset` removes the chain pointers and counts of the trips in scope, then reads the archive, then removes `graphedAt` from the events in scope. Without it the writer skips events it has already graphed. The reading takes minutes: an event that arrives meanwhile sets the pointers again, so the event after it is linked to it, even when the replay does not send it.
 - The writer stores a trip's hold (PRD §9.3) from the replayed `trip_start` and its `endedAt` from the replayed `trip_end`, so a replay rebuilds both. A release of the hold (`holdReleasedAt`) exists only in the ledger, like `visibility`, and `--reset` keeps all three.
 - The result is the same whether the database is empty or still holds the trip. With the trip still there, its late fixes are written one at a time, so a long backlog takes longer.
-- An event that arrives while a replay into a kept graph runs can leave an edge too many in `NEXT`, `TRACK` or `FIRST`, and the trip's distance then counts a stretch of the route twice. Another replay removes it.
+- During a live trip a replay is slow. Once an event has arrived after the clearing, everything the replay sends of its trip counts as late and is written alone, about 0.4 s per event on AuraDB: half an hour for 5,000 fixes instead of two minutes. The trip's new events wait behind them.
+- An event that arrives while a replay runs, or after one that ended part way, can leave a wrong or a missing edge in `NEXT` or `TRACK`, and the trip's distance is then off by a stretch of the route. Another replay with `--reset` repairs it.
+- The counts (`count_…`) are approximate after a replay during a trip: an event that arrives after the clearing and is sent again counts twice. Nothing reads them.
 - Every consumer sees the replayed events. The archiver and live-publisher rewrite identical files. With `--reset`, `@bot` events queue their jobs again and the responder converges on the same reply.
 - Edits come back with their events: the replay records the archived edits and deletes in the ledger first, so each event is written at its edited time and place.
 - Stays come from Flink and are absent from the archive. Run the Flink job during the replay to regenerate them.

@@ -25,6 +25,7 @@ import { anchorNode } from './anchors.js'
 import {
   appendNode,
   findNeighbors,
+  isAtEnd,
   movedPointers,
   spliceNodes,
   takeFirst,
@@ -212,7 +213,7 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
   const day = localDayOf(env.createdAt, env.tzOffsetMin, state.tz)
   const node = chainNodeOf(env)
   const moved = movedPointers(state, node)
-  const fastPath = moved.lastEventId !== undefined
+  const fastPath = isAtEnd(node, moved)
 
   await ports.graph.transaction(async (run) => {
     // Splice needs its temporal neighbors BEFORE the new node exists (§6.2).

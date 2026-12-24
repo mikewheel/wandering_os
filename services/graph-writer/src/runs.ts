@@ -4,6 +4,7 @@ import {
   appendNode,
   fileUnderDay,
   findNeighbors,
+  isAtEnd,
   liesBetween,
   movedPointers,
   placeDay,
@@ -110,8 +111,8 @@ async function lookUp(env: Envelope, ports: WriterPorts): Promise<KnownFix> {
   return { env, graphed, revised: revision !== undefined }
 }
 
-/** Whether the fix lies before the trip's last event, or is that event, sent again. */
-const isLate = ({ moved }: RunStep): boolean => moved.lastEventId === undefined
+/** Whether the fix lies before the end of the trip, or is the last event, sent again. */
+const isLate = ({ node, moved }: RunStep): boolean => !isAtEnd(node, moved)
 
 /** The pointers that the fixes move, taken together. */
 const movedBy = (steps: RunStep[]): TripPointers =>
