@@ -67,26 +67,49 @@ describe('replay', () => {
     expect(producer.disconnect).toHaveBeenCalled()
   })
 
+  it('names the archived event that fails validation', async () => {
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: { transformToString: async () => JSON.stringify({ ...archived, type: 'hologram' }) },
+    } as never)
+    await expect(replay([])).rejects.toThrow(`events/2026/06/03/${archived.eventId}/event.json`)
+    expect(producer.send).not.toHaveBeenCalled()
+  })
+
+  it('needs the Kafka brokers, except in a dry run', async () => {
+    vi.stubEnv('WOS_KAFKA_BROKERS', '')
+    await expect(replay([])).rejects.toThrow('WOS_KAFKA_BROKERS')
+    expect(s3Mock.commandCalls(ListObjectsV2Command)).toHaveLength(0)
+    await replay(['--dry-run'])
+    expect(s3Mock.commandCalls(ListObjectsV2Command)).toHaveLength(1)
+  })
+
   describe('with --reset', () => {
     let steps: string[]
+    let failing: string | undefined
     beforeEach(() => {
       vi.stubEnv('WOS_LEDGER_TABLE', 'ledger')
       steps = []
+      failing = undefined
       const step = (name: string) => steps.push(name)
       ddbMock.reset()
       ddbMock.on(ScanCommand).resolves({
         Items: ['trip-1', 'trip-2'].map((tripId) => ({ pk: `TRIP#${tripId}`, sk: 'STATE', tripId })),
       })
       ddbMock.on(GetCommand).callsFake(({ Key }) => ({ Item: { ...Key, lastEventId: 'e' } }))
-      ddbMock.on(UpdateCommand).callsFake(({ Key, UpdateExpression }) => {
-        step(UpdateExpression === 'REMOVE graphedAt' ? `mark of ${Key.pk}` : `positions of ${Key.pk}`)
+      ddbMock.on(UpdateCommand).callsFake(async ({ Key, UpdateExpression }) => {
+        await new Promise(setImmediate)
+        const name = UpdateExpression === 'REMOVE graphedAt' ? `mark of ${Key.pk}` : `positions of ${Key.pk}`
+        if (name === failing) throw new Error('no connection')
+        step(name)
       })
       const page = { Contents: [{ Key: `events/2026/06/03/${archived.eventId}/event.json` }] }
       s3Mock.on(ListObjectsV2Command).callsFake(() => {
+        if (failing === 'archive') throw new Error('no connection')
         step('archive')
         return page
       })
       producer.send.mockImplementation(async () => {
+        if (failing === 'send') throw new Error('no connection')
         step('send')
         return []
       })
@@ -119,15 +142,33 @@ describe('replay', () => {
       expect(steps).toEqual(['archive'])
     })
 
-    it('says that the replay has to run again when the archive cannot be read', async () => {
-      s3Mock.on(ListObjectsV2Command).rejects(new Error('no connection'))
-      await expect(replay(['--reset'])).rejects.toThrow(/no connection.*run the replay again/s)
-      expect(producer.send).not.toHaveBeenCalled()
+    it.each(['positions of TRIP#trip-2', 'archive', `mark of EV#${archived.eventId}`, 'send'])(
+      'says that the replay has to run again when it stops at: %s',
+      async (step) => {
+        failing = step
+        await expect(replay(['--reset'])).rejects.toThrow(/^no connection\n.*run the replay again/s)
+        expect(steps[0]).toBe('positions of TRIP#trip-1')
+        expect(steps).not.toContain(step)
+      },
+    )
+
+    it.each([
+      ['without --reset', []],
+      ['with --since', ['--reset', '--since', '2026-01-01']],
+      ['in a dry run', ['--reset', '--dry-run']],
+    ])('gives the bare error %s, because every position is still there', async (_, argv) => {
+      failing = 'archive'
+      await expect(replay(argv)).rejects.toThrow(/^no connection$/)
+      expect(steps).toEqual([])
     })
 
-    it('needs the ledger table, and says so before it reads the archive', async () => {
-      vi.stubEnv('WOS_LEDGER_TABLE', '')
-      await expect(replay(['--reset'])).rejects.toThrow('WOS_LEDGER_TABLE')
+    it.each([
+      ['WOS_LEDGER_TABLE', ['--reset']],
+      ['WOS_LEDGER_TABLE', ['--reset', '--since', '2026-01-01']],
+      ['WOS_KAFKA_BROKERS', ['--reset']],
+    ])('needs %s, and says so before it reads or changes anything: %j', async (name, argv) => {
+      vi.stubEnv(name, '')
+      await expect(replay(argv)).rejects.toThrow(new RegExp(`^${name} is not set.*$`))
       expect(steps).toEqual([])
     })
   })
