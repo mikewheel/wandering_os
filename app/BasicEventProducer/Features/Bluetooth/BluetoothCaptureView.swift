@@ -93,19 +93,23 @@ struct BluetoothCaptureView: View {
 
     private func send() {
         let data = bluetooth.capturedData()
-        let event = store.create(
-            type: .bluetooth,
-            metadata: [
-                "peripheral": .string(bluetooth.connectedName ?? "Unknown"),
-                "packetCount": .int(bluetooth.packetCount),
-                "byteCount": .int(bluetooth.capturedByteCount),
-                "characteristics": .array(bluetooth.subscribedCharacteristics.map { .string($0) }),
-            ],
-            trip: .capture(openedDuring: openedTrip),
-            blob: (data, "application/octet-stream", "bin")
-        )
-        producer.submit(event)
-        bluetooth.resetCapture()
-        dismiss()
+        do {
+            let event = try store.create(
+                type: .bluetooth,
+                metadata: [
+                    "peripheral": .string(bluetooth.connectedName ?? "Unknown"),
+                    "packetCount": .int(bluetooth.packetCount),
+                    "byteCount": .int(bluetooth.capturedByteCount),
+                    "characteristics": .array(bluetooth.subscribedCharacteristics.map { .string($0) }),
+                ],
+                trip: .capture(openedDuring: openedTrip),
+                blob: (data, "application/octet-stream", "bin")
+            )
+            producer.submit(event)
+            bluetooth.resetCapture()
+            dismiss()
+        } catch {
+            bluetooth.lastError = error.localizedDescription
+        }
     }
 }

@@ -190,18 +190,22 @@ struct AudioCaptureView: View {
             metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
         }
 
-        let event = store.create(
-            type: .audio,
-            fileURL: url,
-            mimeType: "audio/mp4",
-            createdAt: plan?.createdAt ?? Date(),
-            text: text.isEmpty ? nil : text,
-            metadata: metadata,
-            tzOffsetMin: plan?.tzOffsetMin,
-            trip: plan.map { .fixed($0.trip?.id) } ?? .capture(openedDuring: openedTrip)
-        )
-        producer.submit(event)
-        if event.hasBlob { recorder.discard() }   // the event has a copy
-        dismiss()
+        do {
+            let event = try store.create(
+                type: .audio,
+                fileURL: url,
+                mimeType: "audio/mp4",
+                createdAt: plan?.createdAt ?? Date(),
+                text: text.isEmpty ? nil : text,
+                metadata: metadata,
+                tzOffsetMin: plan?.tzOffsetMin,
+                trip: plan.map { .fixed($0.trip?.id) } ?? .capture(openedDuring: openedTrip)
+            )
+            producer.submit(event)
+            recorder.discard()   // the event has a copy
+            dismiss()
+        } catch {
+            recorder.lastError = error.localizedDescription
+        }
     }
 }
