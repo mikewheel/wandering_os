@@ -27,26 +27,26 @@ Open work in priority order: sections first, then items within each section. Eac
    - stay at the Mac for this first build. Xcode registers the app with HealthKit in your Apple account and makes its signing profile. If that fails, the phone keeps the app it has;
    - in the app, turn on Settings → Apple Watch workouts and "Include routes", and allow access to Health.
 
-   Then try the following on trips named `test-…` with "Publish while live" off, and delete the trips afterwards. Finished when each row has been seen. The pull requests give the steps in full.
+   Then go through the table from top to bottom with one trip named `test-…`. Finished when each row has been seen. The pull requests give the steps in full. Walk outside your privacy zones: inside a zone without a decoy the app records nothing.
 
    | Try | You should see | Pull request |
    |---|---|---|
    | Open Settings → Privacy zones | No orange warning. If there is one: sync, check the list, tap its button and switch tracking on again | 179 |
-   | Swipe the app closed while it tracks a trip, and open it again | "Track location" is on and the fixes count from zero. After a pause and a swipe, tracking stays off until you resume | 167 |
-   | With auto-send off, walk a minute, save a note, walk another minute | Two "Location stream" rows in the Outbox. A swipe on one deletes only its own fixes | 185 |
-   | Start a voice memo, lock the phone, talk for half a minute, unlock, stop | All of it is there. When a timer rings during a memo, the screen shows "Recorded" and Send works | 185 |
-   | Send a 20-second video | "Preparing video…", then the upload in the Outbox, then the clip on its trip page. Note how long "Preparing video…" took | 123 |
-   | Change a note's text, time and place on the website, then open the note in the Outbox | The new values | 170 |
-   | Move a note to another time and a photo to another place, also to a spot inside a privacy zone | The page follows. The map refuses the spot in the zone | 137 |
-   | In airplane mode, edit a sent note and write a new one, then go online | Both go out by themselves | 172 |
-   | End a trip and delete it from its menu in the Outbox | It leaves the Outbox, its page is gone, and the homepage no longer lists it | 153 |
-   | Start a trip with "Publish while live" off, and release it on the website | HELD on the homepage and no page. After the release, the Blog tab opens the page with LIVE. A trip that you do not release publishes when it ends | 118, 140 |
    | Draw a zone and give it a decoy | The six checks of the zone editor | 113 |
-   | Record a short outdoor walk with the Apple Watch during a trip | One card on the trip, and its route on the line where the phone has no fixes of its own | 121 |
+   | Turn "Publish while live" off, start the trip, and turn the switch on again for the next one | HELD on the homepage in the Blog tab, and no page for the trip. A held trip publishes when it ends or when you release it | 118 |
+   | Turn on "Track location", swipe the app closed, and open it again | "Track location" is on and the fixes count from zero. After a pause and a swipe, tracking stays off until you resume | 167 |
+   | Turn auto-send off and leave tracking on. Walk a minute, save a note, walk another minute, then turn auto-send on again | Two "Location stream" rows in the Outbox. A swipe on one deletes only its own fixes | 185 |
+   | Start a voice memo, lock the phone, talk for half a minute, unlock, stop | "Transcribe on device" gives all the words. When a timer rings during a memo, the screen shows "Recorded" and Send works | 185 |
+   | In airplane mode, edit a sent note and write a new one, then go online | Both go out by themselves | 172 |
+   | Release the trip: on the homepage in the Blog tab, open "Hidden and held trips" and press Re-publish | The Blog tab opens the trip's page with LIVE. Anyone can see the page from now until you delete the trip | 140 |
+   | Send a 20-second video | "Preparing video…", then the upload in the Outbox, then the clip on the trip's page. Note how long "Preparing video…" took | 123 |
+   | Change a note's text, time and place on the website, then open the note in the Outbox | The new values | 170 |
+   | In the Outbox, move a note to another time and a photo to another place | The page follows. Inside a zone without a decoy, "Use this place" stays gray. Inside a zone with one, the app says that the page will show the decoy, and the page does | 137 |
+   | Record a short outdoor walk with the Apple Watch | One card on the trip, and its route on the line where the phone has no fixes of its own | 121 |
+   | End the trip and delete it from its menu in the Outbox | It leaves the Outbox, its page is gone, and the homepage no longer lists it | 153 |
 
-2. **Try the new behavior in production** · You. On the morning of the trip, open https://api.travel.michaelwheeler.ai/v1/health: it should say `"graph":true` with a `checkedAt` of the last half hour. Then run `just live-up`, start the trip and check that:
-   - a stay and live statistics appear while Flink runs (stop it afterwards with `just live-down`);
-   - a note sent outside a trip appears under "Stray Captures" within a minute;
+2. **Try the new behavior in production** · You. On the morning of the trip, open https://api.travel.michaelwheeler.ai/v1/health: it should say `"graph":true` with a `checkedAt` of the last half hour. Send a note before you start the trip: a minute later, after a reload, the homepage lists it under "Stray captures". Look in Settings that "Auto-send on capture" and "Publish while live" are on. Then run `just live-up`, start the trip and check that:
+   - a stay of ten minutes or more appears about five minutes after you have moved on by 150 metres (stop Flink afterwards with `just live-down`);
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working, both from the phone and from the website's owner mode;
    - on the website in the Blog tab, the edit dialog stays above the keyboard and the tab bar, and a pull inside an open dialog does not reload the page;
    - a trip can be paused and resumed;
@@ -123,6 +123,24 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Look and feel
 
 1. **Polish the UI** · Decide. Candidates and where the code is: [UI_POLISH.md](docs/plans/UI_POLISH.md).
+2. **The pace of a live trip** · Decide. While the stream job runs, it works out a live trip's pace every minute, and nobody sees it. Finished when the trip page shows the pace, or the job no longer computes it.
+
+   Background:
+   - **The stream job** (Flink) runs between `just live-up` and `just live-down`, for about $5.30 a day. It finds stays, which the trip page shows, and writes distance, number of events and pace to the trip's `live.json`.
+   - **The trip page** shows distance, days and events. It takes them from `data.json`, which is rebuilt within a minute of each event, with or without the stream job.
+
+   Options:
+   1. **Show the pace on a live page.**
+      - Pros: friends see whether you are walking, riding or resting.
+      - Cons: one more figure in the header, empty whenever you rest or the job is off.
+   2. **Take the statistics out of the job and of `live.json`.**
+      - Pros: less code in the job, the live-publisher and the schemas.
+      - Cons: the job loses its second lesson in stream processing (PRD §11.1).
+   3. **Leave it.**
+      - Pros: nothing to build.
+      - Cons: a figure that is computed, tested and never seen.
+
+   Recommended: option 1, because the figure already reaches the page's files and the header has room for it on a live trip.
 
 ## Claude and MCP
 
