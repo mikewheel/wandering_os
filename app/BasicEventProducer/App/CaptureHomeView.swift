@@ -32,9 +32,7 @@ struct CaptureHomeView: View {
 
                 Section("Audio") {
                     NavigationLink {
-                        // The list does not appear again when this screen closes.
                         AudioCaptureView(recorder: AudioRecorder(microphone: microphone, memos: memos))
-                            .onDisappear(perform: lookForMemo)
                     } label: {
                         CaptureRow(type: .audio, subtitle: hasUnsentMemo ? "A memo has not been sent"
                                                                          : "Voice memo + optional transcript")
@@ -65,11 +63,10 @@ struct CaptureHomeView: View {
                 }
             }
             .navigationTitle("Capture")
-            .onAppear(perform: lookForMemo)
+            // Also when a capture screen closes.
+            .onAppear { hasUnsentMemo = memos.all.contains { $0.duration != nil } }
         }
     }
-
-    private func lookForMemo() { hasUnsentMemo = memos.last?.duration != nil }
 }
 
 /// A standard row for a capture modality.

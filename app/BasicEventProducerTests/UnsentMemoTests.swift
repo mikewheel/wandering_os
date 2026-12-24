@@ -55,6 +55,13 @@ final class UnsentMemoTests: XCTestCase {
         try writeSilence(2.5, to: url)
     }
 
+    /// Leaves what is on the phone when iOS ends the app during a recording.
+    private func leaveCutOffRecording(from takenAt: Date) throws {
+        let url = memos.newFile()
+        try memos.note(MediaOrigin(takenAt: takenAt, tzOffsetMin: 540), for: url)
+        try Data("cut off".utf8).write(to: url)
+    }
+
     /// Waits up to five seconds.
     private func wait(until done: () -> Bool) async throws {
         let end = Date() + 5
@@ -89,6 +96,7 @@ final class UnsentMemoTests: XCTestCase {
     func testTheNextVisitCanHaveTheSameRecorder() async throws {
         let recorder = visit()
         await recorder.start(at: kyoto)
+        let started = Date()
         let spy = try XCTUnwrap(silence.recorders.last)
         recorder.restore()
         XCTAssertTrue(recorder.isRecording, "the recording goes on")
@@ -102,6 +110,7 @@ final class UnsentMemoTests: XCTestCase {
         XCTAssertEqual(recorder.recordedURL, spy.url)
         XCTAssertEqual(recorder.recordedDuration, 2.5, accuracy: 0.1)
         XCTAssertEqual(recorder.origin?.place, kyoto)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(recorder.origin?.takenAt), started)
         XCTAssertNil(recorder.lastError)
 
         recorder.discard()
@@ -150,14 +159,32 @@ final class UnsentMemoTests: XCTestCase {
         let cutOff = try XCTUnwrap(silence.recorders.last).url
         let whole = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: whole) }
-        try writeSilence(1, to: whole) { try FileManager.default.copyItem(at: whole, to: cutOff) }
+        try writeSilence(1, to: whole) { try Data(contentsOf: whole).write(to: cutOff) }
 
         let next = visit()
         XCTAssertNil(next.recordedURL)
-        XCTAssertEqual(next.lastError, "The app closed during the last recording, so that memo is lost.")
+        XCTAssertEqual(next.lastError, "The last recording could not be saved.")
         XCTAssertEqual(memos.files, [])
         XCTAssertNil(visit().lastError, "it is said once")
         recorder.stop()
+    }
+
+    /// iOS ended the app just as a recording began that was to replace the memo.
+    func testACutOffRecordingLeavesTheMemoBeforeIt() async throws {
+        let now = Date()
+        try leaveMemo(from: now - 3_600)
+        try leaveCutOffRecording(from: now - 60)
+        try await host.show(CaptureHomeView(memos: memos))
+        try await host.scroll(to: audio)
+        let saysSo = await host.says("A memo has not been sent")
+        XCTAssertTrue(saysSo)
+
+        let recorder = visit()
+        XCTAssertEqual(try XCTUnwrap(recorder.origin?.takenAt).timeIntervalSince(now), -3_600, accuracy: 0.001)
+        XCTAssertEqual(recorder.summary, "Recorded 00:02")
+        XCTAssertEqual(recorder.lastError, "The last recording could not be saved.")
+        XCTAssertEqual(memos.files.count, 2, "the memo and its note")
+        XCTAssertNil(visit().lastError)
     }
 
     func testAFileThatCouldNotBeClosedIsNotKept() async throws {
@@ -182,6 +209,25 @@ final class UnsentMemoTests: XCTestCase {
         XCTAssertFalse(recorder.wasInterrupted)
     }
 
+    func testTheNewestMemoIsOffered() throws {
+        let now = Date()
+        for age in [3_600.0, 7_200, 5_400] { try leaveMemo(from: now - age) }
+        XCTAssertEqual(try XCTUnwrap(visit().origin?.takenAt).timeIntervalSince(now), -3_600, accuracy: 0.001)
+    }
+
+    /// iOS can empty the temporary folder while the app is closed.
+    func testMemosLieWhereIOSLeavesThem() {
+        XCTAssertEqual(UnsentMemos.shared.directory.deletingLastPathComponent().path, URL.applicationSupportDirectory.path)
+    }
+
+    /// A fix without an altitude says 0.
+    func testAPlaceWithoutAnAltitude() {
+        host.location.latest = CLLocation(latitude: 35.0116, longitude: 135.7681)
+        let place = CaptureGeotagger.placeInHand(location: host.location, engine: host.engine, zones: host.zones)
+        XCTAssertNotNil(place)
+        XCTAssertNil(place?.altitude)
+    }
+
     // MARK: The Audio screen
 
     private let recordButton = IndexPath(item: 0, section: 0)
@@ -204,14 +250,14 @@ final class UnsentMemoTests: XCTestCase {
     /// The phone is somewhere else by now, on another trip.
     func testAnEarlierMemoIsSentAsItWasRecorded() async throws {
         let now = Date()
-        let past = host.fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now - 7_200)
+        let past = host.fixture.trips.startTrip(named: "Autumn", publishWhileLive: true, at: now - 7_200)
         host.fixture.trips.endTrip(at: now - 3_600)
         host.fixture.trips.startTrip(named: "Osaka", publishWhileLive: true, at: now - 1_800)
         host.location.latest = CLLocation(latitude: 34.7, longitude: 135.5)
         try leaveMemo(from: now - 5_400)
 
         try await openAudio()
-        let namesItsTrip = await host.says("Kyoto")
+        let namesItsTrip = await host.says("Autumn")
         XCTAssertTrue(namesItsTrip)
         let event = try await send()
         XCTAssertEqual(event.createdAt.timeIntervalSince(now), -5_400, accuracy: 0.001)
@@ -221,6 +267,18 @@ final class UnsentMemoTests: XCTestCase {
         XCTAssertEqual(event.metadata["altitude"], .double(50.5))
         XCTAssertNotNil(event.blobFilename)
         XCTAssertEqual(memos.files, [], "it would be offered again")
+    }
+
+    /// It would be published with the trip that is under way by now.
+    func testAnEarlierMemoFromBeforeTheTripStaysOutOfIt() async throws {
+        let now = Date()
+        host.fixture.trips.startTrip(named: "Osaka", publishWhileLive: true, at: now - 1_800)
+        try leaveMemo(from: now - 5_400)
+        try await openAudio()
+        let saysSo = await host.says("No trip")
+        XCTAssertTrue(saysSo)
+        let event = try await send()
+        XCTAssertNil(event.tripId)
     }
 
     func testAnEarlierMemoCanGoOutWithoutItsPlace() async throws {
@@ -257,25 +315,35 @@ final class UnsentMemoTests: XCTestCase {
         XCTAssertEqual(event.place, .nowhere)
     }
 
+    private func fix(age: TimeInterval) -> CLLocation {
+        CLLocation(coordinate: .init(latitude: 35.0116, longitude: 135.7681), altitude: 50.5, horizontalAccuracy: 8,
+                   verticalAccuracy: 5, timestamp: Date() - age)
+    }
+
+    /// Opens the Audio screen and presses Record.
+    private func openAndRecord() async throws -> AudioRecorder {
+        let recorder = newRecorder()
+        try await openAudio(recorder)
+        try await record(with: recorder)
+        return recorder
+    }
+
+    private func record(with recorder: AudioRecorder) async throws {
+        try await host.press(row: recordButton)
+        await host.settle(3) { recorder.isRecording }
+        XCTAssertTrue(recorder.isRecording)
+    }
+
     /// The screen takes the place that the phone has in hand as the recording
     /// starts, under the rules for every capture.
     func testTheRecordingKeepsWhereItWasMade() async throws {
         func recordedPlace() async throws -> MediaOrigin.Place? {
-            let recorder = newRecorder()
-            try await openAudio(recorder)
-            if !includesLocation { try await host.flip(switch: 0) }
-            try await host.press(row: recordButton)
-            await host.settle(10) { recorder.isRecording }
+            let recorder = try await openAndRecord()
             try writeSilence(1, to: try XCTUnwrap(silence.recorders.last).url)
             recorder.stop()
             let place = visit().origin?.place
             recorder.discard()
             return place
-        }
-        var includesLocation = true
-        func fix(age: TimeInterval) -> CLLocation {
-            CLLocation(coordinate: .init(latitude: 35.0116, longitude: 135.7681), altitude: 50.5, horizontalAccuracy: 8,
-                       verticalAccuracy: 5, timestamp: Date() - age)
         }
 
         host.location.latest = fix(age: 10)
@@ -287,15 +355,39 @@ final class UnsentMemoTests: XCTestCase {
         XCTAssertNil(old, "the phone can be elsewhere by now")
 
         host.location.latest = fix(age: 10)
-        includesLocation = false
-        let switchedOff = try await recordedPlace()
-        XCTAssertNil(switchedOff)
-
-        includesLocation = true
         host.zones.add(PrivacyZone(name: "Hotel", lat: kyoto.latitude, lon: kyoto.longitude, kind: .lodging))
         let hidden = try await recordedPlace()
         XCTAssertNil(hidden)
         XCTAssertFalse(host.location.hasPendingOneShot, "a recording does not wake the radio")
+    }
+
+    /// The next visit offers the memo with its place, or without, as "Include
+    /// Location" was left on the last one.
+    func testTheSwitchCountsAsItWasLeft() async throws {
+        func flip(_ when: String, to place: MediaOrigin.Place?) async throws {
+            try await host.flip(switch: 0)
+            await host.settle(3) { memos.all.first?.origin.place == place }
+            XCTAssertEqual(memos.all.first?.origin.place, place, when)
+        }
+        host.location.latest = fix(age: 10)
+        let recorder = newRecorder()
+        try await openAudio(recorder)
+        try await host.flip(switch: 0)
+        try await record(with: recorder)
+        XCTAssertEqual(memos.all.count, 1)
+        XCTAssertNil(memos.all.first?.origin.place, "off before the recording")
+        try await flip("on during the recording", to: kyoto)
+        try await flip("off during the recording", to: nil)
+        try writeSilence(1, to: try XCTUnwrap(silence.recorders.last).url)
+        recorder.stop()
+        try await flip("on after the recording", to: kyoto)
+
+        // The next visit, whose switch is on.
+        try await openAudio()
+        try await flip("off", to: nil)
+        try await flip("on again", to: kyoto)
+        try await flip("off again", to: nil)
+        XCTAssertNil(visit().origin?.place)
     }
 
     /// The memo is still one of this visit, and is saved with the place of Send.
@@ -336,6 +428,15 @@ final class UnsentMemoTests: XCTestCase {
     // MARK: The Capture tab
 
     private let audio = IndexPath(item: 0, section: 4)
+
+    /// The Audio screen says that it is lost.
+    func testTheCaptureTabIsSilentAboutAFileThatCannotBePlayed() async throws {
+        try leaveCutOffRecording(from: Date())
+        try await host.show(CaptureHomeView(memos: memos))
+        try await host.scroll(to: audio)
+        let isSilent = await host.says("Voice memo + optional transcript")
+        XCTAssertTrue(isSilent)
+    }
 
     func testTheCaptureTabSaysThatAMemoWaits() async throws {
         try await leaveMemo()

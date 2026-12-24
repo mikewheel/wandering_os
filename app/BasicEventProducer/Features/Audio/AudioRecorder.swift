@@ -26,6 +26,9 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
     @ObservationIgnored private let microphone: Microphone
     @ObservationIgnored private let memos: UnsentMemos
     @ObservationIgnored private var recorder: AVAudioRecorder?
+    /// When and where the running recording or the memo on hand was made. Its
+    /// note has no place while "Include Location" is off.
+    @ObservationIgnored private var made = MediaOrigin()
     @ObservationIgnored private(set) var timer: Timer?
     @ObservationIgnored private var endings: [AnyCancellable] = []
 
@@ -40,15 +43,27 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
         guard !isRecording else { return }
         reset()
         lastError = nil
-        guard let memo = memos.last else { return }
-        guard let duration = memo.duration else {
-            memos.remove(memo.url)
-            lastError = "The app closed during the last recording, so that memo is lost."
+        for memo in memos.all {
+            guard let duration = memo.duration else {
+                memos.remove(memo.url)
+                lastError = "The last recording could not be saved."
+                continue
+            }
+            recordedURL = memo.url
+            recordedDuration = duration
+            origin = memo.origin
+            made = memo.origin
             return
         }
-        recordedURL = memo.url
-        recordedDuration = duration
-        origin = memo.origin
+    }
+
+    /// Notes the place of the recording for a later visit, or leaves it out,
+    /// as "Include Location" is switched.
+    func keepPlace(_ isKept: Bool) {
+        guard let url = recorder?.url ?? recordedURL else { return }
+        var origin = made
+        if !isKept { origin.place = nil }
+        try? memos.note(origin, for: url)
     }
 
     /// Drops the memo on hand, which was sent or is not wanted.
@@ -67,14 +82,15 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
         }
         let url = memos.newFile()
         let now = Date()
+        let origin = MediaOrigin(takenAt: now, tzOffsetMin: EnvelopeBuilder.tzOffsetMinutes(at: now), place: place)
         do {
             try microphone.open()
-            try memos.note(MediaOrigin(takenAt: now, tzOffsetMin: EnvelopeBuilder.tzOffsetMinutes(at: now), place: place),
-                           for: url)
+            try memos.note(origin, for: url)
             let recorder = try microphone.recorder(url)
             recorder.delegate = self
             recorder.isMeteringEnabled = true
             if begin(recorder) {
+                made = origin
                 memos.keepOnly(url)
                 return
             }

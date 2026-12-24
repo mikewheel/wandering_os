@@ -9,7 +9,7 @@ struct UnsentMemos: Sendable {
         let url: URL
         let origin: MediaOrigin
         /// Nil when the file cannot be played: the app ended during the
-        /// recording, and nothing closed the file.
+        /// recording and nothing closed the file, or it holds no sound.
         let duration: TimeInterval?
     }
 
@@ -27,11 +27,12 @@ struct UnsentMemos: Sendable {
         try JSONEncoder().encode(origin).write(to: noteFile(of: url), options: .atomic)
     }
 
-    /// The newest memo.
-    var last: Memo? {
+    /// The newest first. There are two when the app ended just as a recording
+    /// began that was to replace the other.
+    var all: [Memo] {
         recordings
             .map { Memo(url: $0, origin: origin(of: $0), duration: Self.duration(of: $0)) }
-            .max { ($0.origin.takenAt ?? .distantPast) < ($1.origin.takenAt ?? .distantPast) }
+            .sorted { ($0.origin.takenAt ?? .distantPast) > ($1.origin.takenAt ?? .distantPast) }
     }
 
     func remove(_ url: URL) {

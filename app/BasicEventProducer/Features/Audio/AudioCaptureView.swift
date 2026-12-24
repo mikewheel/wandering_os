@@ -65,6 +65,12 @@ struct AudioCaptureView: View {
                 }
             }
 
+            if let error = recorder.lastError {
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+            }
+
             if recorder.recordedURL != nil {
                 Section("Transcript (on-device)") {
                     if Transcriber.isOnDeviceAvailable {
@@ -97,16 +103,11 @@ struct AudioCaptureView: View {
             } else if recorder.origin?.place != nil {
                 IncludeLocationSection(isOn: $includeLocation, footer: "Attaches the place of the recording.")
             }
-
-            if let error = recorder.lastError {
-                Section {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                }
-            }
         }
         // The screen closes once the memo is sent, and a recording begun
         // meanwhile would go on unseen.
         .disabled(isSending)
+        .onChange(of: includeLocation) { recorder.keepPlace(includeLocation) }
         .navigationTitle("Audio")
         .navigationBarTitleDisplayMode(.inline)
         // A tap on the Capture tab closes the screen as the back button does.
@@ -144,8 +145,8 @@ struct AudioCaptureView: View {
     private func record() async {
         isStarting = true
         defer { isStarting = false }
-        await recorder.start(at: includeLocation ? CaptureGeotagger.placeInHand(location: location, engine: engine,
-                                                                                zones: zoneStore) : nil)
+        await recorder.start(at: CaptureGeotagger.placeInHand(location: location, engine: engine, zones: zoneStore))
+        recorder.keepPlace(includeLocation)
         if recorder.isRecording { transcript = "" }
     }
 
@@ -179,6 +180,7 @@ struct AudioCaptureView: View {
         guard let url = recorder.recordedURL else { return }
         isSending = true
         defer { isSending = false }
+        recorder.lastError = nil
 
         let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         var metadata: [String: JSONValue] = ["durationSeconds": .double(recorder.recordedDuration)]
