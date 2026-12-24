@@ -135,7 +135,7 @@ final class PlacePickerStartTests: XCTestCase {
     }
 
     func testItStartsAtTheEventNearestInTimeThatHasAPlace() {
-        fixture.trips.startTrip(named: "Kyoto", at: start)
+        fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: start)
         _ = fix(at: 60, latitude: 35.001)
         _ = fix(at: 1_000, latitude: 35.002)
         _ = fixture.store.create(type: .note, createdAt: start + 1_150, text: "No place either")
@@ -146,7 +146,7 @@ final class PlacePickerStartTests: XCTestCase {
     }
 
     func testOnlyTheEventsOwnTripCount() {
-        let kyoto = fixture.trips.startTrip(named: "Kyoto", at: start)
+        let kyoto = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: start)
         let photo = fixture.store.create(type: .photo, createdAt: start + 600, text: "No place")
         fixture.trips.endTrip(at: start + 900)
         _ = fix(at: 1_000, latitude: 35.002)   // untripped

@@ -11,7 +11,7 @@ flowchart TB
     repo@{ icon: "logos:github-icon", form: "square", label: "GitHub repo - PR / push to main", pos: "b", h: 50 }
     wfApp["app-ci: iOS simulator build + unit tests<br/>(macOS runner, newest Xcode)"]
     wfBackend["backend-ci: typecheck + workspace tests (coverage)<br/>+ cdk synth; installs exiftool"]
-    wfFlink["flink-ci: Gradle unit tests on in-process MiniCluster<br/>(Java 17, no Docker)"]
+    wfFlink["flink-ci: Gradle unit tests on in-process MiniCluster<br/>+ shadow JAR build (Java 17, no Docker)"]
     wfWeb["web-ci: unit tests + Playwright e2e against fixtures<br/>+ Vite build"]
     mergeGate["Merge gate: matching CI green<br/>(CI never deploys)"]
     mainBox["main - merged but NOT deployed"]

@@ -230,6 +230,73 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(sentTexts(), ["New", "0", "1"])
     }
 
+    /// A pass can be busy for minutes, and what the owner took back is not to wait that long.
+    func testChangesMadeDuringAPassGoAheadOfTheRestOfIt() async {
+        let producer = makeProducer()
+        let old = fixture.attempted(.note, text: "Old")
+        let gone = fixture.attempted(.note, text: "Gone")
+        route(points: 20)
+        for text in ["First", "Second", "Third"] { store.create(type: .note, text: text) }
+        reply = { [unowned self] _ in
+            switch requests.count {
+            case 1:
+                store.edit(old, text: "New")
+                store.deleteEverywhere([gone])
+            case 3: store.edit(old, text: "Newer")
+            default: break
+            }
+            return 202
+        }
+        await producer.resendDue()
+        XCTAssertEqual(sequence, ["note 1", "event_edit 2", "note 1", "event_edit 1", "note 1", "route 20"])
+        XCTAssertEqual(requests[1].compactMap { $0["type"] as? String }, ["event_edit", "event_delete"])
+    }
+
+    /// Every delay is over by the next request.
+    func testAPassTriesAnEditThatTheServerKeepsFailingOnce() async {
+        let producer = makeProducer()
+        let old = fixture.attempted(.note, text: "Old")
+        for text in ["First", "Second", "Third"] { store.create(type: .note, text: text) }
+        reply = { [unowned self] envelopes in
+            clock += RetryPolicy.maxDelay
+            if requests.count == 1 { store.edit(old, text: "New") }
+            // Ends a pass that would go on without end.
+            if requests.count == 20 { fixture.settings.autoSend = false }
+            return envelopes.first?["type"] as? String == "event_edit" ? 503 : 202
+        }
+        await producer.flushPending()
+        XCTAssertEqual(sequence, ["note 1", "event_edit 1", "note 1", "note 1"])
+    }
+
+    /// The server may fail every edit, and the second error in a row ends the pass.
+    func testCapturesGoBetweenAFailedEditAndOneMadeMeanwhile() async {
+        let producer = makeProducer()
+        let old = fixture.attempted(.note, text: "Old")
+        store.edit(old, text: "New")
+        for text in ["First", "Second"] { store.create(type: .note, text: text) }
+        reply = { [unowned self] envelopes in
+            if requests.count == 1 { store.edit(old, text: "Newer") }
+            return envelopes.first?["type"] as? String == "event_edit" ? 503 : 202
+        }
+        await producer.resendDue()
+        XCTAssertEqual(sentTexts(), ["New", "First", "Second", "Newer"])
+    }
+
+    func testWithAutoSendOffAnEditMadeDuringSendAllWaits() async throws {
+        fixture.settings.autoSend = false
+        let producer = makeProducer()
+        let old = fixture.attempted(.note, text: "Old")
+        for text in ["First", "Second"] { store.create(type: .note, text: text) }
+        var edit: Event?
+        reply = { [unowned self] _ in
+            if requests.count == 1 { edit = store.edit(old, text: "New") }
+            return 202
+        }
+        await producer.flushPending()
+        XCTAssertEqual(sentTexts(), ["First", "Second"])
+        XCTAssertEqual(try XCTUnwrap(edit).status, .pending)
+    }
+
     func testServerErrorsBetweenSuccessesDoNotStopAPass() async {
         let producer = makeProducer()
         let notes = (0..<6).map { store.create(type: .note, text: $0.isMultiple(of: 2) ? "bad" : "good") }
@@ -679,6 +746,126 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(buffered.status, .pending)
     }
 
+    // MARK: The route of a workout
+
+    /// Points of a route as the import stores them, older than everything else.
+    @discardableResult
+    private func route(points count: Int) -> [Event] {
+        store.savingOnce {
+            (0..<count).map { index in
+                store.create(type: .locationStream, createdAt: clock + Double(index),
+                             metadata: ["latitude": .double(35), "source": "apple_watch"], capturedHere: false)
+            }
+        }
+    }
+
+    private static func isOfARoute(_ envelopes: [[String: Any]]) -> Bool {
+        envelopes.contains { ($0["meta"] as? [String: Any])?["source"] as? String == "apple_watch" }
+    }
+
+    func testEverythingElseThatWaitsGoesBeforeARoute() async {
+        let producer = makeProducer()
+        let points = route(points: 300)
+        store.edit(fixture.attempted(.note, text: "Old"), text: "New")
+        store.create(type: .locationStream)
+        store.create(type: .workout, text: "Ride")
+        store.create(type: .note, text: "Tea house")
+        store.create(type: .photo, blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+
+        await producer.resendDue()
+
+        XCTAssertEqual(requests.map { $0.map { $0["type"] as? String } },
+                       [["event_edit"], ["location_stream"], ["workout"], ["note"], ["photo"]]
+                           + Array(repeating: Array(repeating: "location_stream", count: 20), count: 15))
+        XCTAssertEqual(requests.map(Self.isOfARoute), Array(repeating: false, count: 5) + Array(repeating: true, count: 15))
+        XCTAssertEqual(Set(points.map(\.status)), [.sent])
+    }
+
+    func testARouteThatTheServerKeepsFailingHoldsNothingBack() async {
+        let producer = makeProducer()
+        let points = route(points: 60)
+        reply = { Self.isOfARoute($0) ? 503 : 202 }
+        for text in ["First", "Second", "Third"] {
+            let note = store.create(type: .note, text: text)
+            await producer.resendDue()
+            XCTAssertEqual(note.status, .sent, text)
+            clock += RetryPolicy.maxDelay
+        }
+
+        reply = { _ in 202 }
+        await producer.resendDue()
+        XCTAssertEqual(Set(points.map(\.status)), [.sent])
+    }
+
+    /// What each request carried: "route" for points of one, else the type of its first event, and how many.
+    private var sequence: [String] {
+        requests.map { (Self.isOfARoute($0) ? "route" : $0.first?["type"] as? String ?? "") + " \($0.count)" }
+    }
+
+    /// 45 deletions, as a deleted tracking session leaves them, go out in three batches.
+    private func deleteATrackingSession() {
+        store.deleteEverywhere((0..<45).map { _ in fixture.attempted(.locationStream) })
+    }
+
+    func testTheOtherDeletionsGoBeforeARouteAfterAServerErrorOnOne() async {
+        let producer = makeProducer()
+        route(points: 60)
+        deleteATrackingSession()
+        store.create(type: .note, text: "Tea house")
+        reply = { [unowned self] _ in requests.count == 1 ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(sequence, ["event_delete 20", "note 1", "event_delete 20", "event_delete 5",
+                                  "route 20", "route 20", "route 20"])
+    }
+
+    /// Two server errors in a row end a pass, so a part of the route goes in between.
+    func testOneRequestOfARouteFollowsAServerErrorOnADeletionWhenNoCaptureWaits() async {
+        let producer = makeProducer()
+        route(points: 60)
+        deleteATrackingSession()
+        reply = { [unowned self] _ in requests.count == 1 ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(sequence, ["event_delete 20", "route 20", "event_delete 20", "event_delete 5",
+                                  "route 20", "route 20"])
+    }
+
+    func testDeletionsThatTheServerKeepsFailingHoldBackNoRoute() async {
+        let producer = makeProducer()
+        let points = route(points: 60)
+        deleteATrackingSession()
+        let note = store.create(type: .note, text: "Tea house")
+        reply = { $0.contains { $0["type"] as? String == "event_delete" } ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(note.status, .sent)
+        XCTAssertEqual(Set(points.map(\.status)), [.sent])
+    }
+
+    /// A pass that sends a route can be busy for a minute on a slow network.
+    func testACaptureGoesOutWhileARouteIsOnItsWay() async {
+        var answer: CheckedContinuation<Void, Never>?
+        let producer = EventProducer(settings: fixture.settings, store: store,
+                                     network: { [unowned self] in network },
+                                     transport: { [unowned self] _, body, _ in
+                                         if answer == nil { await withCheckedContinuation { answer = $0 } }
+                                         return try respond(to: body)
+                                     },
+                                     now: { [unowned self] in clock })
+        let points = route(points: 40)
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the route is on its way") { answer != nil }
+
+        let note = store.create(type: .note, text: "Tea house")
+        let photo = store.create(type: .photo, blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+        await producer.trySend(note)
+        await producer.trySend(photo)
+        XCTAssertEqual([note.status, photo.status], [.sent, .sent])
+        XCTAssertEqual(points.first?.status, .sending)
+
+        answer?.resume()
+        await pass.value
+        XCTAssertEqual(Set(points.map(\.status)), [.sent])
+    }
+
     // MARK: Edits, deletions and events removed mid-flight
 
     func testQueuedDeletionsGoOutAsBatches() async {
@@ -758,7 +945,7 @@ final class EventProducerTests: XCTestCase {
 
     func testNothingOfADeletedTripIsSent() async throws {
         let producer = makeProducer()
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let note = store.create(type: .note, text: "pending")
         let photo = fixture.attempted(.photo, text: "failed", status: .failed)
         let fixes = [store.create(type: .locationStream), store.create(type: .locationStream)]
@@ -783,7 +970,7 @@ final class EventProducerTests: XCTestCase {
 
     func testAPassStopsSendingATripDeletedWhileItRuns() async {
         let producer = makeProducer()
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let first = store.create(type: .note, text: "first")
         let second = store.create(type: .note, text: "second")
         reply = { [trips = fixture.trips] _ in

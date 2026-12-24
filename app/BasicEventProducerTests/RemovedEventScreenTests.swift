@@ -30,7 +30,7 @@ final class RemovedEventScreenTests: XCTestCase {
 
     /// An ended trip with a sent note and, before it, a sent stream of three fixes.
     private func endedTrip() -> (trip: TripRecord, note: Event, fixes: [Event]) {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let note = fixture.attempted(.note, text: "Tea house")
         let session = UUID()
         let fixes = (1...3).map { index in
@@ -113,6 +113,7 @@ final class RemovedEventScreenTests: XCTestCase {
         await host.settle(10) { screen.pushed.count < 2 }
         await host.settle { false }   // closing the session's screen as well would come now
         XCTAssertEqual(screen.pushed, [1])
+        XCTAssertEqual(host.rowCounts.last, 2, "the session lists the fixes that are left")
     }
 
     @ViewBuilder private func session(_ fixes: [Event], orFix index: Int) -> some View {
@@ -137,7 +138,7 @@ final class RemovedEventScreenTests: XCTestCase {
     func testTheEditSheetClosesWithTheScreenUnderIt() async throws {
         let (trip, note, _) = endedTrip()
         try await host.show(Pushed(screen: screen) { [screen] _ in
-            WhileStored([note]) { Presented(screen: screen) { EditEventSheet(event: note) } }
+            WhileStored(note) { Presented(screen: screen) { EditEventSheet(event: note) } }
         })
         screen.pushed = [1]
         await host.settle { false }

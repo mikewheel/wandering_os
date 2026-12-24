@@ -25,6 +25,7 @@ final class OutboxSectioningTests: XCTestCase {
     func testSessionRowStatusIsTheWorstOfAggregate() {
         XCTAssertEqual(OutboxSectioning.status(of: .session(session([.sent, .pending]))), .pending)
         XCTAssertEqual(OutboxSectioning.status(of: .session(session([.sent, .sent]))), .sent)
+        XCTAssertEqual(OutboxSectioning.status(of: .session(session([.pending, .failed, .sent]))), .failed)
     }
 
     // MARK: Partitioning (active work vs sent history)

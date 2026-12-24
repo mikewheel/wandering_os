@@ -6,6 +6,18 @@ struct StreamSessionGroup: Identifiable {
     let id: String
     /// Fixes in the order they appear in the Outbox list (newest first).
     let events: [Event]
+    /// Worst delivery status across the session, for the row badge.
+    let aggregateStatus: EventStatus
+
+    init(id: String, events: [Event]) {
+        self.init(id: id, events: events, aggregateStatus: Self.worstStatus(of: events))
+    }
+
+    init(id: String, events: [Event], aggregateStatus: EventStatus) {
+        self.id = id
+        self.events = events
+        self.aggregateStatus = aggregateStatus
+    }
 
     /// Fixes in capture order (oldest first) — what maps and stats want.
     var chronological: [Event] { events.reversed() }
@@ -13,12 +25,9 @@ struct StreamSessionGroup: Identifiable {
     var startedAt: Date { events.last?.createdAt ?? .distantPast }
     var endedAt: Date { events.first?.createdAt ?? .distantPast }
 
-    /// Worst delivery status across the session, for the row badge.
-    var aggregateStatus: EventStatus {
-        if events.contains(where: { $0.status == .failed }) { return .failed }
-        if events.contains(where: { $0.status == .sending }) { return .sending }
-        if events.contains(where: { $0.status == .pending }) { return .pending }
-        return .sent
+    private static func worstStatus(of events: [Event]) -> EventStatus {
+        let statuses = Set(events.map(\.status))
+        return [.failed, .sending, .pending].first(where: statuses.contains) ?? .sent
     }
 
     var subtitle: String {
@@ -117,6 +126,51 @@ enum OutboxContents {
     }
 }
 
+/// What the Outbox lists, worked out once from the events on the phone.
+struct OutboxListing {
+    /// The rows of one trip, or of the events without a trip, with contiguous
+    /// stream fixes collapsed into session rows (PRD §4.2).
+    struct TripGroup: Identifiable {
+        let tripId: UUID?
+        /// Rows still in flight (pending/sending/failed).
+        let active: [OutboxRow]
+        /// Fully sent rows, tucked into a collapsed section, or every row of a
+        /// trip marked deleted.
+        let sent: [OutboxRow]
+
+        var id: String { tripId?.uuidString ?? "untripped" }
+    }
+
+    let changes: [Event]
+    /// The trip with the newest event first.
+    let groups: [TripGroup]
+    let pendingCount: Int
+    /// Every trip that an event names.
+    let tripIDs: Set<UUID>
+
+    var isEmpty: Bool { changes.isEmpty && groups.isEmpty }
+
+    /// `events` are all events on the phone, newest first.
+    init(events: [Event], deletedTrips: Set<UUID>) {
+        changes = OutboxContents.changes(in: events, deletedTrips: deletedTrips)
+        pendingCount = OutboxContents.pendingCount(in: events, deletedTrips: deletedTrips)
+        tripIDs = Set(events.compactMap(\.tripId))
+
+        var order: [UUID?] = []
+        var byTrip: [UUID?: [Event]] = [:]
+        for event in OutboxContents.captures(in: events, deletedTrips: deletedTrips) {
+            let tripId = event.tripId
+            if byTrip[tripId] == nil { order.append(tripId) }
+            byTrip[tripId, default: []].append(event)
+        }
+        groups = order.map { tripId in
+            let rows = OutboxSectioning.partition(OutboxGrouping.rows(for: byTrip[tripId] ?? []),
+                                                  tripDeleted: tripId.map(deletedTrips.contains) ?? false)
+            return TripGroup(tripId: tripId, active: rows.active, sent: rows.sent)
+        }
+    }
+}
+
 enum OutboxGrouping {
     /// Collapse contiguous `locationStream` fixes into session rows.
     ///
@@ -128,12 +182,13 @@ enum OutboxGrouping {
         var run: [Event] = []
 
         func closeRun() {
-            guard !run.isEmpty else { return }
+            guard let oldest = run.last else { return }
             if run.count == 1 {
-                rows.append(.single(run[0]))
+                rows.append(.single(oldest))
             } else {
-                let id = run[0].streamSessionId?.uuidString ?? "run-\(run[0].id.uuidString)"
-                rows.append(.session(StreamSessionGroup(id: id, events: run)))
+                // A note between the fixes of a session splits it into several rows, so
+                // each goes by its oldest fix, which stays as later ones join.
+                rows.append(.session(StreamSessionGroup(id: "run-\(oldest.id.uuidString)", events: run)))
             }
             run = []
         }

@@ -16,8 +16,11 @@ final class ScreenHost {
     let zones: PrivacyZoneStore
     let tripState: TripStateService
     let eventState: EventStateService
+    let workouts: WorkoutImporter
+    /// What the watch has saved to Health.
+    let health = FakeWorkoutSource()
     let server: Server
-    /// Says what the server has for the events whose screens open.
+    /// Says what the server has for an event.
     let events = FakeEventServer()
     private var window: UIWindow?
 
@@ -54,6 +57,9 @@ final class ScreenHost {
         tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: NoTripStates(),
                                      tracking: engine, producer: producer, defaults: fixture.defaults)
         eventState = EventStateService(store: fixture.store, client: events, tripState: tripState)
+        workouts = WorkoutImporter(settings: fixture.settings, trips: fixture.trips, store: fixture.store,
+                                   producer: producer, source: health, filter: { zones.filter }, eventState: eventState,
+                                   defaults: fixture.defaults)
         self.fixture = fixture
         self.server = server
         self.zones = zones
@@ -76,6 +82,7 @@ final class ScreenHost {
             .environment(zones)
             .environment(tripState)
             .environment(eventState)
+            .environment(workouts)
             .modelContainer(fixture.store.context.container))
         window.makeKeyAndVisible()
         self.window = window
@@ -99,8 +106,35 @@ final class ScreenHost {
         return (0..<list.numberOfSections).map(list.numberOfItems(inSection:))
     }
 
+    /// How many screens lie on top of each other, the first one included.
+    var screenDepth: Int { views(UINavigationBar.self).first?.items?.count ?? 0 }
+
+    /// Whether the back button and a swipe leave the screen in front.
+    var hasWayBack: Bool { screenDepth > 1 && navigationItems.last?.hidesBackButton == false }
+
+    /// Whether the tabs at the bottom can be tapped.
+    var hasTabBar: Bool {
+        guard let window else { return false }
+        return views(UITabBar.self).contains { bar in
+            !bar.isHidden && bar.alpha > 0 && window.bounds.intersects(bar.convert(bar.bounds, to: window))
+        }
+    }
+
     /// Draws the screen at a text size of the phone's settings.
     func setTextSize(_ size: UIContentSizeCategory) { window?.traitOverrides.preferredContentSizeCategory = size }
+
+    /// Taps a tab at the bottom, the leftmost being 0.
+    func openTab(_ index: Int) async throws {
+        func search(_ controller: UIViewController) -> UITabBarController? {
+            (controller as? UITabBarController) ?? controller.children.lazy.compactMap(search).first
+        }
+        let tabs = try XCTUnwrap(window?.rootViewController.flatMap(search), "no tabs")
+        let controller = try XCTUnwrap(tabs.viewControllers?[index])
+        guard tabs.delegate?.tabBarController?(tabs, shouldSelect: controller) ?? true else { return }
+        tabs.selectedIndex = index
+        tabs.delegate?.tabBarController?(tabs, didSelect: controller)
+        await settle(1) { false }
+    }
 
     // MARK: What the screen says
 
@@ -163,6 +197,12 @@ final class ScreenHost {
     /// Whether the button at the end of the navigation bar is enabled, or nil
     /// when there is none.
     func isBarButtonEnabled(_ title: String) -> Bool? { barButtons.first { $0.title == title }?.isEnabled }
+
+    /// Whether any button at the end of the navigation bar is enabled.
+    var hasEnabledBarButton: Bool { barButtons.contains(where: \.isEnabled) }
+
+    /// Whether a question or a sheet lies on top of the screen.
+    var isAsking: Bool { presented != nil }
 
     /// What stands at the start of the navigation bars.
     var leadingBarItems: [UIBarButtonItem] {
@@ -232,6 +272,24 @@ final class ScreenHost {
         let actions = (swiped as? UISwipeActionsConfiguration)?.actions ?? []
         let button = try XCTUnwrap(actions.first { $0.title == title }, "no button “\(title)”")
         button.handler(button, list) { _ in }
+    }
+
+    /// Flips a switch, the topmost being 0, once it can be used.
+    func flip(switch index: Int) async throws {
+        var found: UISwitch? { switches.dropFirst(index).first }
+        await settle(10) { found?.isEnabled == true }
+        let toFlip = try XCTUnwrap(found, "no switch \(index)")
+        XCTAssertTrue(toFlip.isEnabled, "switch \(index) is disabled")
+        toFlip.setOn(!toFlip.isOn, animated: false)
+        toFlip.sendActions(for: .valueChanged)
+    }
+
+    /// The switches on screen, from the top. A list keeps those of rows that
+    /// have gone, in hidden cells.
+    private var switches: [UISwitch] {
+        views(UISwitch.self)
+            .filter { sequence(first: $0 as UIView, next: \.superview).allSatisfy { !$0.isHidden } }
+            .sorted { $0.convert(CGPoint.zero, to: nil).y < $1.convert(CGPoint.zero, to: nil).y }
     }
 
     /// How many menus the screen offers.

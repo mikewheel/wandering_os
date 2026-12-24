@@ -112,7 +112,7 @@ The handler checks that the target's type allows each change, files the event un
 **`GET /v1/events/{eventId}`** returns an event's current text, time and place. It has two readers:
 
 - the website's editor, because the homepage atlas keeps only the first 200 characters of a stray's text
-- the app's event screen, because the event may have been changed on the website
+- the app, because the event may have been changed on the website: its event screen, and its import of a workout's route
 
 ```json
 { "eventId": "7c1d2e3f-…", "tripId": null, "type": "note", "text": "The whole note, as last edited",

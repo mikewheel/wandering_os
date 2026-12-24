@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftData
 
 /// The local outbox: unsent work grouped by trip up top, sent history tucked
 /// into collapsed per-trip "Sent · N" sections, and a way to retry (PRD §4.1).
@@ -11,7 +10,9 @@ struct OutboxView: View {
     @Environment(EventProducer.self) private var producer
     @Environment(TripManager.self) private var trips
     @Environment(TripStateService.self) private var tripState
-    @Query(sort: \Event.createdAt, order: .reverse) private var events: [Event]
+    @State private var feed = OutboxFeed()
+    /// False while another tab is in front or the app is in the background.
+    private let isOnScreen: Bool
 
     /// Sent sections the user opened this visit — collapsed by default,
     /// deliberately not persisted.
@@ -25,12 +26,15 @@ struct OutboxView: View {
     /// The trip awaiting the "Delete trip…" confirmation.
     @State private var tripQuestion: TripDeleteConfirmation?
 
-    init(openSections: Set<String> = []) { self.openSections = openSections }
+    init(isOnScreen: Bool = true, openSections: Set<String> = []) {
+        self.isOnScreen = isOnScreen
+        self.openSections = openSections
+    }
 
     var body: some View {
         NavigationStack {
             Group {
-                if captures.isEmpty, changes.isEmpty {
+                if feed.listing?.isEmpty == true {
                     ContentUnavailableView(
                         "No events yet",
                         systemImage: "tray",
@@ -43,7 +47,7 @@ struct OutboxView: View {
                         if !changes.isEmpty { changesSection }
 
                         // Unsent work first — what still needs attention.
-                        ForEach(tripGroups) { group in
+                        ForEach(groups) { group in
                             if !group.active.isEmpty {
                                 Section {
                                     ForEach(group.active) { row in
@@ -52,7 +56,7 @@ struct OutboxView: View {
                                     }
                                 } header: {
                                     HStack {
-                                        Text(group.title)
+                                        Text(title(for: group.tripId))
                                         Spacer()
                                         if trips.deletionOffer(for: group.tripId) != nil {
                                             sectionMenu("Trip") { deleteTripItem(for: group) }
@@ -63,7 +67,7 @@ struct OutboxView: View {
                         }
 
                         // Sent history, tucked away per trip.
-                        ForEach(tripGroups) { group in
+                        ForEach(groups) { group in
                             if !group.sent.isEmpty {
                                 sentSection(for: group)
                             }
@@ -118,13 +122,17 @@ struct OutboxView: View {
         // pushes within the stack, so opening a session detail keeps the
         // expansion and only a fresh visit starts collapsed (PRD §4.1).
         .onAppear { expandedSent = openSections }
+        .onChange(of: isOnScreen, initial: true) { feed.follow(store, isOnScreen: isOnScreen) }
+        .onChange(of: trips.deletedTripIDs) { feed.deletedTripsChanged() }
         // So that a trip deleted on another device is marked.
-        .task { await tripState.checkPastTrips(Set(events.compactMap(\.tripId)), for: .outbox) }
+        .task { await tripState.checkPastTrips(feed.listing?.tripIDs ?? [], for: .outbox) }
     }
 
-    private var captures: [Event] { OutboxContents.captures(in: events, deletedTrips: trips.deletedTripIDs) }
+    private var changes: [Event] { feed.listing?.changes ?? [] }
 
-    private var changes: [Event] { OutboxContents.changes(in: events, deletedTrips: trips.deletedTripIDs) }
+    private var groups: [OutboxListing.TripGroup] { feed.listing?.groups ?? [] }
+
+    private var pendingCount: Int { feed.listing?.pendingCount ?? 0 }
 
     private var changesSection: some View {
         Section("Edits and deletions") {
@@ -142,8 +150,6 @@ struct OutboxView: View {
         Button(title, systemImage: "trash") { pendingDeletion = PendingDeletion(events) }
             .tint(.red)
     }
-
-    private var pendingCount: Int { OutboxContents.pendingCount(in: events, deletedTrips: trips.deletedTripIDs) }
 
     private var clearConfirmShown: Binding<Bool> {
         Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } })
@@ -168,15 +174,16 @@ struct OutboxView: View {
     /// trip's deletion waits there is nothing to clear: the events leave once
     /// the server has it. One of them can still be deleted, here or everywhere,
     /// in case the trip comes back.
-    @ViewBuilder private func sentSection(for group: TripGroup) -> some View {
+    @ViewBuilder private func sentSection(for group: OutboxListing.TripGroup) -> some View {
         let isExpanded = expandedSent.contains(group.id)
-        let label = group.mark == nil ? "Sent" : "Trip deleted"
+        let mark = trips.deletedMark(of: group.tripId)
+        let label = mark == nil ? "Sent" : "Trip deleted"
         Section {
             if isExpanded {
                 ForEach(group.sent) { row in
-                    rowLink(row, tripDeleted: group.mark != nil)
+                    rowLink(row, tripDeleted: mark != nil)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if let mark = group.mark {
+                            if let mark {
                                 // Its unsent events exist only here, so this asks first.
                                 Button(mark == .waiting ? "Delete" : "Remove from phone") {
                                     pendingDeletion = PendingDeletion(OutboxSectioning.events(of: row), tripMark: mark)
@@ -206,7 +213,7 @@ struct OutboxView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text("\(group.title) · \(label) · \(OutboxSectioning.eventCount(of: group.sent))")
+                        Text("\(title(for: group.tripId)) · \(label) · \(OutboxSectioning.eventCount(of: group.sent))")
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
@@ -214,11 +221,11 @@ struct OutboxView: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                if group.mark != .waiting {
+                if mark != .waiting {
                     sectionMenu(label) {
                         Button("Clear sent", systemImage: "trash", role: .destructive) {
                             let events = group.sent.flatMap(OutboxSectioning.events(of:))
-                            if let mark = group.mark {
+                            if let mark {
                                 pendingDeletion = PendingDeletion(events, tripMark: mark)
                             } else {
                                 pendingClear = events
@@ -229,9 +236,9 @@ struct OutboxView: View {
                 }
             }
         } footer: {
-            if group.mark == .waiting {
+            if mark == .waiting {
                 Text("The server has not confirmed this trip's deletion yet. None of these events is sent meanwhile. Once the server has the deletion, they leave this phone, except any saved after you deleted the trip.")
-            } else if isExpanded, group.mark == .confirmed {
+            } else if isExpanded, mark == .confirmed {
                 Text("This trip was deleted, so none of these events is sent. “Clear sent” removes them all from this phone.")
             } else if isExpanded {
                 Text("“Remove from phone” clears only the copy here. “Delete everywhere” also takes the event off the published page.")
@@ -246,7 +253,7 @@ struct OutboxView: View {
         }
     }
 
-    @ViewBuilder private func deleteTripItem(for group: TripGroup) -> some View {
+    @ViewBuilder private func deleteTripItem(for group: OutboxListing.TripGroup) -> some View {
         switch trips.deletionOffer(for: group.tripId) {
         case .delete(let trip):
             Button(TripDeleteConfirmation.menuLabel, systemImage: "trash", role: .destructive) {
@@ -257,43 +264,6 @@ struct OutboxView: View {
             Text(TripDeleteConfirmation.endFirst)
         case nil:
             EmptyView()
-        }
-    }
-
-    // MARK: Trip grouping (PRD §4.1)
-
-    private struct TripGroup: Identifiable {
-        let id: String
-        let tripId: UUID?
-        let title: String
-        /// Set when the trip is marked deleted. Every row is then in `sent`.
-        let mark: TripDeletedMark?
-        /// Rows still in flight (pending/sending/failed), session-collapsed.
-        let active: [OutboxRow]
-        /// Fully sent rows, tucked into a collapsed section.
-        let sent: [OutboxRow]
-    }
-
-    /// Events grouped by tripId (newest trip first), "Untripped" for the rest,
-    /// with contiguous stream fixes collapsed into session rows (PRD §4.2) and
-    /// each trip's rows partitioned into unsent work vs sent history.
-    private var tripGroups: [TripGroup] {
-        var order: [UUID?] = []
-        var byTrip: [UUID?: [Event]] = [:]
-        for event in captures {
-            if byTrip[event.tripId] == nil { order.append(event.tripId) }
-            byTrip[event.tripId, default: []].append(event)
-        }
-        return order.map { tripId in
-            let mark = trips.deletedMark(of: tripId)
-            let partition = OutboxSectioning.partition(OutboxGrouping.rows(for: byTrip[tripId] ?? []),
-                                                       tripDeleted: mark != nil)
-            return TripGroup(id: tripId?.uuidString ?? "untripped",
-                             tripId: tripId,
-                             title: title(for: tripId),
-                             mark: mark,
-                             active: partition.active,
-                             sent: partition.sent)
         }
     }
 

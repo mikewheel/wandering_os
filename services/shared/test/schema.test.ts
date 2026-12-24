@@ -52,6 +52,11 @@ describe('canonical envelope schema (PRD §3.2)', () => {
     expect(() => envelopeSchema.parse({ ...base, createdAt: 'yesterday' })).toThrow()
   })
 
+  it('accepts the version-8 ids derived with uuidFromSha256, as the app sends for workouts', () => {
+    const workout = { ...base, type: 'workout', eventId: '99562b2c-918f-8728-9fba-32a6a0747d05' }
+    expect(envelopeSchema.parse(workout).eventId).toBe(workout.eventId)
+  })
+
   it('accepts nested meta values and optional server fields', () => {
     const parsed = envelopeSchema.parse({
       ...base,

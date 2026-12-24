@@ -53,7 +53,9 @@ export class FlinkStack extends Stack {
 
     this.application = new kda.CfnApplication(this, 'App', {
       applicationName: MSF_APP_NAME,
-      runtimeEnvironment: 'FLINK-1_20',
+      // The Flink version flink/build.gradle builds the JAR against. A synth
+      // test and the Flink test RuntimeVersionTest fail when the two differ.
+      runtimeEnvironment: 'FLINK-2_3',
       serviceExecutionRole: executionRole.roleArn,
       applicationConfiguration: {
         applicationCodeConfiguration: {

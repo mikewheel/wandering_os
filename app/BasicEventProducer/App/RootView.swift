@@ -6,6 +6,7 @@ struct RootView: View {
     @Environment(InboxService.self) private var inbox
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(TripStateService.self) private var tripState
+    @Environment(WorkoutImporter.self) private var workouts
     @Environment(\.scenePhase) private var scenePhase
 
     private enum Tab: Hashable { case capture, outbox, inbox, blog, settings }
@@ -16,7 +17,7 @@ struct RootView: View {
             CaptureHomeView()
                 .tabItem { Label("Capture", systemImage: "plus.circle") }
                 .tag(Tab.capture)
-            OutboxView()
+            OutboxView(isOnScreen: selection == .outbox && scenePhase != .background)
                 .tabItem { Label("Outbox", systemImage: "tray.full") }
                 .tag(Tab.outbox)
             InboxView()
@@ -44,6 +45,8 @@ struct RootView: View {
                 // Catch up on whatever failed or waited while the app was away.
                 Task { await producer.resendDue() }
                 Task { await zoneStore.sync() }
+                // Workouts the watch saved while the app was away (PRD §4.12).
+                Task { await workouts.importNew() }
             }
             // Fully backgrounding while the Inbox is front-most also counts
             // as leaving it. Transient `.inactive` blips do NOT — see

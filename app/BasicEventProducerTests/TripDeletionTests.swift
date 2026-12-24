@@ -74,7 +74,7 @@ final class TripDeletionTests: XCTestCase {
 
     /// A trip that ended on this phone, with one sent photo and one note that was never sent.
     private func endedTrip(named name: String = "Kyoto") -> TripRecord {
-        let trip = trips.startTrip(named: name)
+        let trip = trips.startTrip(named: name, publishWhileLive: true)
         photo(text: "\(name) photo", status: .sent)
         store.create(type: .note, text: "\(name) note")
         trips.endTrip()
@@ -137,7 +137,7 @@ final class TripDeletionTests: XCTestCase {
         let deletedElsewhere = endedTrip(named: "Nara")
         trips.markDeleted(deletedElsewhere.id)
         let ended = endedTrip()
-        let active = trips.startTrip(named: "Osaka")
+        let active = trips.startTrip(named: "Osaka", publishWhileLive: true)
         let named = store.create(type: .note, trip: .fixed(UUID()))
 
         XCTAssertEqual(trips.deletionOffer(for: ended.id), .delete(trips.trip(withId: ended.id)!))
@@ -168,7 +168,7 @@ final class TripDeletionTests: XCTestCase {
     func testTheTripIsMarkedAtOnceAndNothingLeavesThePhone() async throws {
         let trip = endedTrip()
         let other = endedTrip(named: "Osaka")
-        let active = trips.startTrip(named: "Nara")
+        let active = trips.startTrip(named: "Nara", publishWhileLive: true)
         let before = events(of: trip).map(\.id)
 
         let deletion = try await deleteOffline(trip)
@@ -431,9 +431,10 @@ final class TripDeletionTests: XCTestCase {
     /// iOS keeps a request that carries a file until the network returns.
     func testAPhotoThatWaitsForTheNetworkIsNotSentAfterTheDeletion() async throws {
         network.isOnline = false
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let stopped = photo(text: "Kyoto photo", status: .pending)
-        let other = photo(text: "Osaka photo", status: .pending, in: trips.startTrip(named: "Osaka"))
+        let osaka = trips.startTrip(named: "Osaka", publishWhileLive: true)
+        let other = photo(text: "Osaka photo", status: .pending, in: osaka)
         let sends = [stopped, other].map { producer.submit($0) }
         await waitUntil("both wait for the network") { heldUploads.eventIDs == [stopped.id, other.id] }
         XCTAssertEqual(stopped.status, .sending)
@@ -456,7 +457,7 @@ final class TripDeletionTests: XCTestCase {
 
     /// iOS goes on with the request after the app that made it has stopped.
     func testAPhotoFromBeforeARelaunchIsNotSentAfterTheDeletion() async throws {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let id = photo(text: "Kyoto photo", status: .sending).id
         trips.endTrip()
         let upload = Task { try await heldUploads.wait(id) }
@@ -473,7 +474,7 @@ final class TripDeletionTests: XCTestCase {
     /// The request is written to disk first, and until then the session has
     /// nothing to cancel.
     func testAPhotoWhoseRequestIsStillBeingWrittenIsNotSentAfterTheDeletion() async throws {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let stopped = photo(text: "Kyoto photo", status: .pending)
         trips.endTrip()
         var written: CheckedContinuation<Void, Never>?
@@ -501,7 +502,7 @@ final class TripDeletionTests: XCTestCase {
     /// The stop says nothing about the network, so the pass goes on.
     func testAPassGoesOnAfterAPhotoThatTheDeletionStopped() async throws {
         store.create(type: .note, text: "First")
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let stopped = photo(text: "Kyoto photo", status: .pending)
         trips.endTrip()
         store.create(type: .note, text: "Last")
@@ -525,7 +526,7 @@ final class TripDeletionTests: XCTestCase {
         let gone = files
         let other = endedTrip(named: "Osaka")
         fixture.settings.autoSend = false
-        let active = trips.startTrip(named: "Nara")
+        let active = trips.startTrip(named: "Nara", publishWhileLive: true)
         let note = store.create(type: .note, text: "Nara note")
         let untripped = store.create(type: .note, trip: .fixed(nil))
         fixture.settings.autoSend = true
@@ -552,6 +553,25 @@ final class TripDeletionTests: XCTestCase {
         XCTAssertEqual(trips.activeTrip?.id, active.id)
         XCTAssertNotNil(store.event(withId: note.id))
         XCTAssertNotNil(store.event(withId: untripped.id))
+    }
+
+    /// A workout route read later stays off the phone's track and out of the
+    /// trips' pauses, also where the events that hold them have left.
+    func testTheTripsTrackAndPausesAreKeptWhenItsEventsLeave() async throws {
+        let start = Date(timeIntervalSinceNow: -7_200)
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: start)
+        for offset in [60.0, 120] { store.create(type: .locationStream, createdAt: start + offset) }
+        // As a build without the workout import left them: the trip's record lacks this pause.
+        store.create(type: .tripPause, createdAt: start + 600)
+        store.create(type: .tripResume, createdAt: start + 900)
+        trips.endTrip()
+
+        await producer.deleteTrip(trip.id)?.value
+
+        XCTAssertTrue(events(of: trip).isEmpty)
+        XCTAssertEqual(store.removedPhoneTrack(from: start, to: start + 3_600),
+                       [DateInterval(start: start + 60, end: start + 120)])
+        XCTAssertEqual(trips.trip(withId: trip.id)?.endedPauses, [DateInterval(start: start + 600, end: start + 900)])
     }
 
     func testADuplicateAnswerCountsAsAccepted() async throws {

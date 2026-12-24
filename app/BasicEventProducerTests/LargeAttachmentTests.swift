@@ -13,8 +13,8 @@ final class LargeAttachmentTests: XCTestCase {
     private var sent: [(request: URLRequest, body: Data)] = []
     /// Answer to `/v1/uploads`; nil hands out a link.
     private var linkReply: (status: Int, body: String)?
-    /// Runs while `/v1/uploads` is answering.
-    private var duringLinkRequest: (() -> Void)?
+    /// Runs before `/v1/uploads` answers.
+    private var duringLinkRequest: (() async -> Void)?
     /// Runs while produce is answering.
     private var duringProduce: (() -> Void)?
     private var produceStatus = 202
@@ -38,19 +38,19 @@ final class LargeAttachmentTests: XCTestCase {
     private func makeProducer() -> EventProducer {
         EventProducer(settings: fixture.settings, store: store,
                       network: { [unowned self] in network },
-                      transport: { [unowned self] request, body, _ in try respond(to: request, body: body) },
+                      transport: { [unowned self] request, body, _ in try await respond(to: request, body: body) },
                       uploader: uploader,
                       now: { [unowned self] in clock })
     }
 
-    private func respond(to request: URLRequest, body: Data) throws -> (Data, URLResponse) {
+    private func respond(to request: URLRequest, body: Data) async throws -> (Data, URLResponse) {
         sent.append((request, body))
         let url = try XCTUnwrap(request.url)
         guard url.lastPathComponent == "uploads" else {
             duringProduce?()
             return (Data(produceBody.utf8), HTTPURLResponse.stub(produceStatus, url: url))
         }
-        duringLinkRequest?()
+        await duringLinkRequest?()
         if let linkReply { return (Data(linkReply.body.utf8), HTTPURLResponse.stub(linkReply.status, url: url)) }
         let asked = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
         let eventId = try XCTUnwrap(asked["eventId"] as? String)
@@ -151,14 +151,18 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertEqual(clip.status, .sent)
     }
 
-    func testUploadsGoLastInAPass() async {
+    /// Only the route of an imported workout goes after them.
+    func testUploadsGoLastAmongTheCapturesOfAPass() async throws {
         let producer = makeProducer()
+        let point = store.create(type: .locationStream, metadata: ["source": "apple_watch"], capturedHere: false)
         let clip = video(bytes: limit + 1)
         let photo = store.create(type: .photo, blob: (Data(count: 1_000), "image/jpeg", "jpg"))
         let note = store.create(type: .note, text: "after the clip")
         await producer.resendDue()
-        XCTAssertEqual(paths, ["produce", "produce", "uploads"])
-        XCTAssertEqual([photo.status, note.status, clip.status], [.sent, .sent, .sending])
+        XCTAssertEqual(paths, ["produce", "produce", "uploads", "produce"])
+        XCTAssertEqual(try produceRequests.map { try Self.envelope(in: $0)["type"] as? String },
+                       ["photo", "note", "location_stream"])
+        XCTAssertEqual([photo.status, note.status, clip.status, point.status], [.sent, .sent, .sending, .sent])
     }
 
     /// After three failures each of the edits goes alone.
@@ -490,12 +494,55 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertTrue(uploader.started.isEmpty)
     }
 
+    /// "Cancel upload" and then Send while the first attempt still asks for its
+    /// link. `firstAnswer` is what that attempt gets; nil is a link.
+    private func sendAgain(_ clip: Event, with producer: EventProducer, firstAnswer: (status: Int, body: String)?,
+                           firstEndsLast: Bool) async {
+        sent = []
+        var isFirstOver = false
+        var second: Task<Void, Never>?
+        duringLinkRequest = { [unowned self] in
+            duringLinkRequest = { [unowned self] in
+                if !firstEndsLast { await waitUntil("the first attempt ends") { isFirstOver } }
+                linkReply = nil
+            }
+            producer.cancelUpload(clip)
+            let sending = Task { await producer.send(clip) }
+            second = sending
+            if firstEndsLast {
+                await sending.value
+            } else {
+                await waitUntil("the second attempt asks for a link") { linkRequests.count == 2 }
+            }
+            linkReply = firstAnswer
+        }
+        await producer.trySend(clip)
+        isFirstOver = true
+        await second?.value
+    }
+
+    func testASendRightAfterACancelUploadsTheFileOnce() async {
+        let producer = makeProducer()
+        for firstAnswer in [nil, (status: 503, body: "{}"), (status: 413, body: "{}")] {
+            for firstEndsLast in [false, true] {
+                let which = "HTTP \(firstAnswer?.status ?? 200), \(firstEndsLast ? "last" : "first")"
+                let clip = video(bytes: limit + 1)
+                await sendAgain(clip, with: producer, firstAnswer: firstAnswer, firstEndsLast: firstEndsLast)
+                XCTAssertEqual(uploader.started.filter { $0.eventID == clip.id }.count, 1, which)
+                XCTAssertEqual(clip.status, .sending, which)
+                XCTAssertFalse(clip.isRejected, which)
+                await finishUpload(of: clip, with: producer, .answered(statusCode: 200))
+                XCTAssertEqual(clip.status, .sent, which)
+            }
+        }
+    }
+
     func testADeletedTripLeavesTheUploadsOfOtherTripsRunning() async {
         let producer = makeProducer()
-        let deleted = fixture.trips.startTrip(named: "Kyoto")
+        let deleted = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let gone = video(bytes: limit + 1)
         await producer.trySend(gone)
-        fixture.trips.startTrip(named: "Osaka")
+        fixture.trips.startTrip(named: "Osaka", publishWhileLive: true)
         let kept = video(bytes: limit + 1)
         await producer.trySend(kept)
         producer.uploadProgressed(eventID: kept.id, sent: 2_000_000, total: Int64(limit + 1))
@@ -511,7 +558,7 @@ final class LargeAttachmentTests: XCTestCase {
 
     func testTheUploadOfADeletedTripsEventStops() async {
         let producer = makeProducer()
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let clip = video(bytes: limit + 1)
         await producer.trySend(clip)
         XCTAssertEqual(clip.status, .sending)
@@ -537,7 +584,7 @@ final class LargeAttachmentTests: XCTestCase {
     /// uploading, and the trip can be reported deleted before the upload's
     /// first progress report.
     func testAnUploadFromBeforeARelaunchStopsWhenItsTripIsDeleted() async {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let clip = video(bytes: limit + 1)
         await makeProducer().trySend(clip)
         store.resetInterruptedSends()   // as at launch
@@ -563,7 +610,7 @@ final class LargeAttachmentTests: XCTestCase {
 
     func testDiscardingATripsDeletionRestartsItsUploads() async throws {
         let producer = makeProducer()
-        fixture.trips.startTrip(named: "Kyoto")
+        fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let clip = video(bytes: limit + 1)
         await producer.trySend(clip)
         let trip = try XCTUnwrap(fixture.trips.endTrip())

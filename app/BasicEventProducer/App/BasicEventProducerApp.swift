@@ -16,6 +16,7 @@ struct BasicEventProducerApp: App {
     @State private var liveMode: LiveModeService
     @State private var tripState: TripStateService
     @State private var eventState: EventStateService
+    @State private var workouts: WorkoutImporter
     private let connectivity: ConnectivityMonitor
 
     init() {
@@ -55,6 +56,10 @@ struct BasicEventProducerApp: App {
         producer.onDelivered = { [weak inbox] in
             inbox?.pollSoon()
         }
+        let eventState = EventStateService(store: store, client: EventStateClient(settings: settings), tripState: tripState)
+        let workouts = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
+                                       source: HealthKitWorkoutSource(), filter: { zones.filter },
+                                       eventState: eventState)
 
         self.container = container
         self.connectivity = connectivity
@@ -68,10 +73,11 @@ struct BasicEventProducerApp: App {
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
         _tripState = State(initialValue: tripState)
-        _eventState = State(initialValue: EventStateService(store: store, client: EventStateClient(settings: settings),
-                                                            tripState: tripState))
+        _eventState = State(initialValue: eventState)
+        _workouts = State(initialValue: workouts)
 
-        appDelegate.onLaunch = { streamEngine.restartAfterLaunch(during: trips, asking: tripState) }
+        appDelegate.launchWork = LaunchWork(workouts: workouts, tracking: streamEngine, trips: trips,
+                                            tripState: tripState)
     }
 
     var body: some Scene {
@@ -88,6 +94,7 @@ struct BasicEventProducerApp: App {
                 .environment(liveMode)
                 .environment(tripState)
                 .environment(eventState)
+                .environment(workouts)
         }
         .modelContainer(container)
     }

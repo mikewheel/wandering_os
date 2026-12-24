@@ -18,7 +18,7 @@ flowchart TB
   subgraph p2["2. Runtime: events in, stays and live stats out"]
     direction LR
     events["wos.events.v1"]
-    msf2@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence (FLINK-1_20, 2 KPU)", h: 48 }
+    msf2@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence (FLINK-2_3, 2 KPU)", h: 48 }
     derived["wos.derived.v1"]
     props["wos.flink property group:<br>bootstrap.servers, source.topic,<br>sink.topic, group.id, secret.arn<br>(no credentials in properties)"]
     secret@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret", h: 48 }

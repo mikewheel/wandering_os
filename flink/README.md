@@ -126,7 +126,9 @@ flink/gradlew -p flink test         # no Docker or AWS needed
 flink/gradlew -p flink shadowJar    # flink/build/libs/wos-stream-intelligence-all.jar
 ```
 
-Gradle downloads JDK 17 if it is missing. The tests run an embedded Flink cluster with in-memory sources in place of Kafka.
+[flink-ci.yml](../.github/workflows/flink-ci.yml) runs both, as `./gradlew test shadowJar`, for pull requests and pushes to `main` that touch `flink/`.
+
+The job builds against Flink 2.3.0 for Java 17, the versions the Managed Flink runtime `FLINK-2_3` runs. Gradle downloads JDK 17 if it is missing. The tests run an embedded Flink cluster with in-memory sources in place of Kafka.
 
 | Test | Covers |
 |---|---|
@@ -135,6 +137,7 @@ Gradle downloads JDK 17 if it is missing. The tests run an embedded Flink cluste
 | `StayPointDetectorTest`, `LiveStatsTest` | Each operator alone |
 | `PipelineTest` | Both operators together |
 | `JobWiringTest` | The job `main` runs, built without a broker: the Kafka source and sink on the configured topics, both operators between them, the operator ids snapshots are matched by, and no checkpoint interval. Separately, the record serializer `wire` gives the sink: the trip as key and the JSON as value of each record |
+| `RuntimeVersionTest` | The Managed Flink runtime in [infra/lib/flink-stack.ts](../infra/lib/flink-stack.ts) runs the Flink version the job builds against. A synth test in `infra` checks the same pair when the stack changes |
 
 To run the job against a local Kafka, see [dev/README.md](dev/README.md).
 
@@ -198,7 +201,6 @@ Trips can be replayed in any order. Replay whole trips: with `--since`, a stay t
 - **The last stay of a trip needs a `trip_end`.** Until then it is held in the job's state, including across `live-down` and `live-up`.
 - **An offline phone looks like a resting one.** If its fixes arrive after the 5 minutes, the job may have reported a stay for that time.
 - **Keep the stream keyed straight from the source.** A step in between with another parallelism would shuffle a trip's events.
-- **Main code compiles to Java 11 bytecode.** Managed Flink runs Flink 1.20 on Java 11. Tests and the toolchain use Java 17.
 - **The cluster sets the checkpoint interval.** Managed Flink checkpoints every 60 seconds under the default checkpoint configuration that [flink-stack.ts](../infra/lib/flink-stack.ts) selects. On Flink 2.2 and later it fails a job that sets the interval in code. The local stack sets it in [dev/docker-compose.yml](dev/docker-compose.yml).
 - **Delivery is at least once.** Consumers of `wos.derived.v1` have to tolerate duplicates.
 - **Failures raise no alarm.** Check the application's log group in CloudWatch, created as `MsfLogs` in `WosFlinkStack`.

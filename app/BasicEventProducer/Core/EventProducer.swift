@@ -86,10 +86,14 @@ final class EventProducer {
     /// Events whose upload the owner cancelled, until a tap sends them again.
     /// A pass or a send that had one in hand before the cancel leaves it out.
     @ObservationIgnored private var cancelledIDs: Set<UUID> = []
-    /// Requests carrying fixes that have no answer yet, and the callers of
-    /// `fixesAnswered` waiting for them.
+    /// Requests carrying fixes the phone took that have no answer yet, and the
+    /// callers of `fixesAnswered` waiting for them.
     @ObservationIgnored private var fixRequestsInFlight = 0
     @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
+    /// The latest attempt to start each upload that asks for a link, by the
+    /// event's id. An attempt that the owner cancelled can still wait for its
+    /// answer when a tap on Send starts the next one.
+    @ObservationIgnored private var uploadAttempts: [UUID: UUID] = [:]
     /// Requests that carry a file and have no answer yet, by the event's id.
     @ObservationIgnored private var fileRequests: [UUID: Task<(Data, URLResponse), Error>] = [:]
     @ObservationIgnored private let network: () -> NetworkStatus
@@ -181,9 +185,10 @@ final class EventProducer {
         scheduleNextPass()
     }
 
-    /// Returns once no request carrying fixes is waiting for an answer,
-    /// whether a batch, an automatic pass or a tap sent it, so that an event
-    /// sent next reaches the server after those fixes.
+    /// Returns once no request carrying fixes the phone took is waiting for an
+    /// answer, whether a batch, an automatic pass or a tap sent it, so that an
+    /// event sent next reaches the server after those fixes. It does not wait
+    /// for the route of a workout, which can take many requests.
     func fixesAnswered() async {
         while fixRequestsInFlight > 0 {
             await withCheckedContinuation { waitingForFixes.append($0) }
@@ -207,9 +212,16 @@ final class EventProducer {
 
     /// One request of a pass.
     private struct Request {
+        enum Kind {
+            /// Edits and deletions of single events.
+            case revisions
+            /// Points of workouts' routes.
+            case route
+            case other
+        }
+
         let ids: [UUID]
-        /// Whether it holds edits and deletions of single events.
-        let isRevision: Bool
+        let kind: Kind
     }
 
     private func runPass(automatic: Bool) async {
@@ -229,8 +241,11 @@ final class EventProducer {
         let waiting = waitingIDs(automatic: automatic)
         var queue = requests(for: waiting)
         var outcomes: [Outcome] = []
+        // Edits and deletions of single events that this pass has sent. One that failed waits for the next pass.
+        var tried: Set<UUID> = []
         while !queue.isEmpty {
             let request = queue.removeFirst()
+            if request.kind == .revisions { tried.formUnion(request.ids) }
             // Looked up again each time: an event can be deleted while the pass runs.
             let events = request.ids.compactMap(store.event(withId:))
             let isTripDeletion = events.first?.type == .tripDelete
@@ -243,14 +258,23 @@ final class EventProducer {
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
             }
-            // The server may fail them all, so the other edits and deletions go last, behind the captures.
-            if request.isRevision, answers.last == .serverError {
-                queue = queue.filter { !$0.isRevision } + queue.filter(\.isRevision)
-            }
+            queue = revisionsDue(besides: queue, tried: tried) + queue
+            if request.kind == .revisions, answers.last == .serverError { queue = Self.queueAfterFailedRevision(queue) }
             queue = tripDeletionsDue(besides: queue) + queue
         }
         let sent = waiting.filter { store.event(withId: $0)?.status == .sent }.count
         lastFlushSummary = "Sent \(sent) • \(waiting.count - sent) still pending"
+    }
+
+    /// The rest of a pass after a server error on an edit or a deletion. The
+    /// server may fail them all, and the second error in a row ends the pass, so
+    /// the captures go next, or one request of a route when none waits. The other
+    /// edits and deletions follow, ahead of the routes.
+    private static func queueAfterFailedRevision(_ queue: [Request]) -> [Request] {
+        let captures = queue.filter { $0.kind == .other }
+        let routes = queue.filter { $0.kind == .route }
+        let next = captures.isEmpty ? Array(routes.prefix(1)) : captures
+        return next + queue.filter { $0.kind == .revisions } + routes.dropFirst(captures.isEmpty ? 1 : 0)
     }
 
     /// Whether the next request would most likely fail too, because of the
@@ -277,36 +301,57 @@ final class EventProducer {
 
     /// Splits a pass into requests. The deletion of a trip goes first, since
     /// the trip's page stays up until the server has it. Edits and deletions of
-    /// single events follow, then fixes, both up to `batchSize` at a time, and
-    /// then everything else alone. Files that go through an upload link come
-    /// last, so notes and photos go before them.
+    /// single events follow, then the fixes the phone took, both up to
+    /// `batchSize` at a time, and then the other captures, each alone. Those
+    /// whose file goes through an upload link come after the rest, so notes and
+    /// photos go before them. The routes of workouts go last, `batchSize`
+    /// points at a time, because one route can take 15 requests.
     private func requests(for ids: [UUID]) -> [Request] {
         let events = ids.compactMap(store.event(withId:))
+        let fixes = Dictionary(grouping: events.filter { $0.type == .locationStream }, by: \.isPhoneFix)
         let captures = events.filter { !$0.type.isChange && $0.type != .locationStream }
         let groups = [events.filter { $0.type == .tripDelete },
                       events.filter(\.type.isRevision),
-                      events.filter { $0.type == .locationStream },
+                      fixes[true, default: []],
                       captures.filter { !Self.travelsByReference($0) },
-                      captures.filter(Self.travelsByReference)]
+                      captures.filter(Self.travelsByReference),
+                      fixes[false, default: []]]
         return groups.flatMap { group in
             let batched = group.filter(Self.canBatch)
             let batches = stride(from: 0, to: batched.count, by: Self.batchSize).map {
                 Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
             }
             let alone = group.filter { !Self.canBatch($0) }.map { [$0] }
-            return (batches + alone).map { Request(ids: $0.map(\.id), isRevision: $0[0].type.isRevision) }
+            return (batches + alone).map { Request(ids: $0.map(\.id), kind: Self.kind(of: $0[0])) }
         }
     }
 
+    private static func kind(of event: Event) -> Request.Kind {
+        if event.type.isRevision { return .revisions }
+        return event.type == .locationStream && !event.isPhoneFix ? .route : .other
+    }
+
+    // These two run after every request of a pass, which can be busy for
+    // minutes, so each reads its own kind of event alone: a long backlog takes
+    // time to read.
+
     /// Deletions of trips that were confirmed, or became due again, since the
-    /// pass made its list. A pass can be busy for minutes.
+    /// pass made its list.
     private func tripDeletionsDue(besides queue: [Request]) -> [Request] {
-        // This runs after every request, so it reads the deletions alone: a long backlog takes time to read.
         guard !store.trips.waitingDeletions.isEmpty else { return [] }
+        return requests(for: due(among: store.tripDeletions(), besides: queue))
+    }
+
+    /// Edits and deletions of single events that were made, or became due,
+    /// since the pass made its list, without those it has tried.
+    private func revisionsDue(besides queue: [Request], tried: Set<UUID>) -> [Request] {
+        requests(for: due(among: store.unsentRevisions(), besides: queue).filter { !tried.contains($0) })
+    }
+
+    private func due(among events: [Event], besides queue: [Request]) -> [UUID] {
+        guard !events.isEmpty else { return [] }
         let queued = Set(queue.flatMap(\.ids))
-        return policy.due(resendItems(among: store.tripDeletions().filter(isWaiting)), now: now())
-            .filter { !queued.contains($0) }
-            .map { Request(ids: [$0], isRevision: false) }
+        return policy.due(resendItems(among: events.filter(isWaiting)), now: now()).filter { !queued.contains($0) }
     }
 
     private static func canBatch(_ event: Event) -> Bool {
@@ -475,12 +520,16 @@ final class EventProducer {
     /// link and hand the file to the uploader. The event goes out once
     /// `uploadFinished` reports the file in S3.
     private func startUpload(of event: Event, file: (url: URL, bytes: Int)) async -> Outcome {
+        let id = event.id
+        let attempt = UUID()
+        uploadAttempts[id] = attempt
+        defer { if uploadAttempts[id] == attempt { uploadAttempts[id] = nil } }
         event.status = .sending
         event.lastAttemptAt = now()
         event.isRejected = false
         store.save()
         let running = await uploader.activeEventIDs()
-        guard Self.awaitsLink(event) else { return .held }
+        guard awaitsLink(event, in: attempt) else { return .held }
         // Still uploading from an earlier attempt, perhaps before a relaunch.
         if running.contains(event.id) { return .uploading }
 
@@ -497,7 +546,7 @@ final class EventProducer {
                 guard let link = try? JSONDecoder().decode(UploadLink.self, from: data) else {
                     throw ProducerError.badResponse
                 }
-                guard Self.awaitsLink(event) else { return .held }
+                guard awaitsLink(event, in: attempt) else { return .held }
                 let allowsCellular = !settings.wifiOnlyLargeAttachments
                 try uploader.start(AttachmentUpload(eventID: event.id, uploadKey: link.uploadKey,
                                                     request: link.request(allowsExpensiveNetworkAccess: allowsCellular),
@@ -512,16 +561,18 @@ final class EventProducer {
             message = error.localizedDescription
         }
         // A cancel by the owner stays recorded, so the next pass leaves the event alone.
-        guard Self.awaitsLink(event) else { return .held }
+        guard awaitsLink(event, in: attempt) else { return .held }
         registerFailure([event], message: message, isRejected: outcome == .rejected)
         return outcome
     }
 
-    /// Whether the event still waits for its link. Meanwhile the event may have
-    /// been removed, its upload stopped, or its file reported in S3 by an
-    /// upload from before a relaunch.
-    private static func awaitsLink(_ event: Event) -> Bool {
-        event.isStored && event.status == .sending && event.attachmentUploadKey == nil
+    /// Whether the event still waits for the link that `attempt` asks for.
+    /// Meanwhile the event may have been removed, its upload stopped and
+    /// started again, or its file reported in S3 by an upload from before a
+    /// relaunch.
+    private func awaitsLink(_ event: Event, in attempt: UUID) -> Bool {
+        event.isStored && uploadAttempts[event.id] == attempt
+            && event.status == .sending && event.attachmentUploadKey == nil
     }
 
     /// The uploader's report on a file. A file now in S3 is named in the event,
@@ -652,9 +703,9 @@ final class EventProducer {
     /// a pause or an end waits for the answer to the batch that timer sent.
     private func exchange(_ events: [Event], fileOf: UUID?,
                           _ buildRequest: () throws -> (URLRequest, Data)) async -> Outcome {
-        let carriesFixes = events.contains { $0.type == .locationStream }
-        if carriesFixes { fixRequestsInFlight += 1 }
-        defer { if carriesFixes { fixRequestAnswered() } }
+        let carriesPhoneFixes = events.contains(where: \.isPhoneFix)
+        if carriesPhoneFixes { fixRequestsInFlight += 1 }
+        defer { if carriesPhoneFixes { fixRequestAnswered() } }
         // Read now, because the owner can discard an edit, or edit the event, while it is on its way.
         let edits = events.compactMap(EventEdit.init)
         // No edit changes an event that travels in a batch.
@@ -737,8 +788,8 @@ final class EventProducer {
     }
 
     /// Lets `fixesAnswered` callers go on once the last request carrying fixes
-    /// has its answer. Each checks again, since a pass can start the next
-    /// batch before they run.
+    /// the phone took has its answer. Each checks again, since a pass can start
+    /// the next batch before they run.
     private func fixRequestAnswered() {
         fixRequestsInFlight -= 1
         guard fixRequestsInFlight == 0 else { return }

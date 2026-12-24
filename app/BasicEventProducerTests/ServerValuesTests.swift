@@ -196,7 +196,7 @@ final class ServerValuesTests: XCTestCase {
     func testARenamedTripFollowsItsTripStart() async throws {
         for fates in Fate.allCases.flatMap({ first in Fate.allCases.map { [first, $0] } }) {
             for order in [[0, 1], [1, 0]] {
-                let trip = fixture.trips.startTrip(named: "Kyto")
+                let trip = fixture.trips.startTrip(named: "Kyto", publishWhileLive: true)
                 let start = fixture.attempted(.tripStart, text: "Kyto")
                 let names = ["Kyoto", "Kyoto in July"]
                 let queued = [try revise(start, EventChanges(text: names[0])), try revise(start, EventChanges(text: names[1]))]
@@ -440,13 +440,13 @@ final class ServerValuesTests: XCTestCase {
         try assertLastRequestAsks(note)
     }
 
-    /// A pass lists what it sends once, so an edit saved meanwhile is not in it.
+    /// The edit goes out ahead of the event, which takes the change along too.
     func testAnEventEditedDuringAPassGoesOutAsThePhoneShowsIt() async throws {
         let first = unconfirmedNote(), note = unconfirmedNote()
         first.createdAt = earlier
         onItsWay = { [unowned self] in _ = try revise(note, question) }
         await producer.flushPending()
-        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.map { $0.first?["type"] as? String }, ["note", "event_edit", "note"])
         try assertLastRequestAsks(note)
     }
 
@@ -653,7 +653,7 @@ final class ServerValuesTests: XCTestCase {
     /// The phone holds the only copy of an event of a deleted trip.
     func testAnEventOfADeletedTripKeepsItsChanges() throws {
         for isEditedAgain in [false, true] {
-            let trip = fixture.trips.startTrip(named: "Kyoto")
+            let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
             let note = sentNote()
             let edit = try revise(note, EventChanges(text: "Noodles"))
             fixture.trips.markDeleted(trip.id)

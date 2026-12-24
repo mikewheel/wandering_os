@@ -34,8 +34,9 @@ extension OwnerEvent {
 /// What the server says about one event.
 enum EventServerState: Equatable {
     case found(OwnerEvent)
-    /// 404 or 409: the server has not stored the event yet. A server from
-    /// before this route answers 404 as well.
+    /// 409: the server has received the event and cannot tell about it yet.
+    case notArchived
+    /// 404: the server never received the event.
     case unknown
     /// 410: the event's trip was deleted with `trip_delete`.
     case tripDeleted
@@ -89,8 +90,10 @@ final class EventStateClient: EventStateFetching {
             guard let event = try? Formatters.apiDecoder.decode(OwnerEvent.self, from: data),
                   event.eventId == eventId.uuidString.lowercased() else { throw EventStateError.badResponse }
             return .found(event)
-        case 404, 409:
+        case 404:
             return .unknown
+        case 409:
+            return .notArchived
         case 410:
             return .tripDeleted
         default:

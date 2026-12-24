@@ -27,4 +27,4 @@ the web viewer, the iOS app and their tests, plus the publish whitelist if frien
 - Leave the legacy fixtures in services/shared/fixtures unchanged. They define the v0.1.0 wire shape, which the API accepts forever.
 - Every consumer must tolerate duplicate delivery. If the type needs special handling in one, write the duplicate-delivery test before the handler.
 - The Flink job counts every type except `event_edit`, `event_delete` and `trip_delete` as activity at its capture time (`EventRecord.isActivity`). A new type that describes other events or a whole trip belongs in that exception, with a test in flink/src/test/java/dev/wanderingos/flink/StayRulesTest.java.
-- Deploy the server side before a client that emits the type, because the API rejects types it does not know. `workout` is an example of a type the server handles and the iOS app does not emit.
+- Deploy the server side before a client that emits the type, because the API rejects types it does not know. `workout` went this way: every consumer handled it before the app imported Apple Watch workouts.

@@ -3,15 +3,15 @@ import XCTest
 @testable import BasicEventProducer
 
 /// The app's location tracking, with a stand-in for CoreLocation: what it
-/// records, what it does without permission or without the privacy zones, and
-/// when a launch starts it again.
+/// records, what it does without permission or without the privacy zones,
+/// when a launch starts it again, and what a launch by Health does.
 @MainActor
 final class LocationStreamEngineTests: XCTestCase {
     private var app: TrackingApp!
 
     override func setUp() async throws {
         app = TrackingApp(try StoreFixture())
-        app.trips.startTrip(named: "Kyoto")
+        app.trips.startTrip(named: "Kyoto", publishWhileLive: true)
     }
 
     private func zone(at latitude: Double) -> PrivacyZone {
@@ -168,7 +168,7 @@ final class LocationStreamEngineTests: XCTestCase {
     func testTrackingSwitchedOnBeforeTheTripGoesOnToo() {
         app.trips.endTrip()
         app.engine.start()
-        app.trips.startTrip(named: "Osaka")
+        app.trips.startTrip(named: "Osaka", publishWhileLive: true)
         app = app.relaunched()
         XCTAssertTrue(app.engine.isStreaming)
     }
@@ -197,6 +197,66 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.fixture.allEvents.map(\.latitude), [35.1])
     }
 
+    // MARK: A launch by Health
+
+    /// The app, with the workout import on, as Health launches it in the
+    /// background for a workout of the trip under way.
+    private func launchedForAWorkout() -> TrackingApp {
+        let workout = WorkoutSample(uuid: UUID(), activity: .hike, start: Date(), end: Date(timeIntervalSinceNow: 1_500),
+                                    activeSeconds: 1_440, distanceMeters: 5_230, indoor: false,
+                                    timeZoneIdentifier: "Asia/Tokyo", sourceProductType: "Watch7,1")
+        return app.relaunched { $0.health.batches = [.success(WorkoutBatch(samples: [workout], anchor: nil))] }
+    }
+
+    func testALaunchForAWorkoutImportsItAndTrackingGoesOn() async {
+        await app.workouts.setEnabled(true)
+        app.engine.start()
+
+        app = launchedForAWorkout()
+        XCTAssertTrue(app.health.isObserving, "before anything that waits")
+        XCTAssertTrue(app.engine.isStreaming)
+        await app.health.workoutSaved()
+        XCTAssertEqual(app.fixture.allEvents.map(\.type), [.workout])
+        XCTAssertEqual(app.fixture.allEvents.map(\.tripId), [app.trips.activeTrip?.id])
+        XCTAssertTrue(app.engine.isStreaming)
+    }
+
+    func testALaunchWatchesHealthBeforeTrackingBegins() async {
+        await app.workouts.setEnabled(true)
+        app.engine.start()
+
+        var watchesHealth: Bool?
+        app = app.relaunched { launched in
+            launched.location.onBegin = { [health = launched.health] in watchesHealth = health.isObserving }
+        }
+        XCTAssertEqual(watchesHealth, true)
+    }
+
+    func testALaunchForAWorkoutLeavesTrackingOffDuringAPause() async {
+        await app.workouts.setEnabled(true)
+        app.engine.start()
+        app.lifecycle.pause()
+
+        app = launchedForAWorkout()
+        await app.health.workoutSaved()
+        XCTAssertEqual(app.fixture.allEvents.filter { $0.type == .workout }.map(\.tripId), [app.trips.activeTrip?.id])
+        XCTAssertFalse(app.engine.isStreaming)
+        XCTAssertEqual(app.location.backgroundSessions, 0)
+    }
+
+    func testALaunchWatchesHealthOnlyWhileTheImportIsOn() async {
+        app = app.relaunched()
+        XCTAssertFalse(app.health.isObserving, "never switched on")
+
+        await app.workouts.setEnabled(true)
+        app = app.relaunched()
+        XCTAssertTrue(app.health.isObserving)
+
+        await app.workouts.setEnabled(false)
+        app = app.relaunched()
+        XCTAssertFalse(app.health.isObserving, "switched off")
+    }
+
     // MARK: A launch that leaves tracking off
 
     /// Tracking is off after this launch. It stays off at the next one too,
@@ -207,7 +267,7 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.location.backgroundSessions, 0, why, file: file, line: line)
 
         app.trips.resumeTrip()
-        if !app.trips.hasActiveTrip { app.trips.startTrip(named: "The next trip") }
+        if !app.trips.hasActiveTrip { app.trips.startTrip(named: "The next trip", publishWhileLive: true) }
         app = app.relaunched()
         XCTAssertFalse(app.engine.isStreaming, "\(why), at the launch after it", file: file, line: line)
     }
@@ -264,7 +324,7 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.server.asked, [trip.id, trip.id])
         XCTAssertFalse(app.engine.isStreaming)
 
-        app.trips.startTrip(named: "The next trip")
+        app.trips.startTrip(named: "The next trip", publishWhileLive: true)
         await app.tripState.checkTrackedTrip()
         XCTAssertEqual(app.server.asked.count, 2, "nothing is asked while tracking is off")
     }
@@ -316,18 +376,24 @@ final class LocationStreamEngineTests: XCTestCase {
 
     // MARK: Who calls it
 
-    func testTheAppDelegateRunsTheLaunchWorkOnce() {
+    func testTheAppDelegateWatchesHealthAndStartsTracking() async {
+        await app.workouts.setEnabled(true)
+        app.engine.start()
+        app = app.closed()
         let delegate = AppDelegate()
-        var launches = 0
-        delegate.onLaunch = { launches += 1 }
+        delegate.launchWork = app.launchWork
+        XCTAssertFalse(app.health.isObserving)
+
         XCTAssertTrue(delegate.application(.shared, didFinishLaunchingWithOptions: nil))
-        XCTAssertEqual(launches, 1)
+        XCTAssertTrue(app.health.isObserving)
+        XCTAssertTrue(app.engine.isStreaming)
+        XCTAssertEqual(app.location.backgroundSessions, 1)
     }
 
-    /// The suite runs inside the app, whose delegate `BasicEventProducerApp`
-    /// connects to the engine. Without a trip, a launch clears the stored
+    /// The suite runs inside the app, whose delegate has its `LaunchWork` from
+    /// `BasicEventProducerApp`. Without a trip, a launch clears the stored
     /// switch, which no other code does while tracking is off.
-    func testTheAppConnectsItsLaunchToTheEngine() throws {
+    func testTheAppGivesItsDelegateTheLaunchWork() throws {
         let stored = UserDefaults.standard
         try XCTSkipIf(stored.data(forKey: "trips.active") != nil, "the app on this simulator has a trip under way")
         addTeardownBlock { stored.removeObject(forKey: "locationStream.isOn") }
@@ -350,6 +416,8 @@ private final class TrackingApp {
     let engine: LocationStreamEngine
     let server = FakeTripServer()
     let tripState: TripStateService
+    let health = FakeWorkoutSource()
+    let workouts: WorkoutImporter
     /// The question about the trip that the launch put to `server`.
     private(set) var questionAtLaunch: Task<Void, Never>?
 
@@ -371,14 +439,25 @@ private final class TrackingApp {
                                       zones: zones, defaults: fixture.defaults, host: location.host)
         tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: server, tracking: engine,
                                      producer: producer, defaults: fixture.defaults)
+        workouts = WorkoutImporter(settings: fixture.settings, trips: fixture.trips, store: fixture.store,
+                                   producer: producer, source: health, filter: { [zones] in zones.filter },
+                                   eventState: EventStateService(store: fixture.store, client: FakeEventServer(),
+                                                                 tripState: tripState),
+                                   defaults: fixture.defaults)
     }
 
-    /// The app after it was closed, or ended by iOS, and launched again.
-    /// `change` is what differs at this launch.
+    var launchWork: LaunchWork { LaunchWork(workouts: workouts, tracking: engine, trips: trips, tripState: tripState) }
+
+    /// The app after it was closed, or ended by iOS, before its next launch
+    /// has begun its work.
+    func closed() -> TrackingApp { TrackingApp(StoreFixture(relaunching: fixture)) }
+
+    /// The app after it was closed and launched again. `change` is what
+    /// differs at this launch.
     func relaunched(_ change: (TrackingApp) -> Void = { _ in }) -> TrackingApp {
-        let app = TrackingApp(StoreFixture(relaunching: fixture))
+        let app = closed()
         change(app)
-        app.questionAtLaunch = app.engine.restartAfterLaunch(during: app.trips, asking: app.tripState)
+        app.questionAtLaunch = app.launchWork.begin()
         return app
     }
 
@@ -396,6 +475,8 @@ private final class FakeLocation {
     private(set) var permissionRequests = 0
     /// Background sessions begun and not ended.
     private(set) var backgroundSessions = 0
+    /// Runs as tracking begins one.
+    var onBegin: () -> Void = {}
     /// Times live updates were asked for.
     private(set) var streams = 0
     private var updates: AsyncThrowingStream<LocationStreamEngine.Update, any Error>.Continuation?
@@ -407,6 +488,7 @@ private final class FakeLocation {
             authorization: { _ in self.authorization },
             requestAuthorization: { _ in self.permissionRequests += 1 },
             beginBackgroundSession: {
+                self.onBegin()
                 self.backgroundSessions += 1
                 return { self.backgroundSessions -= 1 }
             },

@@ -241,7 +241,8 @@ export class ObservabilityStack extends Stack {
         title: 'Flink: KPUs above zero while a live trip runs',
         width: 8,
         left: [flinkMetric('KPUs', 'KPUs')],
-        right: [flinkMetric('fullRestarts', 'full restarts')],
+        // Flink 2.2 and later publish numRestarts and no fullRestarts.
+        right: [flinkMetric('numRestarts', 'restarts')],
       }),
       new cloudwatch.GraphWidget({
         title: 'Ledger table',
