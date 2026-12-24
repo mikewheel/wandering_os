@@ -230,6 +230,73 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(sentTexts(), ["New", "0", "1"])
     }
 
+    /// A pass can be busy for minutes, and what the owner took back is not to wait that long.
+    func testChangesMadeDuringAPassGoAheadOfTheRestOfIt() async {
+        let producer = makeProducer()
+        let old = fixture.attempted(.note, text: "Old")
+        let gone = fixture.attempted(.note, text: "Gone")
+        route(points: 20)
+        for text in ["First", "Second", "Third"] { store.create(type: .note, text: text) }
+        reply = { [unowned self] _ in
+            switch requests.count {
+            case 1:
+                store.edit(old, text: "New")
+                store.deleteEverywhere([gone])
+            case 3: store.edit(old, text: "Newer")
+            default: break
+            }
+            return 202
+        }
+        await producer.resendDue()
+        XCTAssertEqual(sequence, ["note 1", "event_edit 2", "note 1", "event_edit 1", "note 1", "route 20"])
+        XCTAssertEqual(requests[1].compactMap { $0["type"] as? String }, ["event_edit", "event_delete"])
+    }
+
+    /// Every delay is over by the next request.
+    func testAPassTriesAnEditThatTheServerKeepsFailingOnce() async {
+        let producer = makeProducer()
+        let old = fixture.attempted(.note, text: "Old")
+        for text in ["First", "Second", "Third"] { store.create(type: .note, text: text) }
+        reply = { [unowned self] envelopes in
+            clock += RetryPolicy.maxDelay
+            if requests.count == 1 { store.edit(old, text: "New") }
+            // Ends a pass that would go on without end.
+            if requests.count == 20 { fixture.settings.autoSend = false }
+            return envelopes.first?["type"] as? String == "event_edit" ? 503 : 202
+        }
+        await producer.flushPending()
+        XCTAssertEqual(sequence, ["note 1", "event_edit 1", "note 1", "note 1"])
+    }
+
+    /// The server may fail every edit, and the second error in a row ends the pass.
+    func testCapturesGoBetweenAFailedEditAndOneMadeMeanwhile() async {
+        let producer = makeProducer()
+        let old = fixture.attempted(.note, text: "Old")
+        store.edit(old, text: "New")
+        for text in ["First", "Second"] { store.create(type: .note, text: text) }
+        reply = { [unowned self] envelopes in
+            if requests.count == 1 { store.edit(old, text: "Newer") }
+            return envelopes.first?["type"] as? String == "event_edit" ? 503 : 202
+        }
+        await producer.resendDue()
+        XCTAssertEqual(sentTexts(), ["New", "First", "Second", "Newer"])
+    }
+
+    func testWithAutoSendOffAnEditMadeDuringSendAllWaits() async throws {
+        fixture.settings.autoSend = false
+        let producer = makeProducer()
+        let old = fixture.attempted(.note, text: "Old")
+        for text in ["First", "Second"] { store.create(type: .note, text: text) }
+        var edit: Event?
+        reply = { [unowned self] _ in
+            if requests.count == 1 { edit = store.edit(old, text: "New") }
+            return 202
+        }
+        await producer.flushPending()
+        XCTAssertEqual(sentTexts(), ["First", "Second"])
+        XCTAssertEqual(try XCTUnwrap(edit).status, .pending)
+    }
+
     func testServerErrorsBetweenSuccessesDoNotStopAPass() async {
         let producer = makeProducer()
         let notes = (0..<6).map { store.create(type: .note, text: $0.isMultiple(of: 2) ? "bad" : "good") }

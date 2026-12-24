@@ -241,8 +241,11 @@ final class EventProducer {
         let waiting = waitingIDs(automatic: automatic)
         var queue = requests(for: waiting)
         var outcomes: [Outcome] = []
+        // Edits and deletions of single events that this pass has sent. One that failed waits for the next pass.
+        var tried: Set<UUID> = []
         while !queue.isEmpty {
             let request = queue.removeFirst()
+            if request.kind == .revisions { tried.formUnion(request.ids) }
             // Looked up again each time: an event can be deleted while the pass runs.
             let events = request.ids.compactMap(store.event(withId:))
             let isTripDeletion = events.first?.type == .tripDelete
@@ -255,6 +258,7 @@ final class EventProducer {
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
             }
+            queue = revisionsDue(besides: queue, tried: tried) + queue
             if request.kind == .revisions, answers.last == .serverError { queue = Self.queueAfterFailedRevision(queue) }
             queue = tripDeletionsDue(besides: queue) + queue
         }
@@ -327,15 +331,27 @@ final class EventProducer {
         return event.type == .locationStream && !event.isPhoneFix ? .route : .other
     }
 
+    // These two run after every request of a pass, which can be busy for
+    // minutes, so each reads its own kind of event alone: a long backlog takes
+    // time to read.
+
     /// Deletions of trips that were confirmed, or became due again, since the
-    /// pass made its list. A pass can be busy for minutes.
+    /// pass made its list.
     private func tripDeletionsDue(besides queue: [Request]) -> [Request] {
-        // This runs after every request, so it reads the deletions alone: a long backlog takes time to read.
         guard !store.trips.waitingDeletions.isEmpty else { return [] }
+        return requests(for: due(among: store.tripDeletions(), besides: queue))
+    }
+
+    /// Edits and deletions of single events that were made, or became due,
+    /// since the pass made its list, without those it has tried.
+    private func revisionsDue(besides queue: [Request], tried: Set<UUID>) -> [Request] {
+        requests(for: due(among: store.unsentRevisions(), besides: queue).filter { !tried.contains($0) })
+    }
+
+    private func due(among events: [Event], besides queue: [Request]) -> [UUID] {
+        guard !events.isEmpty else { return [] }
         let queued = Set(queue.flatMap(\.ids))
-        return policy.due(resendItems(among: store.tripDeletions().filter(isWaiting)), now: now())
-            .filter { !queued.contains($0) }
-            .map { Request(ids: [$0], kind: .other) }
+        return policy.due(resendItems(among: events.filter(isWaiting)), now: now()).filter { !queued.contains($0) }
     }
 
     private static func canBatch(_ event: Event) -> Bool {
