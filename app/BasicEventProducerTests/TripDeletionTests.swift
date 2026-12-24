@@ -84,8 +84,8 @@ final class TripDeletionTests: XCTestCase {
     /// A photo of the active trip, or of `trip`, with its file.
     @discardableResult
     private func photo(text: String, status: EventStatus, in trip: TripRecord? = nil) -> Event {
-        let event = store.create(type: .photo, text: text, trip: trip.map { .fixed($0.id) } ?? .active,
-                                 blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+        let event = try! store.create(type: .photo, text: text, trip: trip.map { .fixed($0.id) } ?? .active,
+                                      blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
         event.status = status
         if status != .pending { event.lastAttemptAt = clock }
         store.save()

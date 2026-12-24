@@ -10,14 +10,19 @@ import XCTest
 @MainActor
 final class AudioRecorderTests: XCTestCase {
     private var silence: Silence!
+    private var memos: UnsentMemos!
     private var recorder: AudioRecorder!
 
     override func setUp() async throws {
         silence = Silence()
-        recorder = AudioRecorder(microphone: silence.microphone)
+        memos = .temporary()
+        recorder = AudioRecorder(microphone: silence.microphone, memos: memos)
     }
 
-    override func tearDown() async throws { recorder = nil }
+    override func tearDown() async throws {
+        recorder = nil
+        try? FileManager.default.removeItem(at: memos.directory)
+    }
 
     /// Starts a recording that records nothing.
     private func record() async throws -> RecorderSpy {
@@ -167,8 +172,8 @@ final class AudioRecorderTests: XCTestCase {
     }
 
     /// Its clock runs on the main run loop, which keeps it.
-    func testTheClockStopsWithItsRecorder() async throws {
-        _ = try await record()
+    func testTheRecordingStopsWithItsScreen() async throws {
+        let spy = try await record()
         let clock = try XCTUnwrap(recorder.timer)
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertTrue(clock.isValid, "it runs as long as its recorder is there")
@@ -176,6 +181,7 @@ final class AudioRecorderTests: XCTestCase {
         recorder = nil
         try await wait { !clock.isValid }
         XCTAssertFalse(clock.isValid, "it goes on for as long as the app runs")
+        XCTAssertTrue(spy.isClosed, "the next visit could not offer it")
         XCTAssertFalse(silence.isOpen)
     }
 
@@ -207,7 +213,7 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertTrue(done())
     }
 
-    /// The recording is lost with its screen. A tap on the tab in front closes
+    /// The recording ends with its screen. A tap on the tab in front closes
     /// the screen as the back button does.
     func testTheWaysOutOpenOnceTheRecordingIsStopped() async throws {
         let host = try await open()
@@ -223,6 +229,25 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertTrue(host.hasWayBack)
         XCTAssertTrue(host.hasTabBar)
         XCTAssertEqual(silence.recorders.count, 1)
+    }
+
+    /// The Capture tab can keep the recorder of a closed screen, and a recording
+    /// that starts after the owner left would go on unseen.
+    func testTheWaysOutCloseWithTheTapOnRecord() async throws {
+        var slow = silence.microphone
+        slow.isAllowed = { try? await Task.sleep(for: .seconds(2)); return true }
+        recorder = AudioRecorder(microphone: slow, memos: memos)
+        let host = try await open()
+        defer { host.close() }
+        try await host.press(row: recordButton)
+        await host.settle(1.5) { !host.hasWayBack && !host.hasTabBar }
+        XCTAssertFalse(recorder.isRecording, "it has not started yet")
+        XCTAssertFalse(host.hasWayBack)
+        XCTAssertFalse(host.hasTabBar)
+        await host.settle(10) { recorder.isRecording }
+        recorder.stop()
+        await host.settle(10) { host.hasWayBack && host.hasTabBar }
+        XCTAssertTrue(host.hasWayBack)
     }
 
     /// A call can end the recording just before the owner reaches for Stop,
@@ -261,6 +286,8 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertTrue(host.location.hasPendingOneShot)
         await host.settle(10) { !host.hasEnabledBarButton }
         XCTAssertFalse(host.hasEnabledBarButton, "a second tap would send it twice")
+        XCTAssertFalse(host.hasWayBack, "the next visit would offer it again")
+        XCTAssertFalse(host.hasTabBar)
         try await host.press(row: recordButton)
         await host.settle { false }
         XCTAssertFalse(recorder.isRecording)
@@ -279,66 +306,5 @@ final class AudioRecorderTests: XCTestCase {
     private func wait(until done: () -> Bool) async throws {
         let end = Date() + 5
         while !done(), Date() < end { try await Task.sleep(for: .milliseconds(20)) }
-    }
-}
-
-/// A microphone that records nothing.
-private final class Silence: @unchecked Sendable {
-    enum Failure: Error { case opening, recorder, start }
-
-    var isAllowed = true
-    var failure: Failure?
-    private(set) var recorders: [RecorderSpy] = []
-    private(set) var openings = 0
-    /// Whether the audio session is held, and other apps are silent.
-    private(set) var isOpen = false
-
-    var microphone: Microphone {
-        Microphone(
-            isAllowed: { self.isAllowed },
-            open: {
-                self.openings += 1
-                self.isOpen = true
-                if self.failure == .opening { throw Failure.opening }
-            },
-            close: { self.isOpen = false },
-            recorder: { url in
-                if self.failure == .recorder { throw Failure.recorder }
-                let spy = try RecorderSpy(url: url, settings: [AVFormatIDKey: Int(kAudioFormatMPEG4AAC)])
-                spy.starts = self.failure != .start
-                self.recorders.append(spy)
-                return spy
-            }
-        )
-    }
-}
-
-/// Records how it was asked to record, and records nothing.
-private final class RecorderSpy: AVAudioRecorder, @unchecked Sendable {
-    var starts = true
-    /// Infinite for a recording without a limit.
-    private(set) var requestedDuration: TimeInterval?
-    private(set) var isClosed = false
-    var isRunning = false
-    private var time: TimeInterval = 0
-
-    override var isRecording: Bool { isRunning }
-
-    override var currentTime: TimeInterval {
-        get { time }
-        set { time = newValue }
-    }
-
-    override func record() -> Bool { record(forDuration: .infinity) }
-
-    override func record(forDuration duration: TimeInterval) -> Bool {
-        requestedDuration = duration
-        isRunning = starts
-        return starts
-    }
-
-    override func stop() {
-        isRunning = false
-        isClosed = true
     }
 }

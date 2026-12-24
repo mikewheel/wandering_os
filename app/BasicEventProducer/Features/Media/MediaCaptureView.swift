@@ -31,9 +31,10 @@ struct MediaCaptureView: View {
     @State private var isPreparingVideo = false
     @State private var errorText: String?
 
-    /// `photo` is a picture already taken with the camera.
-    init(photo: UIImage? = nil) {
+    /// `photo` or `video` is one already taken with the camera.
+    init(photo: UIImage? = nil, video: URL? = nil) {
         _pendingImage = State(initialValue: photo)
+        _pendingVideoURL = State(initialValue: video)
     }
 
     var body: some View {
@@ -180,6 +181,7 @@ struct MediaCaptureView: View {
     private func send() async {
         isSending = true
         defer { isSending = false }
+        errorText = nil
         // Read before the first wait: a library pick that finishes loading
         // meanwhile must not change what is sent.
         let selectedImage = pendingImage
@@ -205,17 +207,21 @@ struct MediaCaptureView: View {
             if let geotag {
                 metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
             }
-            let event = store.create(
-                type: .photo,
-                createdAt: createdAt,
-                text: captionOrNil,
-                metadata: metadata,
-                tzOffsetMin: plan?.tzOffsetMin,
-                trip: trip,
-                blob: (jpeg.data, "image/jpeg", "jpg")
-            )
-            producer.submit(event)
-            dismiss()
+            do {
+                let event = try store.create(
+                    type: .photo,
+                    createdAt: createdAt,
+                    text: captionOrNil,
+                    metadata: metadata,
+                    tzOffsetMin: plan?.tzOffsetMin,
+                    trip: trip,
+                    blob: (jpeg.data, "image/jpeg", "jpg")
+                )
+                producer.submit(event)
+                dismiss()
+            } catch {
+                errorText = error.localizedDescription
+            }
         } else if let recorded = selectedVideo {
             var url = recorded
             var metadata: [String: JSONValue] = [:]
@@ -249,18 +255,22 @@ struct MediaCaptureView: View {
                 }
             }
             defer { if url != recorded { try? FileManager.default.removeItem(at: url) } }
-            let event = store.create(
-                type: .video,
-                fileURL: url,
-                mimeType: mimeType(for: url),
-                createdAt: createdAt,
-                text: captionOrNil,
-                metadata: metadata,
-                tzOffsetMin: plan?.tzOffsetMin,
-                trip: trip
-            )
-            producer.submit(event)
-            dismiss()
+            do {
+                let event = try store.create(
+                    type: .video,
+                    fileURL: url,
+                    mimeType: mimeType(for: url),
+                    createdAt: createdAt,
+                    text: captionOrNil,
+                    metadata: metadata,
+                    tzOffsetMin: plan?.tzOffsetMin,
+                    trip: trip
+                )
+                producer.submit(event)
+                dismiss()
+            } catch {
+                errorText = error.localizedDescription
+            }
         }
     }
 

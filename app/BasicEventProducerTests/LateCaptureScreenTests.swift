@@ -71,11 +71,15 @@ final class LateCaptureScreenTests: XCTestCase {
     }
 
     func testAVoiceNote() async throws {
-        let recording = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).m4a")
-        try Data("audio".utf8).write(to: recording)
-        let recorder = AudioRecorder()
-        recorder.recordedURL = recording
+        let silence = Silence()
+        let memos = UnsentMemos.temporary()
+        defer { try? FileManager.default.removeItem(at: memos.directory) }
+        let recorder = AudioRecorder(microphone: silence.microphone, memos: memos)
         try await show(AudioCaptureView(recorder: recorder))
+        try await host.press(row: IndexPath(item: 0, section: 0))
+        await host.settle(10) { recorder.isRecording }
+        try Data("audio".utf8).write(to: try XCTUnwrap(silence.recorders.last).url)
+        recorder.stop()
         try await deleteTripAndSend()
         try await assertKept(.audio)
     }

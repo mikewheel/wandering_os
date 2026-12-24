@@ -255,11 +255,22 @@ final class ScreenHost {
         list.delegate?.collectionView?(list, performPrimaryActionForItemAt: row)
     }
 
-    /// Follows the link that makes up a row of a list.
+    /// Follows the link that makes up a row of a list, and waits until the
+    /// screen behind it covers the list.
     func follow(row: IndexPath) async throws {
         let list = try await form(withRow: row)
         list.selectItem(at: row, animated: false, scrollPosition: [])
         list.delegate?.collectionView?(list, didSelectItemAt: row)
+        await settle(10) { list.window == nil }
+        XCTAssertNil(list.window, "row \(row) leads nowhere")
+    }
+
+    /// Goes back to the screen before, as the back button does.
+    func goBack() async throws {
+        let stack = try XCTUnwrap(views(UINavigationBar.self).first?.delegate as? UINavigationController)
+        let left = try XCTUnwrap(stack.popViewController(animated: true), "no screen to go back to")
+        await settle(10) { left.viewIfLoaded?.window == nil }
+        XCTAssertNil(left.viewIfLoaded?.window)
     }
 
     /// Swipes a row to the left and presses a button that this uncovers.

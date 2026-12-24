@@ -1,11 +1,14 @@
 import Foundation
 
-/// What a photo or video from the library will be saved with. The capture
-/// screen shows it before sending.
+/// What a photo or video from the library will be saved with, or a voice memo
+/// from an earlier visit to the Audio screen. The capture screen shows it
+/// before sending.
 struct LibraryCapturePlan: Equatable {
+    enum Item { case media, memo }
+
     enum Place: Equatable {
         case recorded(MediaOrigin.Place)
-        /// The file has no location. The phone's own is never used instead.
+        /// None is known. The phone's own is never used instead.
         case missing
         /// "Include Location" is off.
         case switchedOff
@@ -14,6 +17,7 @@ struct LibraryCapturePlan: Equatable {
         case privacyZone
     }
 
+    let item: Item
     let createdAt: Date
     let tzOffsetMin: Int
     /// False when the file has no date and the current time stands in.
@@ -24,8 +28,9 @@ struct LibraryCapturePlan: Equatable {
     let tripMark: TripDeletedMark?
 
     @MainActor
-    init(origin: MediaOrigin, includeLocation: Bool, filter: ZoneFilter, trips: TripManager,
+    init(origin: MediaOrigin, item: Item = .media, includeLocation: Bool, filter: ZoneFilter, trips: TripManager,
          openedDuring: UUID?, now: Date = Date(), timeZone: TimeZone = .current) {
+        self.item = item
         createdAt = origin.takenAt ?? now
         tzOffsetMin = origin.tzOffsetMin ?? EnvelopeBuilder.tzOffsetMinutes(at: createdAt, in: timeZone)
         hasOwnDate = origin.takenAt != nil

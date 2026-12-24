@@ -58,7 +58,7 @@ final class EventStore {
         refreshWaitingDeletions()
     }
 
-    /// Create an event from in-memory bytes (or no blob at all).
+    /// Create an event without a file.
     ///
     /// An `id` names the event for a source that derives ids from its own
     /// records, such as Apple Watch workouts. When an event with that id is
@@ -77,26 +77,35 @@ final class EventStore {
                 streamSessionId: UUID? = nil,
                 tzOffsetMin: Int? = nil,
                 trip: TripStamp,
-                capturedHere: Bool = true,
-                blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
+                capturedHere: Bool = true) -> Event {
         if let id, let stored = event(withId: id) { return stored }
-        var blobFilename: String?
-        var blobMIME: String?
-        var blobBytes: Int?
-        if let blob, let written = try? BlobStore.shared.write(blob.data, fileExtension: blob.fileExtension) {
-            blobFilename = written.filename
-            blobBytes = written.byteCount
-            blobMIME = blob.mimeType
-        }
         let event = insert(id: id ?? UUID(), type: type, createdAt: createdAt, text: text, metadata: metadata,
                            streamSessionId: streamSessionId, tzOffsetMin: tzOffsetMin, trip: trip,
-                           capturedHere: capturedHere,
-                           blobFilename: blobFilename, blobMIME: blobMIME, blobBytes: blobBytes)
+                           capturedHere: capturedHere)
         save()
         return event
     }
 
-    /// Create an event that adopts an already-recorded file (audio/video).
+    /// Create an event with a file of these bytes. Without room for the file it
+    /// throws `FileNotStored` and creates nothing.
+    @discardableResult
+    func create(type: EventType,
+                createdAt: Date = Date(),
+                text: String? = nil,
+                metadata: [String: JSONValue]? = nil,
+                tzOffsetMin: Int? = nil,
+                trip: TripStamp,
+                blob: (data: Data, mimeType: String, fileExtension: String)) throws -> Event {
+        let written = try BlobStore.shared.write(blob.data, fileExtension: blob.fileExtension)
+        let event = insert(type: type, createdAt: createdAt, text: text, metadata: metadata,
+                           tzOffsetMin: tzOffsetMin, trip: trip,
+                           blobFilename: written.filename, blobMIME: blob.mimeType, blobBytes: written.byteCount)
+        save()
+        return event
+    }
+
+    /// Create an event with a copy of an already-recorded file (audio/video).
+    /// Without room for the copy it throws `FileNotStored` and creates nothing.
     @discardableResult
     func create(type: EventType,
                 fileURL: URL,
@@ -105,16 +114,11 @@ final class EventStore {
                 text: String? = nil,
                 metadata: [String: JSONValue]? = nil,
                 tzOffsetMin: Int? = nil,
-                trip: TripStamp) -> Event {
-        var blobFilename: String?
-        var blobBytes: Int?
-        if let adopted = try? BlobStore.shared.adopt(fileAt: fileURL) {
-            blobFilename = adopted.filename
-            blobBytes = adopted.byteCount
-        }
+                trip: TripStamp) throws -> Event {
+        let adopted = try BlobStore.shared.adopt(fileAt: fileURL)
         let event = insert(type: type, createdAt: createdAt, text: text, metadata: metadata,
-                           streamSessionId: nil, tzOffsetMin: tzOffsetMin, trip: trip,
-                           blobFilename: blobFilename, blobMIME: mimeType, blobBytes: blobBytes)
+                           tzOffsetMin: tzOffsetMin, trip: trip,
+                           blobFilename: adopted.filename, blobMIME: mimeType, blobBytes: adopted.byteCount)
         save()
         return event
     }

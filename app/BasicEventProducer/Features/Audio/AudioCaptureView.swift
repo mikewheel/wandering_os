@@ -1,27 +1,30 @@
 import SwiftUI
 
 /// "Send an audio recording" — record a voice memo of up to 30 minutes,
-/// optionally transcribe it on-device, and send it all at once.
+/// optionally transcribe it on-device, and send it all at once. A memo that was
+/// not sent is offered on the next visit, with the time, place and trip of its
+/// recording (`LibraryCapturePlan`).
 struct AudioCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Environment(LocationService.self) private var location
     @Environment(LocationStreamEngine.self) private var engine
     @Environment(PrivacyZoneStore.self) private var zoneStore
+    @Environment(TripManager.self) private var trips
     @Environment(\.dismiss) private var dismiss
     @OpenedTrip private var openedTrip
 
-    @State private var recorder = AudioRecorder()
+    @State private var recorder: AudioRecorder
+    @State private var isOpen = false
+    @State private var isStarting = false
     @State private var caption = ""
     @State private var includeLocation = true
     @State private var transcript = ""
     @State private var isTranscribing = false
     @State private var isSending = false
     @State private var asksToReplace = false
+    @State private var asksToDiscard = false
 
-    init() {}
-
-    /// A screen that holds a recording already made.
     init(recorder: AudioRecorder) {
         _recorder = State(initialValue: recorder)
     }
@@ -52,6 +55,19 @@ struct AudioCaptureView: View {
                     Label(recorder.summary, systemImage: "checkmark.circle")
                         .foregroundStyle(.green)
                         .font(.caption)
+                    Button("Discard", systemImage: "trash", role: .destructive) { asksToDiscard = true }
+                        .confirmationDialog("Discard the memo of \(AudioRecorder.clock(recorder.recordedDuration))?",
+                                            isPresented: $asksToDiscard, titleVisibility: .visible) {
+                            Button("Discard", role: .destructive, action: discard)
+                        } message: {
+                            Text("It has not been sent.")
+                        }
+                }
+            }
+
+            if let error = recorder.lastError {
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
             }
 
@@ -76,36 +92,45 @@ struct AudioCaptureView: View {
                 }
             }
 
+            if let plan { LibraryCaptureSection(plan: plan) }
+
             Section("Caption / notes") {
                 TextField("Optional caption", text: $caption, axis: .vertical).lineLimit(1...4)
             }
 
-            IncludeLocationSection(isOn: $includeLocation)
-
-            if let error = recorder.lastError {
-                Section {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                }
+            if recorder.origin == nil {
+                IncludeLocationSection(isOn: $includeLocation)
+            } else if recorder.origin?.place != nil {
+                IncludeLocationSection(isOn: $includeLocation, footer: "Attaches the place of the recording.")
             }
         }
         // The screen closes once the memo is sent, and a recording begun
-        // meanwhile would be lost with it.
+        // meanwhile would go on unseen.
         .disabled(isSending)
+        .onChange(of: includeLocation) { recorder.keepPlace(includeLocation) }
         .navigationTitle("Audio")
         .navigationBarTitleDisplayMode(.inline)
-        // A recording is lost with its screen, so it is stopped first. A tap
-        // on the Capture tab would close the screen as well.
-        .navigationBarBackButtonHidden(recorder.isRecording)
-        .toolbarVisibility(recorder.isRecording ? .hidden : .automatic, for: .tabBar)
+        // A tap on the Capture tab closes the screen as the back button does.
+        .navigationBarBackButtonHidden(isBusy)
+        .toolbarVisibility(isBusy ? .hidden : .automatic, for: .tabBar)
+        // Another tab in between is no new visit.
+        .onAppear {
+            if !isOpen { recorder.restore() }
+            isOpen = true
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: { Task { await send() } }) {
                     if isSending { ProgressView() } else { Text("Send") }
                 }
-                .disabled(recorder.recordedURL == nil || recorder.isRecording || isSending)
+                .disabled(recorder.recordedURL == nil || isBusy)
             }
         }
     }
+
+    /// The screen has to stay. Without it a recording would go on unseen, and a
+    /// memo on its way out would be offered again on the next visit.
+    private var isBusy: Bool { isStarting || recorder.isRecording || isSending }
 
     private func toggleRecording() async {
         if recorder.isRecording {
@@ -118,8 +143,24 @@ struct AudioCaptureView: View {
     }
 
     private func record() async {
-        await recorder.start()
+        isStarting = true
+        defer { isStarting = false }
+        await recorder.start(at: CaptureGeotagger.placeInHand(location: location, engine: engine, zones: zoneStore))
+        recorder.keepPlace(includeLocation)
         if recorder.isRecording { transcript = "" }
+    }
+
+    private func discard() {
+        recorder.discard()
+        transcript = ""
+    }
+
+    /// What a memo from an earlier visit will be saved with.
+    private var plan: LibraryCapturePlan? {
+        recorder.origin.map {
+            LibraryCapturePlan(origin: $0, item: .memo, includeLocation: includeLocation,
+                               filter: zoneStore.filter, trips: trips, openedDuring: openedTrip)
+        }
     }
 
     private func runTranscription() async {
@@ -128,10 +169,10 @@ struct AudioCaptureView: View {
         defer { isTranscribing = false }
         do {
             let words = try await Transcriber.transcribe(url: url)
-            // The next recording can have begun meanwhile.
+            // The next recording can have begun meanwhile, or the memo is gone.
             if recorder.recordedURL == url { transcript = words }
         } catch {
-            recorder.lastError = error.localizedDescription
+            if recorder.recordedURL == url { recorder.lastError = error.localizedDescription }
         }
     }
 
@@ -139,24 +180,39 @@ struct AudioCaptureView: View {
         guard let url = recorder.recordedURL else { return }
         isSending = true
         defer { isSending = false }
+        recorder.lastError = nil
 
         let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         var metadata: [String: JSONValue] = ["durationSeconds": .double(recorder.recordedDuration)]
         if !transcript.isEmpty { metadata["transcript"] = .string(transcript) }
-        if includeLocation,
-           let geotag = await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore) {
+        let plan = plan
+        let geotag: [String: JSONValue]? = if let plan {
+            plan.locationMetadata
+        } else if includeLocation {
+            await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore)
+        } else {
+            nil
+        }
+        if let geotag {
             metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
         }
 
-        let event = store.create(
-            type: .audio,
-            fileURL: url,
-            mimeType: "audio/mp4",
-            text: text.isEmpty ? nil : text,
-            metadata: metadata,
-            trip: .capture(openedDuring: openedTrip)
-        )
-        producer.submit(event)
-        dismiss()
+        do {
+            let event = try store.create(
+                type: .audio,
+                fileURL: url,
+                mimeType: "audio/mp4",
+                createdAt: plan?.createdAt ?? Date(),
+                text: text.isEmpty ? nil : text,
+                metadata: metadata,
+                tzOffsetMin: plan?.tzOffsetMin,
+                trip: plan.map { .fixed($0.trip?.id) } ?? .capture(openedDuring: openedTrip)
+            )
+            producer.submit(event)
+            recorder.discard()   // the event has a copy
+            dismiss()
+        } catch {
+            recorder.lastError = error.localizedDescription
+        }
     }
 }

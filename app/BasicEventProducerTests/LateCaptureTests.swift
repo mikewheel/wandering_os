@@ -57,8 +57,8 @@ final class LateCaptureTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).m4a")
         try Data("audio".utf8).write(to: file)
 
-        let memo = store.create(type: .audio, fileURL: file, mimeType: "audio/mp4",
-                                trip: .capture(openedDuring: trip.id))
+        let memo = try store.create(type: .audio, fileURL: file, mimeType: "audio/mp4",
+                                    trip: .capture(openedDuring: trip.id))
         XCTAssertEqual(memo.tripId, trip.id)
         store.delete(memo)
     }

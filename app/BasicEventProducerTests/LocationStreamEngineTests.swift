@@ -34,6 +34,17 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.fixture.allEvents.map(\.streamSessionId), [app.engine.currentSessionId])
     }
 
+    /// During a trip only tracking has a fresh fix.
+    func testAVoiceMemoTakesItsPlaceFromTracking() async {
+        app.engine.start()
+        app.location.send(latitude: 35.1)
+        await waitUntil("a fix is in hand") { app.engine.latestFix != nil }
+        let idle = LocationService(manager: SilentLocationManager(.authorizedWhenInUse))
+        XCTAssertEqual(CaptureGeotagger.placeInHand(location: idle, engine: app.engine, zones: app.zones),
+                       MediaOrigin.Place(latitude: 35.1, longitude: TrackingApp.longitude, altitude: 40,
+                                         horizontalAccuracy: 6))
+    }
+
     func testASessionBeginsWithAPositionAtMostAMinuteOld() async {
         app.engine.start()
         // The last ones CoreLocation knew, which it hands over first.

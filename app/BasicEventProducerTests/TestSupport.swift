@@ -52,10 +52,16 @@ extension EventStore {
     @discardableResult
     func create(id: UUID? = nil, type: EventType, createdAt: Date = Date(), text: String? = nil,
                 metadata: [String: JSONValue]? = nil, streamSessionId: UUID? = nil, tzOffsetMin: Int? = nil,
-                capturedHere: Bool = true,
-                blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
+                capturedHere: Bool = true) -> Event {
         create(id: id, type: type, createdAt: createdAt, text: text, metadata: metadata, streamSessionId: streamSessionId,
-               tzOffsetMin: tzOffsetMin, trip: .active, capturedHere: capturedHere, blob: blob)
+               tzOffsetMin: tzOffsetMin, trip: .active, capturedHere: capturedHere)
+    }
+
+    /// One with a file, for which a test machine has room.
+    @discardableResult
+    func create(type: EventType, text: String? = nil,
+                blob: (data: Data, mimeType: String, fileExtension: String)) -> Event {
+        try! create(type: type, text: text, trip: .active, blob: blob)
     }
 }
 

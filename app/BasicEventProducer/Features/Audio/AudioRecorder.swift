@@ -2,11 +2,13 @@ import Foundation
 import AVFoundation
 import Combine
 import Observation
+import UIKit
 
 /// Records a voice memo of up to `maximumDuration` to an AAC `.m4a` file that
 /// can be sent all at once. The recording goes on while the phone is locked,
 /// through the `audio` background mode. A phone call or an alarm ends it, and
-/// what was recorded until then is kept.
+/// what was recorded until then is kept. A memo that is neither sent nor
+/// discarded waits in `UnsentMemos` for the next visit to the Audio screen.
 @MainActor
 @Observable
 final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
@@ -14,40 +16,90 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
     var elapsed: TimeInterval = 0
     var recordedURL: URL?
     var recordedDuration: TimeInterval = 0
+    /// When and where the memo on hand was recorded, if that was on an earlier
+    /// visit. One of this visit is saved with the time and place of Send.
+    private(set) var origin: MediaOrigin?
     var lastError: String?
     /// A call, an alarm or another app ended the recording.
     private(set) var wasInterrupted = false
 
     @ObservationIgnored private let microphone: Microphone
+    @ObservationIgnored private let memos: UnsentMemos
     @ObservationIgnored private var recorder: AVAudioRecorder?
+    /// When and where the running recording or the memo on hand was made. Its
+    /// note has no place while "Include Location" is off.
+    @ObservationIgnored private var made = MediaOrigin()
     @ObservationIgnored private(set) var timer: Timer?
-    @ObservationIgnored private var interruptions: AnyCancellable?
+    @ObservationIgnored private var endings: [AnyCancellable] = []
 
-    init(microphone: Microphone = .phone) {
+    init(microphone: Microphone = .phone, memos: UnsentMemos = .shared) {
         self.microphone = microphone
+        self.memos = memos
     }
 
-    /// Replaces the last recording once the new one runs.
-    func start() async {
+    /// Takes up the memo that an earlier visit left, as the screen opens.
+    /// SwiftUI can hand the screen the recorder of that visit again.
+    func restore() {
+        guard !isRecording else { return }
+        reset()
+        lastError = nil
+        for memo in memos.all {
+            guard let duration = memo.duration else {
+                memos.remove(memo.url)
+                lastError = "The last recording could not be saved."
+                continue
+            }
+            recordedURL = memo.url
+            recordedDuration = duration
+            origin = memo.origin
+            made = memo.origin
+            return
+        }
+    }
+
+    /// Notes the place of the recording for a later visit, or leaves it out,
+    /// as "Include Location" is switched.
+    func keepPlace(_ isKept: Bool) {
+        guard let url = recorder?.url ?? recordedURL else { return }
+        var origin = made
+        if !isKept { origin.place = nil }
+        try? memos.note(origin, for: url)
+    }
+
+    /// Drops the memo on hand, which was sent or is not wanted.
+    func discard() {
+        guard let recordedURL else { return }
+        memos.remove(recordedURL)
+        reset()
+    }
+
+    /// Replaces the memo on hand once the new recording runs. `place` is where
+    /// the phone is, for a memo that is sent on a later visit.
+    func start(at place: MediaOrigin.Place? = nil) async {
         guard await microphone.isAllowed() else {
             lastError = "Microphone access denied. Enable it in Settings."
             return
         }
+        let url = memos.newFile()
+        let now = Date()
+        let origin = MediaOrigin(takenAt: now, tzOffsetMin: EnvelopeBuilder.tzOffsetMinutes(at: now), place: place)
         do {
             try microphone.open()
-            let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+            try memos.note(origin, for: url)
             let recorder = try microphone.recorder(url)
             recorder.delegate = self
             recorder.isMeteringEnabled = true
-            guard begin(recorder) else {
-                lastError = "Couldn't start recording."
-                microphone.close()
+            if begin(recorder) {
+                made = origin
+                memos.keepOnly(url)
                 return
             }
+            lastError = "Couldn't start recording."
         } catch {
             lastError = error.localizedDescription
-            microphone.close()
         }
+        memos.remove(url)
+        microphone.close()
     }
 
     /// Starts `recorder` for `maximumDuration` at most.
@@ -57,16 +109,21 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
         reset()
         isRecording = true
         lastError = nil
-        startTimer()
-        interruptions = NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
-            .filter { $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                == AVAudioSession.InterruptionType.began.rawValue }
-            .sink { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.wasInterrupted = true
-                    self?.stop()
-                }
-            }
+        startTimer(for: recorder)
+        endings = [
+            NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+                .filter { $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                    == AVAudioSession.InterruptionType.began.rawValue }
+                .sink { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.wasInterrupted = true
+                        self?.stop()
+                    }
+                },
+            // The owner swiped the app closed. A file that nothing closes cannot be played.
+            NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.stop() } },
+        ]
         return true
     }
 
@@ -83,17 +140,19 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
         recordedURL = nil
         recordedDuration = 0
         elapsed = 0
+        origin = nil
         wasInterrupted = false
     }
 
-    /// Moves `elapsed` along during a recording. The screen can close
-    /// meanwhile, and the recording ends with it. The run loop keeps the timer,
-    /// which then ends itself and lets other apps' sound come back.
-    private func startTimer() {
+    /// Moves `elapsed` along during a recording. The run loop keeps the timer.
+    /// When this object goes with its screen meanwhile, the timer closes the
+    /// file for the next visit, ends itself and lets other apps' sound come back.
+    private func startTimer(for recorder: AVAudioRecorder) {
         timer?.invalidate()
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self, microphone] timer in
             guard self != nil else {
                 timer.invalidate()
+                recorder.stop()
                 microphone.close()
                 return
             }
@@ -123,7 +182,7 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
         if recorder?.url == url {
             timer?.invalidate()
             timer = nil
-            interruptions = nil
+            endings = []
             recorder = nil
             isRecording = false
             recordedURL = url
@@ -131,7 +190,7 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
             microphone.close()
         }
         if let error, recordedURL == url {
-            reset()
+            discard()
             lastError = error
         }
     }

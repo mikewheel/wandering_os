@@ -1,5 +1,10 @@
 import Foundation
 
+/// The phone could not store the file of an event, as when it is full.
+struct FileNotStored: LocalizedError {
+    var errorDescription: String? { "Not sent: the phone could not store the file. Free some space, then send again." }
+}
+
 /// On-disk storage for event binary payloads (images, video, audio, BLE dumps).
 ///
 /// Files live under Application Support/Blobs and are referenced from `Event` by
@@ -23,7 +28,11 @@ struct BlobStore {
     @discardableResult
     func write(_ data: Data, fileExtension: String) throws -> (filename: String, byteCount: Int) {
         let filename = UUID().uuidString + (fileExtension.isEmpty ? "" : ".\(fileExtension)")
-        try data.write(to: url(for: filename), options: .atomic)
+        do {
+            try data.write(to: url(for: filename), options: .atomic)
+        } catch {
+            throw FileNotStored()
+        }
         return (filename, data.count)
     }
 
@@ -33,8 +42,12 @@ struct BlobStore {
         let ext = source.pathExtension
         let filename = UUID().uuidString + (ext.isEmpty ? "" : ".\(ext)")
         let dest = url(for: filename)
-        try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.copyItem(at: source, to: dest)
+        do {
+            try FileManager.default.copyItem(at: source, to: dest)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)   // what a full phone took of it
+            throw FileNotStored()
+        }
         return (filename, fileSize(of: filename) ?? 0)
     }
 

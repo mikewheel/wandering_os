@@ -2,6 +2,10 @@ import SwiftUI
 
 /// Home screen: a menu of capture modalities. Each feature adds its own row/section.
 struct CaptureHomeView: View {
+    var microphone = Microphone.phone
+    var memos = UnsentMemos.shared
+    @State private var hasUnsentMemo = false
+
     var body: some View {
         NavigationStack {
             List {
@@ -27,8 +31,11 @@ struct CaptureHomeView: View {
                 }
 
                 Section("Audio") {
-                    NavigationLink { AudioCaptureView() } label: {
-                        CaptureRow(type: .audio, subtitle: "Voice memo + optional transcript")
+                    NavigationLink {
+                        AudioCaptureView(recorder: AudioRecorder(microphone: microphone, memos: memos))
+                    } label: {
+                        CaptureRow(type: .audio, subtitle: hasUnsentMemo ? "A memo has not been sent"
+                                                                         : "Voice memo + optional transcript")
                     }
                 }
 
@@ -56,6 +63,8 @@ struct CaptureHomeView: View {
                 }
             }
             .navigationTitle("Capture")
+            // Also when a capture screen closes.
+            .onAppear { hasUnsentMemo = memos.all.contains { $0.duration != nil } }
         }
     }
 }

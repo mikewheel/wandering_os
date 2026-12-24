@@ -4,9 +4,9 @@ import ImageIO
 
 /// When and where a photo or video from the library was taken, read from the
 /// file's own metadata. The system picker includes that metadata, so this needs
-/// no photo-library permission.
-struct MediaOrigin: Equatable, Sendable {
-    struct Place: Equatable, Sendable {
+/// no photo-library permission. `UnsentMemos` keeps the same for a voice memo.
+struct MediaOrigin: Equatable, Codable, Sendable {
+    struct Place: Equatable, Codable, Sendable {
         var latitude: Double
         var longitude: Double
         var altitude: Double?
