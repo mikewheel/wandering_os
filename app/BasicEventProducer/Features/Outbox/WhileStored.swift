@@ -1,35 +1,45 @@
 import SwiftData
 import SwiftUI
 
-/// A screen about events on this phone. It closes once all of them have been
-/// removed, as a trip's events are when the server accepts the trip's
-/// deletion, because the properties of a removed event cannot be read.
+/// A screen about events on this phone. It shows those that are still here,
+/// because the properties of a removed event cannot be read. Once all of them
+/// have been removed, as a trip's events are when the server accepts the
+/// trip's deletion, it closes.
 struct WhileStored<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var isGone = false
+    /// How many events had been removed at the last save.
+    @State private var removals = 0
     private let events: [Event]
-    private let content: () -> Content
+    private let content: ([Event]) -> Content
 
-    init(_ events: [Event], @ViewBuilder content: @escaping () -> Content) {
+    init(_ events: [Event], @ViewBuilder content: @escaping ([Event]) -> Content) {
         self.events = events
         self.content = content
     }
 
+    init(_ event: Event, @ViewBuilder content: @escaping () -> Content) {
+        self.init([event]) { _ in content() }
+    }
+
     var body: some View {
+        let stored = self.stored
         Group {
-            if isGone || !hasStoredEvent {
+            if stored.isEmpty {
                 // A covered screen closes after the one on top of it.
                 DidAppear { dismiss() }
             } else {
-                content()
+                content(stored)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave)) { _ in
-            if !isGone, !hasStoredEvent { isGone = true }
+            removals = events.count { !$0.isStored }
         }
     }
 
-    private var hasStoredEvent: Bool { events.contains(where: \.isStored) }
+    private var stored: [Event] {
+        _ = removals   // SwiftUI draws the screen again once this changes.
+        return events.filter(\.isStored)
+    }
 }
 
 /// An empty view that acts once its screen has finished appearing. `onAppear`

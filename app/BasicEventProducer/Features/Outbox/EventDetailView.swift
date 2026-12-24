@@ -15,7 +15,7 @@ struct EventDetailView: View {
     @State private var pendingDeletion: PendingDeletion?
 
     var body: some View {
-        WhileStored([event]) { details }
+        WhileStored(event) { details }
     }
 
     private var details: some View {
