@@ -61,7 +61,8 @@ delivery.
 
 1. A capture screen calls `store.create(...)`. [EventStore](BasicEventProducer/Core/EventStore.swift) writes any attachment to disk, adds the trip
    id, timezone offset and device context, and saves an `Event` with status `pending`. Videos are prepared before this step (see
-   [Photo and video quality](#photo-and-video-quality)).
+   [Photo and video quality](#photo-and-video-quality)). When the phone has no room for the attachment, nothing is saved: the screen stays
+   open and says so, and Send works once there is space.
 2. The screen calls `producer.submit(event)` and closes. With auto-send on, [EventProducer](BasicEventProducer/Core/EventProducer.swift) posts the
    event in a task of its own and asks iOS for background time to finish it ([BackgroundTime.swift](BasicEventProducer/Core/BackgroundTime.swift)).
    The size of the attachment file on disk decides how it travels:
@@ -419,12 +420,12 @@ Sent from the screen it was recorded on, a memo gets the time and place of Send,
 | | Value |
 | --- | --- |
 | Date and timezone offset | Those of the start of the recording |
-| Place | The one the phone had in hand as the recording started, at most a minute old, with "Include Location" on and outside the privacy zones. Otherwise none |
+| Place | The phone's position as the recording started, from a fix at most a minute old. None inside a privacy zone without a decoy the server has had for two minutes, or when "Include Location" was off as the last visit ended |
 | Trip | The one that was under way then |
 
 - The caption and the transcript are not kept.
-- Swiping the app closed during a recording ends it, and the memo is kept. After a crash during a recording its file cannot be played, and the
-  Audio screen says that the memo is lost.
+- Swiping the app closed during a recording ends it, and the memo is kept. After a crash during a recording its file cannot be played. The app
+  removes it, and the Audio screen says "The last recording could not be saved."
 
 ### HTTP calls
 
@@ -614,7 +615,8 @@ During a trip started with Publish while live off, the Blog tab opens the home p
 server reports that the owner released it on the website.
 
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
-`Application Support/inbox.json`. Settings, trips, zones, whether tracking is on, the workout import's start, the times it was off, its
+`Application Support/inbox.json`. A voice memo that was not sent lies in `Application Support/UnsentMemos`, beside a JSON file with the time and
+place of its recording. Settings, trips, zones, whether tracking is on, the workout import's start, the times it was off, its
 anchor and routes still to come, and the stretches of the phone's track whose fixes were removed are in `UserDefaults`.
 
 The Outbox needs every event for its list, and tracking saves one every few seconds.
@@ -682,6 +684,7 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Trips released, renamed or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed), `InboxDeletionTests` (replies that leave with their trip or question) |
 | Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |
+| A phone without room for the file of a capture | `FullPhoneTests` |
 | Apple Watch workouts | `WorkoutIdentityTests`, `WorkoutActivityTests`, `WorkoutEnvelopeTests`, `WorkoutImportPlanTests`, `WorkoutRoutePlanTests`, `WorkoutRouteBacklogTests`, `WorkoutImporterTests`, `HealthKitWorkoutSampleTests`, `EventStoreImportTests`, `WorkoutScreenTests` (its row, screen, edit sheet and deletion in the Outbox, the import's section in Settings, and the import as the app comes to the front) |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 

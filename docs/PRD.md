@@ -248,7 +248,10 @@ Client `eventId` = UUIDv4 (dedupe only), except for an imported Apple Watch work
     trip under way when it is saved. With none under way, it belongs to the
     one under way when its screen opened if that trip is marked deleted, and
     stays on the phone with it. Sent without a trip, it would be published as
-    a stray (§9.7).
+    a stray (§9.7). A library item, and a voice memo sent on a later visit,
+    belong to the trip that was under way when they were made (§4.10).
+11. **A capture whose file the phone cannot store**, as when it is full, is
+    neither saved nor sent. Its screen stays open and says so.
 
 ### 4.2 Maps instead of JSON
 1. `location` detail: MapKit `Map` with marker; raw metadata collapses behind a disclosure.
@@ -345,6 +348,7 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 1. **Fix acquisition — battery first (§4.9 budget):** reuse the freshest fix already in hand (stream engine's last fix or the one-shot service's `latest`) when ≤ 60 s old — no radio wake. Only otherwise request a one-shot, raced against a 5 s timeout. On denial/timeout/error the capture proceeds **without** coordinates — location never blocks or fails a capture. One-shots are single-slot: a newer request supersedes a pending one, which resumes with an error instead of stranding its caller (a stranded await would silently lose the capture behind it).
 2. **Privacy (§4.6 layer a):** the fix is checked against the zone filter at attach time. Inside a drop zone the coordinates are omitted but the event still sends (unlike location events, where the whole fix is dropped). Mask zones the server has had for two minutes don't drop client-side — their coords upload for server-side relocation, mirroring `zoneVerdict`; until then a mask zone drops like a drop zone.
 3. **Wire shape:** `LocationService.metadata` keys (`latitude`/`longitude`/`horizontalAccuracy`/…) merge into the event's `meta` without clobbering the form's own keys (characterCount, durationSeconds, width/height, model, …). Downstream the event becomes `:Geo` and joins `TRACK` (§3.3, §6.1) — no schema change; `geoOf()` already reads both meta spellings for any type.
+4. **Library items and earlier voice memos** keep the time, place and trip of the picture or recording, and no position is requested. The toggle and the zone filter apply to that place. A voice memo that was neither sent nor discarded waits on the phone, and the next visit to the Audio screen offers it.
 
 ### 4.11 Trip marker places
 

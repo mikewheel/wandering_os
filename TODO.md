@@ -37,7 +37,7 @@ Open work in priority order: sections first, then items within each section. Eac
    | Turn on "Track location", swipe the app closed, and open it again | "Track location" is on and the fixes count from zero. After a pause and a swipe, tracking stays off until you resume | 167 |
    | Turn auto-send off and leave tracking on. Walk a minute, save a note, walk another minute, then turn auto-send on again | Two "Location stream" rows in the Outbox. A swipe on one deletes only its own fixes | 185 |
    | Start a voice memo, lock the phone, talk for half a minute, unlock, stop | "Transcribe on device" gives all the words. When a timer rings during a memo, the screen shows "Recorded" and Send works | 185 |
-   | Start a voice memo and swipe the app closed while it still records. Open it again | The Capture tab says "A memo has not been sent". The Audio screen offers what was recorded, with the time, place and trip of the recording | 194 |
+   | With tracking on, walk a few steps, start a voice memo and swipe the app closed while it still records. Open it again | The Capture tab says "A memo has not been sent". The Audio screen offers what was recorded, with the time, place and trip of the recording | 194 |
    | In airplane mode, edit a sent note and write a new one, then go online | Both go out by themselves | 172 |
    | Release the trip: on the homepage in the Blog tab, open "Hidden and held trips" and press Re-publish | The Blog tab opens the trip's page with LIVE. Anyone can see the page from now until you delete the trip | 140 |
    | Send a 20-second video | "Preparing video…", then the upload in the Outbox, then the clip on the trip's page. Note how long "Preparing video…" took | 123 |
@@ -190,6 +190,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-24 · A photo, video, voice memo or Bluetooth capture stays on its screen when the phone has no room for its file. Before, the event went out without the file, and the file was lost
 - 2026-12-24 · A voice memo that was not sent is kept when you leave the Audio screen or iOS ends the app. The Capture tab says so, and the next visit offers it with the time, place and trip of its recording
 - 2026-12-24 · `just replay` stops before it changes anything when the archive bucket is empty, Kafka refuses the connection, or `--trip` or `--since` has no usable value. Before, `--reset` with a wrong bucket cleared the chain positions of every trip and reported success, and `--reset --trip` with an empty variable replayed everything
 - 2026-12-24 · The stream job's JAR leaves out an HTTP client that the job never used, and is 2.4 MB smaller
