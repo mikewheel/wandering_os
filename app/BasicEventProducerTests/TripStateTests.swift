@@ -514,16 +514,32 @@ final class TripStateServiceTests: XCTestCase {
         XCTAssertEqual(trips.activeTrip?.id, trip.id)
     }
 
-    func testAFailureOrAnUnknownPastTripChangesNothing() async {
+    func testAnErrorOrAnUnknownPastTripChangesNothing() async {
         let kyoto = pastTrip(named: "Kyoto")
         let osaka = pastTrip(named: "Osaka")
         let nara = pastTrip(named: "Nara")
-        server.answers[kyoto.id] = .failure(URLError(.notConnectedToInternet))
+        server.answers[kyoto.id] = .failure(TripStateError.http(401, "missing or invalid bearer token"))
         server.answers[osaka.id] = .success(.unknown)
-        server.answers[nara.id] = .failure(TripStateError.http(401, "missing or invalid bearer token"))
+        server.answers[nara.id] = .failure(TripStateError.badResponse)
         await makeService().checkPastTrips([kyoto.id, osaka.id, nara.id], for: .outbox)
-        XCTAssertEqual(server.asked.count, 3)
+        XCTAssertEqual(server.asked.count, 3, "an answer about one trip says nothing about the next")
         XCTAssertEqual(trips.deletedTripIDs, [])
+    }
+
+    /// Each further question would wait for its timeout too.
+    func testTheFirstQuestionWithoutAnAnswerEndsTheRound() async {
+        let past = ["Kyoto", "Osaka", "Nara"].map(pastTrip(named:))
+        let service = makeService()
+        let failures: [Error] = [URLError(.timedOut), URLError(.notConnectedToInternet), TripStateError.notConfigured]
+        for (round, failure) in failures.enumerated() {
+            for trip in past { server.answers[trip.id] = .failure(failure) }
+            await service.checkPastTrips(Set(past.map(\.id)), for: .outbox)
+            XCTAssertEqual(server.asked.count, round + 1, "\(failure)")
+        }
+
+        for trip in past { server.answers[trip.id] = .success(.deleted) }
+        await service.checkPastTrips(Set(past.map(\.id)), for: .outbox)
+        XCTAssertEqual(trips.deletedTripIDs, Set(past.map(\.id)), "the next look asks about all of them")
     }
 
     func testAPastTripIsAskedAboutUntilTheServerHasAnswered() async {

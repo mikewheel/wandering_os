@@ -90,6 +90,10 @@ final class EventProducer {
     /// callers of `fixesAnswered` waiting for them.
     @ObservationIgnored private var fixRequestsInFlight = 0
     @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
+    /// The latest attempt to start each upload that asks for a link, by the
+    /// event's id. An attempt that the owner cancelled can still wait for its
+    /// answer when a tap on Send starts the next one.
+    @ObservationIgnored private var uploadAttempts: [UUID: UUID] = [:]
     /// Requests that carry a file and have no answer yet, by the event's id.
     @ObservationIgnored private var fileRequests: [UUID: Task<(Data, URLResponse), Error>] = [:]
     @ObservationIgnored private let network: () -> NetworkStatus
@@ -237,8 +241,11 @@ final class EventProducer {
         let waiting = waitingIDs(automatic: automatic)
         var queue = requests(for: waiting)
         var outcomes: [Outcome] = []
+        // Edits and deletions of single events that this pass has sent. One that failed waits for the next pass.
+        var tried: Set<UUID> = []
         while !queue.isEmpty {
             let request = queue.removeFirst()
+            if request.kind == .revisions { tried.formUnion(request.ids) }
             // Looked up again each time: an event can be deleted while the pass runs.
             let events = request.ids.compactMap(store.event(withId:))
             let isTripDeletion = events.first?.type == .tripDelete
@@ -251,6 +258,7 @@ final class EventProducer {
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
             }
+            queue = revisionsDue(besides: queue, tried: tried) + queue
             if request.kind == .revisions, answers.last == .serverError { queue = Self.queueAfterFailedRevision(queue) }
             queue = tripDeletionsDue(besides: queue) + queue
         }
@@ -323,15 +331,27 @@ final class EventProducer {
         return event.type == .locationStream && !event.isPhoneFix ? .route : .other
     }
 
+    // These two run after every request of a pass, which can be busy for
+    // minutes, so each reads its own kind of event alone: a long backlog takes
+    // time to read.
+
     /// Deletions of trips that were confirmed, or became due again, since the
-    /// pass made its list. A pass can be busy for minutes.
+    /// pass made its list.
     private func tripDeletionsDue(besides queue: [Request]) -> [Request] {
-        // This runs after every request, so it reads the deletions alone: a long backlog takes time to read.
         guard !store.trips.waitingDeletions.isEmpty else { return [] }
+        return requests(for: due(among: store.tripDeletions(), besides: queue))
+    }
+
+    /// Edits and deletions of single events that were made, or became due,
+    /// since the pass made its list, without those it has tried.
+    private func revisionsDue(besides queue: [Request], tried: Set<UUID>) -> [Request] {
+        requests(for: due(among: store.unsentRevisions(), besides: queue).filter { !tried.contains($0) })
+    }
+
+    private func due(among events: [Event], besides queue: [Request]) -> [UUID] {
+        guard !events.isEmpty else { return [] }
         let queued = Set(queue.flatMap(\.ids))
-        return policy.due(resendItems(among: store.tripDeletions().filter(isWaiting)), now: now())
-            .filter { !queued.contains($0) }
-            .map { Request(ids: [$0], kind: .other) }
+        return policy.due(resendItems(among: events.filter(isWaiting)), now: now()).filter { !queued.contains($0) }
     }
 
     private static func canBatch(_ event: Event) -> Bool {
@@ -500,12 +520,16 @@ final class EventProducer {
     /// link and hand the file to the uploader. The event goes out once
     /// `uploadFinished` reports the file in S3.
     private func startUpload(of event: Event, file: (url: URL, bytes: Int)) async -> Outcome {
+        let id = event.id
+        let attempt = UUID()
+        uploadAttempts[id] = attempt
+        defer { if uploadAttempts[id] == attempt { uploadAttempts[id] = nil } }
         event.status = .sending
         event.lastAttemptAt = now()
         event.isRejected = false
         store.save()
         let running = await uploader.activeEventIDs()
-        guard Self.awaitsLink(event) else { return .held }
+        guard awaitsLink(event, in: attempt) else { return .held }
         // Still uploading from an earlier attempt, perhaps before a relaunch.
         if running.contains(event.id) { return .uploading }
 
@@ -522,7 +546,7 @@ final class EventProducer {
                 guard let link = try? JSONDecoder().decode(UploadLink.self, from: data) else {
                     throw ProducerError.badResponse
                 }
-                guard Self.awaitsLink(event) else { return .held }
+                guard awaitsLink(event, in: attempt) else { return .held }
                 let allowsCellular = !settings.wifiOnlyLargeAttachments
                 try uploader.start(AttachmentUpload(eventID: event.id, uploadKey: link.uploadKey,
                                                     request: link.request(allowsExpensiveNetworkAccess: allowsCellular),
@@ -537,16 +561,18 @@ final class EventProducer {
             message = error.localizedDescription
         }
         // A cancel by the owner stays recorded, so the next pass leaves the event alone.
-        guard Self.awaitsLink(event) else { return .held }
+        guard awaitsLink(event, in: attempt) else { return .held }
         registerFailure([event], message: message, isRejected: outcome == .rejected)
         return outcome
     }
 
-    /// Whether the event still waits for its link. Meanwhile the event may have
-    /// been removed, its upload stopped, or its file reported in S3 by an
-    /// upload from before a relaunch.
-    private static func awaitsLink(_ event: Event) -> Bool {
-        event.isStored && event.status == .sending && event.attachmentUploadKey == nil
+    /// Whether the event still waits for the link that `attempt` asks for.
+    /// Meanwhile the event may have been removed, its upload stopped and
+    /// started again, or its file reported in S3 by an upload from before a
+    /// relaunch.
+    private func awaitsLink(_ event: Event, in attempt: UUID) -> Bool {
+        event.isStored && uploadAttempts[event.id] == attempt
+            && event.status == .sending && event.attachmentUploadKey == nil
     }
 
     /// The uploader's report on a file. A file now in S3 is named in the event,

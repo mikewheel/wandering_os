@@ -148,6 +148,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · An edit or a deletion made while the Outbox is sending goes out next. Before, it waited for the whole backlog. A file whose upload is cancelled and sent again goes up once, and a paused trip says when tracking cannot restart
 - 2026-12-23 · Tracking stays cheap after a look at the Outbox. Before, the app read every event on the phone after each fix, which took 64 % of a processor core with 5,000 events in a simulator and takes 1 % now
 - 2026-12-23 · A voice memo goes on while the phone is locked and is kept when a call or an alarm interrupts it. A tap on the Capture tab or on Record no longer throws it away
 - 2026-12-23 · In the Outbox, each row of a tracking session that a note or photo splits shows its own fixes, and a swipe deletes only those

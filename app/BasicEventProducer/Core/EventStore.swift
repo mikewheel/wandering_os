@@ -376,6 +376,15 @@ final class EventStore {
         return revision
     }
 
+    /// Edits and deletions of single events that wait to be sent.
+    func unsentRevisions() -> [Event] {
+        let types = [EventType.eventEdit, .eventDelete].map(\.rawValue)
+        let statuses = [EventStatus.pending, .failed].map(\.rawValue)
+        return (try? context.fetch(FetchDescriptor<Event>(predicate: #Predicate {
+            types.contains($0.typeRaw) && statuses.contains($0.statusRaw)
+        }))) ?? []
+    }
+
     /// Forget edits and deletions the server has accepted, deletions of trips
     /// included. Runs at launch, before any view can hold one.
     func removeDeliveredRevisions() {

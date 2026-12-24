@@ -440,13 +440,13 @@ final class ServerValuesTests: XCTestCase {
         try assertLastRequestAsks(note)
     }
 
-    /// A pass lists what it sends once, so an edit saved meanwhile is not in it.
+    /// The edit goes out ahead of the event, which takes the change along too.
     func testAnEventEditedDuringAPassGoesOutAsThePhoneShowsIt() async throws {
         let first = unconfirmedNote(), note = unconfirmedNote()
         first.createdAt = earlier
         onItsWay = { [unowned self] in _ = try revise(note, question) }
         await producer.flushPending()
-        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.map { $0.first?["type"] as? String }, ["note", "event_edit", "note"])
         try assertLastRequestAsks(note)
     }
 
