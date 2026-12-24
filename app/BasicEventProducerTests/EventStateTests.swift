@@ -74,11 +74,11 @@ final class EventStateClientTests: XCTestCase {
         }
     }
 
-    func testAnEventNotStoredYetAndADeletedTrip() async throws {
+    func testAnEventTheServerCannotTellAbout() async throws {
         for (status, body, expected) in [
             (404, #"{"error":"no event \#(wireId)"}"#, EventServerState.unknown),
             (404, #"{"message":"Not Found"}"#, .unknown),
-            (409, #"{"error":"not archived yet"}"#, .unknown),
+            (409, #"{"error":"not archived yet"}"#, .notArchived),
             (410, #"{"error":"this trip was deleted"}"#, .tripDeleted),
         ] {
             reply = { (status, body) }
@@ -468,13 +468,15 @@ final class EventStateServiceTests: XCTestCase {
         }
     }
 
-    func testAnEventTheServerHasNotStoredYetIsNoFailure() async {
+    func testAnEventTheServerCannotTellAboutYetIsNoFailure() async {
         let note = sentNote()
         let before = Copy(note)
-        server.answers = [.success(.unknown)]
-        await check(note)
-        XCTAssertEqual(server.asked, [note.id])
-        XCTAssertEqual(Copy(note), before)
+        for state in [EventServerState.unknown, .notArchived] {
+            server.answers = [.success(state)]
+            await check(note)
+            XCTAssertEqual(Copy(note), before, "\(state)")
+        }
+        XCTAssertEqual(server.asked, [note.id, note.id])
     }
 
     // MARK: What is asked
@@ -564,15 +566,18 @@ final class EventStateServiceTests: XCTestCase {
         store.delete(sent)
         for (id, reply, expected) in [
             (unconfirmed.id, answer(unconfirmed), false), (unconfirmed.id, answer(unconfirmed, deleted: true), true),
-            (unconfirmed.id, .success(.unknown), false), (removed.id, removed.kept, false),
-            (removed.id, removed.deleted, true), (removed.id, .success(.unknown), false),
+            (unconfirmed.id, .success(.unknown), false), (unconfirmed.id, .success(.notArchived), false),
+            (removed.id, removed.kept, false), (removed.id, removed.deleted, true),
+            (removed.id, .success(.notArchived), false),
+            // On neither side: it left the phone before the server had it.
+            (removed.id, .success(.unknown), true),
         ] as [(UUID, Result<EventServerState, Error>, Bool)] {
             server.answers = [reply]
             let wasDeleted = await service.wasDeleted(id, ofTrip: trip.id)
             XCTAssertEqual(wasDeleted, expected, "\(reply)")
             XCTAssertEqual(server.asked.last, id)
         }
-        XCTAssertEqual(server.asked.count, 6)
+        XCTAssertEqual(server.asked.count, 8)
         XCTAssertEqual(unconfirmed.text, "Lunch")
     }
 

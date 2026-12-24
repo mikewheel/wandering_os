@@ -85,6 +85,8 @@ final class WorkoutImporterTests: XCTestCase {
     private var requests: [[String: Any]] = []
     /// While true the server takes a request, and its answer is lost on the way back.
     private var losesAnswers = false
+    /// While true no request reaches the server.
+    private var isOffline = false
     /// Answers questions about events: the server has each one as it was sent.
     private var website: FakeEventServer!
     private var eventState: EventStateService!
@@ -158,6 +160,7 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     private func respond(to body: Data) throws -> (Data, URLResponse) {
+        if isOffline { throw URLError(.notConnectedToInternet) }
         let parts = String(decoding: body, as: UTF8.self).components(separatedBy: "\r\n\r\n")
         let json = try XCTUnwrap(parts.dropFirst().first?.components(separatedBy: "\r\n").first)
         let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
@@ -168,6 +171,7 @@ final class WorkoutImporterTests: XCTestCase {
 
     /// What `GET /v1/events/{eventId}` says about an event.
     private func serverState(of id: UUID) throws -> EventServerState {
+        if isOffline { throw URLError(.notConnectedToInternet) }
         let wireID = id.uuidString.lowercased()
         guard let sent = requests.first(where: { $0["eventId"] as? String == wireID }) else { return .unknown }
         let createdAt = try XCTUnwrap(Formatters.iso8601.date(from: XCTUnwrap(sent["createdAt"] as? String)))
@@ -1152,6 +1156,25 @@ final class WorkoutImporterTests: XCTestCase {
 
         XCTAssertEqual(website.asked, [WorkoutIdentity.eventId(forWorkout: run.uuid)])
         XCTAssertEqual(routeFixes(of: run).count, 5)
+    }
+
+    /// Removed after a send that never arrived, the workout is on no page.
+    func testTheRouteOfAWorkoutTheServerNeverReceivedStaysInHealthOnceTheWorkoutIsRemoved() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        isOffline = true
+        await importWithRoutes([run])
+        XCTAssertEqual(workoutEvents.map(\.status), [.failed])
+        store.delete(workoutEvents)
+        isOffline = false
+
+        source.routes[run.uuid] = route(of: run)
+        await importer.importNew()
+
+        XCTAssertEqual(website.asked.last, WorkoutIdentity.eventId(forWorkout: run.uuid))
+        XCTAssertTrue(source.routeReads.isEmpty)
+        XCTAssertTrue(fixture.allEvents.isEmpty)
+        XCTAssertEqual(WorkoutRouteBacklog.load(from: fixture.defaults), WorkoutRouteBacklog())
     }
 
     func testAWorkoutClearedWhileItsRouteIsReadLeavesTheRoute() async {

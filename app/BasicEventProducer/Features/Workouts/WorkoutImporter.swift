@@ -28,7 +28,7 @@ import Observation
 /// - The route of a deleted workout is not read. A deletion on the phone drops
 ///   it at once. The server is asked about a deletion on the website before
 ///   each read, and without its answer the route waits. A workout that was
-///   only removed from the phone keeps its route.
+///   only removed from the phone keeps its route if the server has received it.
 /// - An import runs when the app becomes active, on "Import now", and when
 ///   Health reports a new workout, which can wake the app in the background.
 ///   Health hears back once the new workouts are stored, and the questions
