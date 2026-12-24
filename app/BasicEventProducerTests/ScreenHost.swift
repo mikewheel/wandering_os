@@ -105,6 +105,12 @@ final class ScreenHost {
         return (0..<list.numberOfSections).map(list.numberOfItems(inSection:))
     }
 
+    /// How many screens lie on top of each other, the first one included.
+    var screenDepth: Int { views(UINavigationBar.self).first?.items?.count ?? 0 }
+
+    /// Whether the back button and a swipe leave the screen in front.
+    var hasWayBack: Bool { screenDepth > 1 && navigationItems.last?.hidesBackButton == false }
+
     /// Draws the screen at a text size of the phone's settings.
     func setTextSize(_ size: UIContentSizeCategory) { window?.traitOverrides.preferredContentSizeCategory = size }
 

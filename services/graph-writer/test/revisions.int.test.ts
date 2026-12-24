@@ -748,6 +748,63 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     expect(await readTrip(h, tripId)).toEqual(before)
   })
 
+  describe('the events on either side of a deleted or moved one', () => {
+    const cases: [string, number][] = [
+      ['delete', 318_000],
+      ['move', 319_000],
+    ]
+    const start = (how: string, idBase: number, tripId: string) => ({
+      located: (n: number, minute: number) =>
+        stamp(
+          makeEnvelope({
+            eventId: eid(idBase + n),
+            type: 'location',
+            tripId,
+            createdAt: at(minute),
+            meta: { lat: 44.3 + n * 0.001, lon: -68.2 - n * 0.001 },
+          }),
+        ),
+      change: (n: number, target: Envelope, minute: number) =>
+        stamp(
+          how === 'delete'
+            ? del(idBase + n, tripId, target.eventId)
+            : move(idBase + n, tripId, target.eventId, { minute }),
+        ),
+      expectChains: async (order: number[]) => {
+        const ids = order.map((n) => eid(idBase + n))
+        const links = ids.slice(1).map((b, i) => ({ a: ids[i], b }))
+        const trip = await readTrip(h, tripId)
+        expect(trip.next.map(({ a, b }) => ({ a, b }))).toEqual(links)
+        expect(trip.track.map(({ a, b }) => ({ a, b }))).toEqual(links)
+        expect(trip.first).toEqual([{ id: ids[0] }])
+      },
+    })
+
+    it.each(cases)('are linked after a new %s during a replay into a kept graph', async (how, idBase) => {
+      // The first new event takes the fast path from the reset pointers, so no
+      // edge leads from it to the target. The last one is spliced in behind the
+      // target. Both lie beside it in time when the delete or the move arrives.
+      const tripId = `test-rev-beside-replay-${how}`
+      const { located, change, expectChains } = start(how, idBase, tripId)
+      const kept = [located(1, 0), located(2, 10), located(3, 20), located(4, 60)]
+      const since = [located(5, 15), located(6, 50), located(7, 25)]
+      const ports = h.makePorts()
+      for (const env of kept) await writeEnvelope(env, ports)
+      await resetForReplay(ports, tripId)
+      for (const env of [...since, change(8, kept[2]!, 5), ...kept]) await writeEnvelope(env, ports)
+      await expectChains(how === 'delete' ? [1, 2, 5, 7, 6, 4] : [1, 3, 2, 5, 7, 6, 4])
+    })
+
+    it.each(cases)('are linked in the order of receipt after a %s among events of one time', async (how, idBase) => {
+      const tripId = `test-rev-beside-tie-${how}`
+      const { located, change, expectChains } = start(how, idBase + 100, tripId)
+      const events = [located(1, 0), located(2, 10), located(3, 10), located(4, 10), located(5, 20)]
+      const ports = h.makePorts()
+      for (const env of [...events, change(6, events[2]!, 15)]) await writeEnvelope(env, ports)
+      await expectChains(how === 'delete' ? [1, 2, 4, 5] : [1, 2, 4, 3, 5])
+    })
+  })
+
   it('never turns an edit into a bot job or a node', async () => {
     const ports = h.makePorts()
     await writeEnvelope(stamp(edit(305_000, null, eid(305_001), '@bot hello')), ports)

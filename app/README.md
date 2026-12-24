@@ -51,10 +51,11 @@ active trip.
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", the server's answer on a trip's name and on whether it was released or deleted (`TripStateService`, `TripStateClient`), and the trip that was under way when a capture screen opened (`OpenedTrip`) |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
 | `Features/Workouts` | Apple Watch workout import: the HealthKit reads, the importer, the rules for trips and route points, the Settings section |
-| `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs. `Outbox` holds the event's screen, the edit sheet and the server's answer on what became of an event (`EventStateService`, `EventStateClient`) |
+| `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs. `Outbox` holds what its list shows and when it is read (`OutboxListing`, `OutboxFeed`), the event's screen, the edit sheet and the server's answer on what became of an event (`EventStateService`, `EventStateClient`) |
 
-[Info.plist](Info.plist) holds the permission prompts and the two background modes, `location` and `bluetooth-central`.
-[BasicEventProducer.entitlements](BasicEventProducer.entitlements) grants HealthKit and its background delivery.
+[Info.plist](Info.plist) holds the permission prompts and the three background modes: `location` for tracking, `bluetooth-central` for Bluetooth
+captures and `audio` for voice memos. [BasicEventProducer.entitlements](BasicEventProducer.entitlements) grants HealthKit and its background
+delivery.
 
 ## From capture to upload
 
@@ -400,7 +401,8 @@ Settings → Media quality decides what a photo or video becomes before it is st
   not. A refused clip shows on its page as a text card with its caption.
 - Clips run up to a minute ([VideoLength.swift](BasicEventProducer/Features/Media/VideoLength.swift)). The camera stops recording at 60 s.
 - Videos recorded in the app are not saved to Photos, so with Optimized the 720p upload is the only copy.
-- Voice notes stop at 30 minutes, about 14 MB at 62 kbit/s, and the recorder shows the limit beside its clock.
+- Voice notes stop at 30 minutes, about 14 MB at 62 kbit/s, and the recorder shows the limit beside its clock. A recording goes on while the phone
+  is locked. A phone call or an alarm ends it, and what was recorded until then can be sent.
 
 ### HTTP calls
 
@@ -586,6 +588,11 @@ Events live in SwiftData. Attachments are files in `Application Support/Blobs`, 
 `Application Support/inbox.json`. Settings, trips, zones, whether tracking is on, the workout import's start, the times it was off, its
 anchor and routes still to come, and the stretches of the phone's track whose fixes were removed are in `UserDefaults`.
 
+The Outbox needs every event for its list, and tracking saves one every few seconds.
+[OutboxFeed.swift](BasicEventProducer/Features/Outbox/OutboxFeed.swift) reads them only while the Outbox is on screen, with a rest after each
+reading that lasts at least half a second. A `@Query` over all events reads them after every save, also behind another tab and while the phone is
+locked.
+
 When you add a property to `Event`, make it optional or give it a default, so existing stores still open. `EventType` raw values are stored with
 each event and must stay the same.
 
@@ -639,7 +646,7 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Location | `LocationServiceTests`, `LocationScreenTests` ("Capture location now" when no fix comes), `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, what a launch does with it, and a launch for a new workout) |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
-| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxScreenTests` (deleting an unsent event with a swipe, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
+| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxGroupingTests` (the rows of a tracking session), `OutboxFeedTests` (when the Outbox reads the events), `OutboxScreenTests` (deleting an unsent event with a swipe, the list after another tab was in front, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | Events edited or deleted on the website | `EventStateTests` (`EventStateClientTests`, `EventStateServiceTests`), `EventStateScreenTests` |
 | Trips released, renamed or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed), `InboxDeletionTests` (replies that leave with their trip or question) |

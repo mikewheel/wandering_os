@@ -2,9 +2,9 @@ import Foundation
 import SwiftData
 
 /// Central place to create and manage events, wrapping the SwiftData context and
-/// the on-disk blob store. Views observe events with `@Query`; capture flows use
-/// `create(...)` here so blob writing, device-context stamping and trip stamping
-/// (`tripId` + `tzOffsetMin`, PRD §4.1) stay in one place.
+/// the on-disk blob store. The Outbox reads the events through `OutboxFeed`;
+/// capture flows use `create(...)` here so blob writing, device-context stamping
+/// and trip stamping (`tripId` + `tzOffsetMin`, PRD §4.1) stay in one place.
 @MainActor
 @Observable
 final class EventStore {
@@ -37,6 +37,8 @@ final class EventStore {
     /// The server can take a change that the owner discards on its way, so the
     /// event keeps its `serverValues` until the last answer.
     @ObservationIgnored var requestsInFlight: [UUID: Int] = [:]
+    /// How many events were removed from the phone since launch.
+    @ObservationIgnored private(set) var removals = 0
     /// Called with the id of each event removed from the phone, before its
     /// file goes. The app stops the event's upload here.
     @ObservationIgnored var onRemove: ((UUID) -> Void)?
@@ -181,6 +183,12 @@ final class EventStore {
         return (try? context.fetch(descriptor))?.first
     }
 
+    /// Every event on the phone.
+    func newestFirst() -> [Event] {
+        let descriptor = FetchDescriptor<Event>(sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        return (try? context.fetch(descriptor)) ?? []
+    }
+
     /// Events in any of these states, oldest first.
     func events(matching statuses: [EventStatus]) -> [Event] {
         let wanted = statuses.map(\.rawValue)
@@ -285,6 +293,7 @@ final class EventStore {
             onRemove?(event.id)
             if let filename = event.blobFilename { BlobStore.shared.delete(filename) }
             context.delete(event)
+            removals += 1
         }
     }
 

@@ -1,9 +1,12 @@
 import Foundation
 import AVFoundation
+import Combine
 import Observation
 
 /// Records a voice memo of up to `maximumDuration` to an AAC `.m4a` file that
-/// can be sent all at once.
+/// can be sent all at once. The recording goes on while the phone is locked,
+/// through the `audio` background mode. A phone call or an alarm ends it, and
+/// what was recorded until then is kept.
 @MainActor
 @Observable
 final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
@@ -14,7 +17,8 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
     var lastError: String?
 
     @ObservationIgnored private var recorder: AVAudioRecorder?
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private(set) var timer: Timer?
+    @ObservationIgnored private var interruptions: AnyCancellable?
 
     func requestPermission() async -> Bool {
         await withCheckedContinuation { continuation in
@@ -44,29 +48,41 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.delegate = self
             recorder.isMeteringEnabled = true
-            guard Self.begin(recorder) else {
+            guard begin(recorder) else {
                 lastError = "Couldn't start recording."
                 try? session.setActive(false, options: .notifyOthersOnDeactivation)
                 return
             }
-
-            self.recorder = recorder
-            recordedURL = nil
-            recordedDuration = 0
-            elapsed = 0
-            isRecording = true
-            lastError = nil
-            startTimer()
         } catch {
             lastError = error.localizedDescription
-            recorder = nil
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
+    /// Starts `recorder` for `maximumDuration` at most.
+    func begin(_ recorder: AVAudioRecorder) -> Bool {
+        guard recorder.record(forDuration: Self.maximumDuration) else { return false }
+        self.recorder = recorder
+        recordedURL = nil
+        recordedDuration = 0
+        elapsed = 0
+        isRecording = true
+        lastError = nil
+        startTimer()
+        interruptions = NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .filter { $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                == AVAudioSession.InterruptionType.began.rawValue }
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.stop() } }
+        return true
+    }
+
+    /// Ends the recording and keeps it. After an interruption the delegate
+    /// hears nothing of the end.
     func stop() {
-        if let recorder, recorder.isRecording { elapsed = recorder.currentTime }
-        recorder?.stop()
+        guard let recorder else { return }
+        if recorder.isRecording { elapsed = recorder.currentTime }
+        recorder.stop()
+        ended(recorder.url)
     }
 
     func reset() {
@@ -75,9 +91,17 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
         elapsed = 0
     }
 
-    private func startTimer() {
+    /// Moves `elapsed` along during a recording. The screen can close
+    /// meanwhile, and the recording ends with it. The run loop keeps the timer,
+    /// which then ends itself and lets other apps' sound come back.
+    func startTimer() {
         timer?.invalidate()
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
+            guard self != nil else {
+                timer.invalidate()
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                return
+            }
             Task { @MainActor in
                 guard let self, let recorder = self.recorder, recorder.isRecording else { return }
                 self.elapsed = recorder.currentTime
@@ -89,28 +113,31 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
 
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         let url = recorder.url
-        Task { @MainActor in
-            self.timer?.invalidate()
-            self.timer = nil
-            self.isRecording = false
-            if flag {
-                self.recordedURL = url
-                self.recordedDuration = self.elapsed
-            } else {
-                self.lastError = "Recording failed to finalize."
-            }
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        Task { @MainActor in self.ended(url, error: flag ? nil : "Recording failed to finalize.") }
     }
 
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
-        let message = error?.localizedDescription
-        Task { @MainActor in
-            self.timer?.invalidate()
-            self.timer = nil
-            self.isRecording = false
-            self.lastError = message ?? "Audio encoding error."
+        let url = recorder.url
+        let message = error?.localizedDescription ?? "Audio encoding error."
+        Task { @MainActor in self.ended(url, error: message) }
+    }
+
+    /// The delegate reports a stopped recording as well, and by then the next
+    /// one can be running.
+    private func ended(_ url: URL, error: String? = nil) {
+        if recorder?.url == url {
+            timer?.invalidate()
+            timer = nil
+            interruptions = nil
+            recorder = nil
+            isRecording = false
+            recordedURL = url
+            recordedDuration = elapsed
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        if let error, recordedURL == url {
+            reset()
+            lastError = error
         }
     }
 }
@@ -119,11 +146,6 @@ extension AudioRecorder {
     /// Recording stops by itself here: about 14 MB at the measured 62 kbit/s,
     /// sent through an upload link like any file over 4 MB.
     nonisolated static let maximumDuration: TimeInterval = 30 * 60
-
-    /// Starts `recorder` for `maximumDuration` at most.
-    static func begin(_ recorder: AVAudioRecorder) -> Bool {
-        recorder.record(forDuration: maximumDuration)
-    }
 
     /// "07:05" for 425 s.
     nonisolated static func clock(_ interval: TimeInterval) -> String {

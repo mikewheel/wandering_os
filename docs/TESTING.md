@@ -69,6 +69,7 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 | graph-writer, a reply to a deleted question | [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) | Changes nothing |
 | live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
 | live-publisher, scheduled tick | [schedule.test.ts](../services/live-publisher/test/schedule.test.ts) | Finds the page rebuilt, or claimed by the first delivery, and skips it |
+| live-publisher, a batch while the graph does not answer | [graph-outage.test.ts](../services/live-publisher/test/graph-outage.test.ts) | Leaves the page from the archive as it is, and pending. A tick builds it from the graph once |
 | live-publisher, a `trip_delete` | [trip-delete-graph-down.test.ts](../services/live-publisher/test/trip-delete-graph-down.test.ts) | Finds the page gone and sends the same CloudFront invalidation request, which CloudFront answers with the first invalidation |
 | live-publisher, an edit or delete | [revisions-graph-down.test.ts](../services/live-publisher/test/revisions-graph-down.test.ts) | Writes the same page and sends the same CloudFront invalidation request, which CloudFront answers with the first invalidation |
 | live-publisher, a held trip | [held.test.ts](../services/live-publisher/test/held.test.ts) | Writes nothing while the trip is held, and identical files for `trip_end` |
@@ -86,8 +87,8 @@ The app can read an Apple Watch workout from Health more than once. The ids of i
 
 ### Late events land in the right place
 
-- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again, and delivered in Kafka batches of several sizes.
-- [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) delivers a trip in batches in which location fixes are stored together, in eight orders of arrival, among edits, deletes and stays, and with a crash after every step of a run. The whole graph and the ledger have to equal those of one event per batch.
+- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is also delivered in Kafka batches of several sizes, and every delivery is replayed into the kept graph and compared again.
+- [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) delivers a trip in batches in which location fixes are stored together: in eight orders of arrival, as a late backlog in one gap of the trip or in several, among edits, deletes and stays, during a replay into the kept graph, and with a crash after every step of a run. The whole graph and the ledger have to equal those of one event per batch.
 - [cut-short.int.test.ts](../services/graph-writer/test/cut-short.int.test.ts) commits every statement on its own, as Neptune does, stops a write after each of them, and expects the redelivery to repair the trip.
 - [revisions.int.test.ts](../services/graph-writer/test/revisions.int.test.ts) compares a trip with edits, moves and deletes, delivered before, after and among their targets, with the trip captured at the final text, times and places.
 - [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) compares a trip whose question to `@bot` was deleted, with the reply arriving before or after the delete and among late uploads, with the trip in which the question was never asked.
@@ -113,9 +114,15 @@ The publishers lay the ledger's edits and deletes over the trip they load.
 - [handler.test.ts](../services/graph-writer/test/handler.test.ts) and [revisions-graph-down.test.ts](../services/live-publisher/test/revisions-graph-down.test.ts) take the graph away. The graph-writer forwards the edits and deletes of the batch it cannot write, and the live-publisher rebuilds the trip's page and the homepage with them from the archive, and removes a deleted photo from the bucket and from CloudFront.
 - [archiveStays.test.ts](../services/publisher/test/archiveStays.test.ts) rebuilds a page from the archive, which has no stays. The page has to keep those it showed, except one around a deleted fix or inside a new privacy zone.
 
+### A page built while the graph is down is built again
+
+[graph-outage.test.ts](../services/live-publisher/test/graph-outage.test.ts) silences the graph while the archive lacks the last captures of a trip. The live-publisher publishes the page from the archive and keeps it pending. Ticks try the graph again at growing intervals, up to six hours, and one answer puts the missing captures on the page and ends the attempts. The same holds for the homepage, for events and deletes that arrive meanwhile, and for two rebuilds that overlap. A trip that is taken down leaves nothing pending.
+
+After an outage longer than the graph-writer's retries, the graph lacks events until a replay. The page has to keep those events, the end of the trip included. [compare.test.ts](../services/publisher/test/compare.test.ts) covers which of the two sources a trip and the homepage come from: when either lacks an event or a location fix, when a delete has reached only one of them, and when one cannot be read. [golden.int.test.ts](../services/publisher/test/golden.int.test.ts) runs the comparison on random trips in Neo4j, where it has to find every archived event.
+
 ### A distant graph keeps up with a drive
 
-The database can be on another continent, so a write takes as long as its round trips. [round-trips.test.ts](../services/graph-writer/test/round-trips.test.ts) counts them and fails when 25 location fixes in a batch, or one event at the end of its trip, take more than three. [graph.test.ts](../services/shared/test/graph.test.ts) checks that the statements of a transaction leave without waiting, run in the order they were issued, and commit only when all of them succeeded.
+The database can be on another continent, so a write takes as long as its round trips. [round-trips.test.ts](../services/graph-writer/test/round-trips.test.ts) counts them and fails when 25 location fixes in a batch, or one event at the end of its trip, take more than three, or when 25 late fixes in one gap take more than four. [graph.test.ts](../services/shared/test/graph.test.ts) checks that the statements of a transaction leave without waiting, run in the order they were issued, and commit only when all of them succeeded.
 
 ### Private data stays private
 
@@ -200,7 +207,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `services/api` | Every route: `produce`, `uploads`, `consume`, `zones`, `trips`, `live` |
 | `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips, events outside trips, deleted events, the ledger scan |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down, and a second build for what arrived while photos and recordings were processed |
-| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
+| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, pages built from the archive during a graph outage, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, STS and DynamoDB are mocked, and the trip's last events are read from a Neo4j container |
 | `tools` | Replay, publish, trace, token management, photo import, smoke test, diagram renders |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
@@ -215,7 +222,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | Scope | Minimum |
 |---|---|
 | Every package in `services/` | 80% of lines |
-| `shared/src/envelope.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts`, `publisher/src/media.ts` | 100% of branches |
+| `shared/src/envelope.ts`, `graph-writer/src/chains.ts`, `graph-writer/src/runs.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts`, `publisher/src/media.ts` | 100% of branches |
 
 Each workspace sets its thresholds in `vitest.config.ts`. They apply only with the coverage flag, which CI uses:
 

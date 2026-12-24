@@ -500,7 +500,7 @@ To cut costs or load quickly, work down this list:
 | `just live-down` | Stops Flink, the largest AWS cost |
 | Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
 | Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
-| Pause the AuraDB instance in its console | MCP and new graph writes stop, and new events no longer reach live pages. Published pages keep working, and edits and deletes still reach them. |
+| Pause the AuraDB instance in its console | MCP and new graph writes stop. Published pages keep working, and edits and deletes still reach them. New events reach some pages hours late, and the others after the resume and a replay. |
 | Point CloudFront at a static page | Takes the site offline |
 
 Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.
@@ -510,6 +510,8 @@ While AuraDB is paused, the graph-writer tries each batch of up to 25 events for
 - An edit, a deleted event or a deleted trip changes the published pages once every batch ahead of it in its Kafka partition has been given up. A partition holds the events of several trips. The wait takes minutes, or hours while one of these trips is being recorded.
 - **Re-publish** applies an edit or a deleted event without that wait, but CloudFront can keep serving a deleted file until the wait is over. **Unpublish** takes the whole page down at once, cached files included.
 - After the resume, the replay in §18.5 brings what was given up into the graph. Until that replay, MCP leaves out what was deleted and shows the old text, time and place of what was edited.
+- New events reach a page that was waiting for a rebuild when the pause began, or that an edit or a deleted event changed during it. The live-publisher builds such a page from the S3 archive at growing intervals, up to six hours, each time with every event archived so far. Within six hours of the resume it compares the page with the graph and leaves it complete.
+- After the resume, the next event of a trip rebuilds its page from the graph, without the events that were given up. The replay brings every page up to date, so run it soon after the resume.
 
 ## 17. Fresh-account limits
 
@@ -616,7 +618,7 @@ The archive and graph already hold earlier events, so a new cluster can start em
 
 The S3 archive holds every event, and `just replay` rebuilds the graph from it.
 
-1. Create the new instance (§3.2) and write its connection details to the graph secret (§18.2, output `WosGraphStack.GraphSecretArn`).
+1. Create the new instance (§3.2) and write its connection details to the graph secret (§18.2, output `WosGraphStack.GraphSecretArn`). The new graph is empty, so an event that arrives before the replay has finished rebuilds its page without the earlier events. Go on to the replay without a break.
 2. Load the environment (§18.1) and check what will be replayed:
 
    ```bash
@@ -634,7 +636,7 @@ The S3 archive holds every event, and `just replay` rebuilds the graph from it.
 
 ### 18.5 Fill gaps in the graph
 
-When the graph was unreachable for a while, replay without `--reset`. Events already in the graph are skipped. A new event waits for the graph before it reaches a live page, so the replay also brings the pages up to date.
+When the graph was unreachable for more than about ten minutes, the graph-writer gave up the events that arrived meanwhile. Replay without `--reset` to add them. Events already in the graph are skipped. The replay also rebuilds the pages of its trips and the homepage map, some of which lack the added events until then.
 
 ```bash
 just replay                          # every trip

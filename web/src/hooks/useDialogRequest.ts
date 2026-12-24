@@ -27,10 +27,14 @@ export interface DialogHost {
  * the screen hands it to the page too. So does one that is closed just after
  * its request failed: that press was meant for the running request.
  *
+ * `arrived` says that the page shows what was last sent. A failed request
+ * whose answer was lost has gone through then, so a dialog off the screen is
+ * done. One on the screen stays for the owner to close.
+ *
  * A dialog that the page removes while its request runs reports nothing more,
  * and the work in `send` goes on.
  */
-export function useDialogRequest(host: DialogHost) {
+export function useDialogRequest(host: DialogHost, arrived = false) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const inFlight = useRef(false)
@@ -47,6 +51,11 @@ export function useDialogRequest(host: DialogHost) {
   useEffect(() => {
     if (!host.hidden) away.current = false
   }, [host.hidden])
+
+  const wentThrough = arrived && host.hidden && error !== null
+  useEffect(() => {
+    if (wentThrough) hostRef.current.onClose()
+  }, [wentThrough])
 
   const send = async (task: () => Promise<void>) => {
     if (inFlight.current) return

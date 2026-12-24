@@ -82,6 +82,8 @@ A trip counts as live when its status is `live` and its last event is less than 
 
 The atlas and the trip list follow the same 6-hour rule, so a trip that never ended stops showing as live. The atlas refetches every 30 seconds while any trip on it has status `live`.
 
+When a fetch takes away the button or link that has the keyboard focus, the focus goes to the new card on a trip page, and to the list's heading on the homepage. The page does not scroll.
+
 The intervals are `POLL_MS` in `App.tsx` and `AtlasView.tsx`, and `STALE_THRESHOLD_MS` and `LIVE_MAX_AGE_MS` in [src/lib/staleness.ts](src/lib/staleness.ts).
 
 ## Owner mode
@@ -118,7 +120,7 @@ On a weak connection an answer can take the full 35 seconds. While a request run
 | Re-publish or Delete… in the homepage's list | The trip's row, or the line under the list's heading once the row has left |
 | Re-publish or Delete trip… on a hidden trip's page | The status line under the buttons, or the one under the card when the trip comes back |
 
-- The button of an event, a gap or a stray shows its dialog again, with the request that runs or why it failed, and with the text, time and place as they were left. A retry that changes none of them sends the same event. An insert goes by the time of its note: the gap that has this time shows it again, also after an event beside it was deleted or moved. The status line keeps a failure until the dialog shows again, or until the page has no button that leads back to it, as after a delete of the event.
+- The button of an event, a gap or a stray shows its dialog again, with the request that runs or why it failed, and with the text, time and place as they were left. A retry that changes none of them sends the same event. An insert goes by the time of its note: the gap that has this time shows it again, also after an event beside it was deleted or moved. The status line keeps a failure until the dialog shows again, until the page shows what was sent (then only the answer was lost), or until the page has no button that leads back to it, as after a delete of the event.
 - A trip's button reads "Publishing…", "Hiding…" or "Deleting…" until the answer is in, and none of the trip's buttons takes a press meanwhile. A failure stays until the trip's next request.
 - A change that goes through behind a closed dialog shows on the page, and leaves the selected card, the map, the scroll position and the focus where they are. When it takes the focused button away, the focus goes to the card, the list's heading or the link to the homepage, and the page does not scroll there.
 - Closing a delete asked in the edit dialog closes both.
@@ -144,7 +146,7 @@ The edit dialogs of notes, photos, voice notes, videos and workouts also have [T
 The publisher writes a change into `data.json` within a minute or two, and the page shows it before then:
 
 1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, time or place, the event gone, or the inserted note, selected. A deleted question to `@bot` takes the reply off the page with it, as the publisher does. The card says "updating the public page…", and the status line under it says when the public page should catch up.
-2. The page fetches `data.json` again 5, 12, 25, 40, 60, 90, 120, 150 and 180 seconds after the newest change (`REFETCH_DELAYS_MS` in [src/lib/ownerChanges.ts](src/lib/ownerChanges.ts)). On an archived trip, which does not poll, these are the only fetches after the first.
+2. The page fetches `data.json` again 5, 12, 25, 40, 60, 90, 120, 150 and 180 seconds after the newest change, and after a Re-publish from the gear (`REFETCH_DELAYS_MS` in [src/lib/ownerChanges.ts](src/lib/ownerChanges.ts)). On an archived trip, which does not poll, these are the only fetches after the first.
 3. Each fetch drops the changes that the file shows. A delete counts once the file has neither the event nor a bot reply to it. Once no change is left, the status line says "The public page is up to date."
 4. A change the file has not shown three minutes after the API accepted it (`OVERLAY_TTL_MS`) leaves the page. If the file then shows another text, time or place than it did when the change was sent, a newer edit made on the phone replaced the change, and it is done. The status line counts the other changes until a later fetch shows them; the page of a live trip fetches every 30 seconds. **Re-publish** in the gear panel runs the full publisher, which applies every edit and delete the API holds.
 
@@ -222,10 +224,10 @@ With a token stored, the homepage asks the API for the owner's trips (`GET /v1/t
 | Held until it ends | Started with "Publish while live" off. The publishers write nothing for it until its `trip_end`. |
 
 - Each name links to the trip's page (`/?trip=trips/<id>`), whose error screen offers Re-publish too.
-- Under the name are the trip's dates, with the hours for a trip of one day. The app names a trip after its place and month unless the owner types another name, so several can share one; the confirmations give the dates too.
+- Under the name are the trip's dates, with the hours for a trip of one day. The app names a trip after its place and month unless the owner types another name, so several can share one; the confirmations give the dates too. On a phone the buttons go under the dates when they would leave the name too little room.
 - **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A Re-publish or a delete that failed says why in the row until the trip's next request.
 - Re-publish first asks in a confirmation that names the trip and says what publishing does: a held trip shows on the site while it is live, and its hold cannot be put back. The button reads **Publish now**, and Cancel sends nothing.
-- A hidden trip that has ended also offers **Delete…** ([Delete a trip](#delete-a-trip)). A deleted trip leaves the list at once, and later answers that still list it do not bring it back.
+- A hidden trip that has ended also offers **Delete…** ([Delete a trip](#delete-a-trip)). A deleted trip leaves the list at once, and later answers that still list it do not bring it back. So does a trip that was deleted elsewhere before, once the API refuses its Re-publish (`410`).
 - When a trip leaves the list because friends now see it, a line under the heading says so, such as "Porto is no longer hidden." If the row had keyboard focus, focus moves to the heading.
 - The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload. While a confirmation is open or its request runs, the list stays as it is, and the newest answer shows after that.
 - When the page opens with no hidden or held trip, or the request fails, the homepage shows no list. A list that empties later stays and says "No trip is hidden or held." A `401` or `403` shows the API's refusal and "Check the owner token in the gear menu." in its place.
@@ -344,7 +346,7 @@ Run these in `web/`.
 Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. WebKit leaves out:
 
 - `harness.spec.ts`, which tests Chromium's switches (`playwright.config.ts`)
-- the swipes, two-finger drags and pinches in `owner-edit.spec.ts`, which reach the page through the Chrome DevTools Protocol, as Playwright itself can only tap
+- the swipes, two-finger drags and pinches in `owner-edit.spec.ts` and `stray-popup.spec.ts`, which reach the page through the Chrome DevTools Protocol ([e2e/fingers.ts](e2e/fingers.ts)), as Playwright itself can only tap
 - the keyboard test in `republish.spec.ts`: WebKit's Tab key skips buttons, as Safari's does by default
 - on Linux, the voice note and video tests in `media.spec.ts`. WebKit there plays media through GStreamer, which requests the files differently. CI runs that spec in WebKit on a Mac as well.
 

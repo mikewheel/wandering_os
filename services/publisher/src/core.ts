@@ -1,5 +1,6 @@
 import {
   localDayOf,
+  questionOf,
   STAY_ZONE_MARGIN_M,
   type Logger,
   type PrivacyZone,
@@ -100,6 +101,8 @@ export async function buildPublishedTrip(
     durationMin: stay.durationMin,
   }))
 
+  // a reply's `meta.replyTo` can write the question's id in another case
+  const listed = new Map(snapshot.events.map((event) => [event.id.toLowerCase(), event.id]))
   const events: PublishedEvent[] = []
   for (const event of snapshot.events) {
     const coords = scrubEventCoords(event.lat, event.lon, zones)
@@ -109,6 +112,7 @@ export async function buildPublishedTrip(
       (event.type === 'audio' || event.type === 'video') && opts.publishMedia
         ? await opts.publishMedia(event, event.type)
         : null
+    const question = questionOf(event.type, event.replyTo)
     events.push({
       id: event.id,
       type: event.type,
@@ -119,7 +123,7 @@ export async function buildPublishedTrip(
       ...(coords && event.anchorId != null ? { coordsFrom: 'route' as const } : {}),
       // a video's poster takes the place of a photo
       asset: asset ?? files?.poster ?? null,
-      replyTo: event.replyTo,
+      replyTo: (question === undefined ? undefined : listed.get(question)) ?? null,
       // written only with a value, so pages published before stay valid
       ...(files ? { media: files.media } : {}),
       ...(event.transcript ? { transcript: event.transcript } : {}),
@@ -242,6 +246,8 @@ export interface PublishPorts {
 export interface PublishResult {
   tripId: string
   status: 'live' | 'archived'
+  /** the trip's end as the page shows it, null while it is live */
+  endedAt: string | null
   dataKey: string
   liveKey: string
   headEventId: string
@@ -252,6 +258,8 @@ export interface PublishResult {
   assetsPublished: number
   /** voice notes and videos published with their file */
   mediaPublished: number
+  /** the page was built from the archive and can lack events of the graph (`TripSnapshot`) */
+  fromFallback: boolean
 }
 
 /** The takedown outcome: the trip has no page and is on neither list. */
@@ -373,14 +381,14 @@ export async function publishTrip(
   const assetDir = tripAssetDir(tripId)
   const files = createPageFiles(ports.assets, assetDir, ports.log)
   const {
-    result: { data, live },
+    result: { data, live, fromFallback },
     revisions,
   } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
     // Each attempt reads the trip again, for what arrived while the last one built.
     async (current) => {
       const snapshot = await withStaysOfPage(await ports.source.load(tripId), ports.writer)
-      return buildPublishedTrip(
+      const built = await buildPublishedTrip(
         reviseSnapshot(snapshot, current),
         zones,
         (event) => files.photo(event.id, event.s3Key!),
@@ -391,6 +399,7 @@ export async function publishTrip(
           publishMedia: (event, kind) => files.media(event.id, event.s3Key, kind),
         },
       )
+      return { ...built, fromFallback: snapshot.fromFallback ?? false }
     },
     files.made,
   )
@@ -465,6 +474,7 @@ export async function publishTrip(
   return {
     tripId,
     status: live.status,
+    endedAt: data.trip.endedAt,
     dataKey,
     liveKey,
     headEventId: live.headEventId,
@@ -474,5 +484,6 @@ export async function publishTrip(
     events: data.events.length,
     assetsPublished,
     mediaPublished,
+    fromFallback,
   }
 }

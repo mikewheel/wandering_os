@@ -139,6 +139,9 @@ describe('a marker that changes while its page is rebuilt', () => {
     await handler(esmEvent([{ value: unrelated(1) }]))
 
     expect(strayIds(world)).toEqual([eid(101)])
-    expect(await world.markers.get(ATLAS_MARKER)).toEqual({ lastPublishedAt: nowIso(world), rev: 1 })
+    expect(await world.markers.get(ATLAS_MARKER)).toEqual({
+      lastPublishedAt: nowIso(world),
+      rev: 2, // the claim and the rebuild
+    })
   })
 })

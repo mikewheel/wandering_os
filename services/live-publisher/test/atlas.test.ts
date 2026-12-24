@@ -167,6 +167,34 @@ describe('live-publisher atlas stray regeneration (PRD §9.7)', () => {
     expect(atlas.strays).toHaveLength(2)
   })
 
+  it('a pending flush that fails leaves the batch alone, and waits as after a failed tick', async () => {
+    const world = fakeWorld({ store: [strayNote(1)] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: strayNote(1) }]))
+    world.clock.advanceSec(10)
+    world.store.push(strayNote(2))
+    await handler(esmEvent([{ value: strayNote(2) }])) // deferred
+    world.broken.strays = true
+
+    world.clock.advanceSec(50)
+    await handler(esmEvent([{ value: unrelated(1) }]))
+    const retryAt = new Date(world.clock.now + 60_000).toISOString()
+    expect((await world.markers.get(ATLAS_MARKER))?.retryAt).toBe(retryAt)
+    expect(world.logs.at(-1)).toMatchObject({ level: 'error', msg: 'flush failed', page: 'atlas', retryAt })
+
+    world.broken.strays = false
+    world.clock.advanceSec(59)
+    await handler(esmEvent([{ value: unrelated(2) }]))
+    expect(world.loads.strays).toBe(2)
+    world.clock.advanceSec(1)
+    await handler(esmEvent([{ value: unrelated(3) }]))
+    expect(world.loads.strays).toBe(3)
+    expect(await world.markers.listPending()).toEqual([])
+    expect(world.logs).toContainEqual(
+      expect.objectContaining({ msg: 'atlas strays regenerated', trigger: 'kafka', strays: 2 }),
+    )
+  })
+
   it('zone-scrubs stray coordinates on the live path (PRD §4.6)', async () => {
     const zone = {
       id: 'f2b7c1e2-0000-4000-8000-000000000001',

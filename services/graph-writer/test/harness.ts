@@ -139,7 +139,34 @@ export async function deliverInBatches(ports: GraphWriterPorts, envelopes: Envel
 }
 
 /**
- * A graph a long way off that answers every query with no rows. It keeps the
+ * Answers for a graph that stands in for the database: an event's neighbours
+ * (src/chains.ts), among the events stored before, and no rows for any other
+ * statement.
+ */
+export function standInAnswers(): (
+  cypher: string,
+  params?: Record<string, unknown>,
+) => Record<string, unknown>[] {
+  const stored = new Map<string, Record<string, unknown>>()
+  const byTime = (a: Record<string, unknown>, b: Record<string, unknown>): number =>
+    (a.t as number) - (b.t as number) || (a.seq as string).localeCompare(b.seq as string)
+  return (cypher, params = {}) => {
+    const { eventId, tripId, props } = params as { eventId: string; tripId: string; props?: object }
+    if (props) stored.set(eventId, { ...props })
+    if (cypher.includes('MERGE (t)-[:INCLUDES]->(e)')) stored.get(eventId)!.tripId = tripId
+    if (!cypher.includes('a.eventId <> $eventId')) return []
+    const side = cypher.includes('a.t < $t') ? -1 : 1
+    return [...stored.values()]
+      .filter((a) => a.tripId === tripId && a.eventId !== eventId && a.type !== 'stay')
+      .filter((a) => !cypher.includes('a:Geo') || a.lat !== undefined)
+      .filter((a) => side * byTime(a, params) > 0)
+      .sort((a, b) => side * byTime(a, b))
+      .slice(0, 1)
+  }
+}
+
+/**
+ * A graph a long way off, with the answers of `standInAnswers`. It keeps the
  * statements and counts the round trips: statements issued without waiting are
  * answered together, and BEGIN and COMMIT take one each.
  */
@@ -150,6 +177,7 @@ export function distantGraph(): {
 } {
   let roundTrips = 0
   const statements: string[] = []
+  const rowsFor = standInAnswers()
   let unanswered: (() => void)[] = []
   const answer = () => {
     roundTrips += 1
@@ -157,11 +185,12 @@ export function distantGraph(): {
     unanswered = []
     for (const resolve of arrived) resolve()
   }
-  const run: RunFn = (cypher) =>
+  const run: RunFn = (cypher, params) =>
     new Promise((resolve) => {
       statements.push(cypher)
+      const rows = rowsFor(cypher, params)
       if (unanswered.length === 0) setImmediate(answer)
-      unanswered.push(() => resolve([]))
+      unanswered.push(() => resolve(rows))
     })
   return {
     graph: {

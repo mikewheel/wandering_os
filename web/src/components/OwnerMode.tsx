@@ -97,6 +97,8 @@ export interface TripAdminActionsProps {
    * and the actions show no note for it.
    */
   onRequest?: (action: TripAction, request: Promise<unknown>) => void
+  /** The API accepted a Re-publish. */
+  onPublished?: () => void
   /** The API accepted the trip_delete. */
   onDeleted?: () => void
   /** The API refused a request because the trip was deleted before. */
@@ -175,6 +177,7 @@ export function TripAdminActions({
   confirmPublish,
   publishBody,
   onRequest,
+  onPublished,
   onDeleted,
   onGone,
   onAsking,
@@ -249,6 +252,7 @@ export function TripAdminActions({
     await send('publish', requestPublish({ apiBase, token, tripId }))
     setUnpublished(false)
     say('Publishing… the page refreshes shortly.')
+    onPublished?.()
   }
 
   /** The owner has closed the panel that holds the actions, or has gone on to another control. */
@@ -429,6 +433,8 @@ interface GearTripActionsProps {
   token: string
   /** The panel is open. */
   open: boolean
+  /** The API accepted a Re-publish. */
+  onPublished?: () => void
   /** The trip is deleted: the API accepted the delete, or says that it was deleted before. */
   onDeleted?: () => void
   /** Gets what the actions have to say while the panel is closed (`onStatus` of `TripAdminActions`). */
@@ -449,7 +455,17 @@ interface GearTripActionsProps {
  * A 410 says that the trip was deleted. A note takes the place of the actions
  * once no question is open.
  */
-function GearTripActions({ tripId, tripName, ended, apiBase, token, open, onDeleted, onStatus }: GearTripActionsProps) {
+function GearTripActions({
+  tripId,
+  tripName,
+  ended,
+  apiBase,
+  token,
+  open,
+  onPublished,
+  onDeleted,
+  onStatus,
+}: GearTripActionsProps) {
   // The trip as the newest answer has it. Null until one comes, and when the newest request got none.
   const [trip, setTrip] = useState<OwnerTrip | null>(null)
   // The API says that the trip was deleted before, when `held` had the focus.
@@ -527,6 +543,7 @@ function GearTripActions({ tripId, tripName, ended, apiBase, token, open, onDele
           ended={trip ? tripHasEnded(trip) : ended}
           confirmPublish={check}
           publishBody={publishBody(trip)}
+          onPublished={onPublished}
           onDeleted={onDeletedHere}
           onGone={onGone}
           onAsking={setAsking}
@@ -546,6 +563,7 @@ export function OwnerGear({
   tripId,
   tripName,
   ended,
+  onTripPublished,
   onTripDeleted,
   onTripStatus,
   apiBase,
@@ -559,6 +577,8 @@ export function OwnerGear({
   tripName?: string
   /** Whether the current trip has ended, which offers Delete, until the API says (see `GearTripActions`). */
   ended?: boolean
+  /** The API accepted a Re-publish of the current trip. */
+  onTripPublished?: () => void
   /** The current trip is deleted: from the gear, or before, as the API says. */
   onTripDeleted?: () => void
   /**
@@ -596,6 +616,7 @@ export function OwnerGear({
       tripName={tripName}
       ended={ended}
       open={open}
+      onPublished={onTripPublished}
       onDeleted={onTripDeleted}
       onStatus={onStatus}
       apiBase={apiBase}
@@ -682,6 +703,8 @@ export interface InsertComposerProps extends DialogHost {
   tzOffsetMin?: number | null
   before: Ev
   after: Ev
+  /** The events on the page. */
+  events: readonly Ev[]
   apiBase: string
   token: string
   /** The API accepted the note. */
@@ -699,16 +722,18 @@ export function InsertComposer({
   tzOffsetMin = null,
   before,
   after,
+  events,
   apiBase,
   token,
   onAccepted,
   ...host
 }: InsertComposerProps) {
   const [text, setText] = useState('')
-  const { busy, error, send, close } = useDialogRequest(host)
   // The envelope of the last attempt. The same note sends it again, so a
   // retry after a lost answer reaches the API as a duplicate.
   const sentRef = useRef<InsertEnvelope | null>(null)
+  const arrived = events.some((event) => event.id === sentRef.current?.eventId)
+  const { busy, error, send, close } = useDialogRequest(host, arrived)
   const formRef = useRef<HTMLFormElement>(null)
   const contextId = useId()
 

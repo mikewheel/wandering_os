@@ -114,6 +114,8 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   const [unshown, setUnshown] = useState<Unshown>({ expired: [], unmoved: [], checked: true })
   // What the gear's trip actions have to say while its panel is closed.
   const [tripStatus, setTripStatus] = useState('')
+  // When the API accepted the last Re-publish from the gear.
+  const [publishedAt, setPublishedAt] = useState<number | null>(null)
   // The trip is deleted, from the gear or before. The page keeps what it shows, to read, and stops being the owner's.
   const [tripDeleted, setTripDeleted] = useState(false)
   // The last wish to focus the card once a dialog has closed: in any case, or when no control has the focus.
@@ -150,9 +152,11 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   /**
    * Shows new data and changes. The selected event stays selected wherever it
    * moved, and when it is gone the next event still in the list shows.
-   * `select` picks an event instead.
+   * `select` picks an event instead. A control that leaves the page, such as a
+   * button of the card or a marker, hands its focus to the card.
    */
   const commit = (nextData: TripData, nextChanges: readonly OwnerChange[], live: boolean, select?: string) => {
+    if (focusHolder(cardRef.current?.closest('.viewer')) === 'part') setCardFocus({ always: false })
     dataRef.current = nextData
     changesRef.current = nextChanges
     setData(nextData)
@@ -222,9 +226,13 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     return () => clearInterval(id)
   }, [isLive])
 
-  // After an owner change, until the public file shows it. On an archived
-  // trip these are the only loads after the first.
-  useRefetchSchedule(tripDeleted ? [] : changes, (scheduledAt) => void refreshRef.current(scheduledAt))
+  // After an owner change, until the public file shows it, and after a
+  // Re-publish. On an archived trip these are the only loads after the first.
+  useRefetchSchedule(
+    tripDeleted ? [] : changes,
+    tripDeleted ? null : publishedAt,
+    (scheduledAt) => void refreshRef.current(scheduledAt),
+  )
 
   useEffect(() => {
     if (ownerStatus !== UP_TO_DATE_STATUS) return
@@ -297,14 +305,13 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     const stands = (older: OwnerChange) => !accepted.some((change) => replaces(change, older))
     commitUnshown({ expired: expired.filter(stands), unmoved: unmoved.filter(stands), checked })
     const inserted = accepted.find((change) => change.kind === 'insert')
-    const hadFocus = !nothingHasFocus()
     const select = onScreen && inserted ? changeTarget(inserted) : undefined
     commit(dataRef.current, nextChanges, brushRef.current.state.live, select)
     setOwnerStatus(acceptedStatus(last))
     // A deleted card takes its buttons with it, and an inserted note is new.
     // After an edit the card takes the focus only when no control has it (`hostOf`).
     const cardChanges = accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')
-    if (onScreen || (cardChanges && hadFocus)) setCardFocus({ always: onScreen && cardChanges })
+    if (onScreen) setCardFocus({ always: cardChanges })
     const placed = accepted.find((change) => change.kind === 'place')
     const port = portRef.current
     if (onScreen && placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) {
@@ -365,6 +372,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
           tzOffsetMin={view.trip.tzOffsetMin ?? null}
           before={before}
           after={after}
+          events={events}
           onAccepted={(change) => accept([change], key)}
         />
       )
@@ -434,6 +442,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
             tripId={view.trip.id}
             tripName={view.trip.name}
             ended={view.trip.status === 'archived'}
+            onTripPublished={() => setPublishedAt(Date.now())}
             onTripDeleted={onTripDeleted}
             onTripStatus={setTripStatus}
             apiBase={config.apiBase}

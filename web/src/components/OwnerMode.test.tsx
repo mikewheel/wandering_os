@@ -571,6 +571,7 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
   const NAME = 'Lisbon'
   function renderHeld(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
     const onRequest = vi.fn<(action: TripAction, request: Promise<unknown>) => void>()
+    const onPublished = vi.fn<() => void>()
     render(
       <TripAdminActions
         tripId={TRIP}
@@ -581,10 +582,11 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
         confirmPublish
         publishBody="It will show on the site while it is live."
         onRequest={onRequest}
+        onPublished={onPublished}
         {...props}
       />,
     )
-    return { onRequest }
+    return { onRequest, onPublished }
   }
   const publishDialog = () => screen.getByRole('alertdialog', { name: `Publish ${NAME} now?` })
 
@@ -607,11 +609,12 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
   it('Publish now sends the publish once and hands the page the request', async () => {
     let respond!: (res: Response) => void
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
-    const { onRequest } = renderHeld()
+    const { onRequest, onPublished } = renderHeld()
     fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
     waitToConfirm()
     fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' }))
     expect(within(publishDialog()).getByRole('button', { name: 'Publishing…' })).toBeTruthy()
+    expect(onPublished).not.toHaveBeenCalled()
 
     await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
 
@@ -621,16 +624,18 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
     expect(init.method).toBe('POST')
     expect(onRequest).toHaveBeenCalledTimes(1)
     await expect(onRequest.mock.calls[0]![1]).resolves.toEqual({ status: 'publishing' })
+    expect(onPublished).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
   it('shows a refused publish in the dialog, which stays open', async () => {
     fetchMock.mockImplementation(async () => new Response('{"error":"this trip was deleted"}', { status: 410 }))
-    renderHeld()
+    const { onPublished } = renderHeld()
     fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
     waitToConfirm()
     await act(async () => fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' })))
     expect(within(publishDialog()).getByRole('alert').textContent).toBe('Publish failed: this trip was deleted')
+    expect(onPublished).not.toHaveBeenCalled()
   })
 
   it('asks about this trip when the page does not know its name', () => {
@@ -1322,6 +1327,7 @@ describe('InsertComposer', () => {
         tzOffsetMin={tzOffsetMin}
         before={BEFORE}
         after={AFTER}
+        events={[BEFORE, AFTER]}
         apiBase={API}
         token="owner-secret"
         onAccepted={onAccepted}
