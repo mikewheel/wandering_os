@@ -1737,6 +1737,23 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertFalse(importer.routesWaitForServer)
     }
 
+    func testTheNoticesInSettingsEndWithTheLastRouteThatWaits() async throws {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        await importWithRoutes([workout(startingAgo: 3_600), workout(startingAgo: 1_800)])
+        website.answers = [.failure(URLError(.timedOut)), .failure(URLError(.timedOut))]
+        await importer.importNew()
+        XCTAssertTrue(importer.routesWaitForServer)
+
+        store.deleteEverywhere([try XCTUnwrap(workoutEvents.first)])
+        XCTAssertTrue(importer.routesWaitForServer, "the other workout's route still waits")
+        zonesAreMissing = true
+        XCTAssertTrue(importer.routesWaitForZones)
+
+        store.deleteEverywhere(workoutEvents.filter { !store.trips.isDeleted($0.tripId) })
+        XCTAssertFalse(importer.routesWaitForZones)
+        XCTAssertFalse(importer.routesWaitForServer)
+    }
+
     /// The server runs few requests at once, and the phone's uploads need some of them.
     func testAtMostFourWorkoutsAreAskedAboutAtOnce() async {
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))

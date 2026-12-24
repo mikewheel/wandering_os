@@ -48,10 +48,11 @@ final class WorkoutImporter {
     private(set) var lastImportAt: Date?
     /// What the last import did, or why it failed.
     private(set) var lastSummary: String?
-    /// Routes the last import left to come, and those among them whose
-    /// workouts the server gave no answer about.
-    private var routesWaiting = 0
-    private var routesUnanswered = 0
+    /// The workouts whose routes the last import left to come, and those among
+    /// them that the server gave no answer about. One that leaves the backlog
+    /// leaves both.
+    private var routesWaiting: Set<UUID> = []
+    private var routesUnanswered: Set<UUID> = []
 
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let trips: TripManager
@@ -86,11 +87,11 @@ final class WorkoutImporter {
 
     /// Whether a route is still to come that no import reads for now, because
     /// privacy zones may be missing on the phone.
-    var routesWaitForZones: Bool { settings.importWorkoutRoutes && routesWaiting > 0 && !filter().isComplete }
+    var routesWaitForZones: Bool { settings.importWorkoutRoutes && !routesWaiting.isEmpty && !filter().isComplete }
 
     /// Whether the last import left a route to come because the server could
     /// not be asked about its workout.
-    var routesWaitForServer: Bool { settings.importWorkoutRoutes && routesUnanswered > 0 }
+    var routesWaitForServer: Bool { settings.importWorkoutRoutes && !routesUnanswered.isEmpty }
 
     // MARK: The switches
 
@@ -291,18 +292,19 @@ final class WorkoutImporter {
         }
         var result = workouts.result
         var fixes: [Event] = []
+        var unanswered: Set<UUID> = []
         if settings.importWorkoutRoutes {
-            fixes = await importRoutes(into: &result)
+            fixes = await importRoutes(into: &result, unanswered: &unanswered)
         } else if filter().isComplete {
             updateBacklog { $0.removeExpired(at: now()) }
         }
         // Asked again, as the owner can turn routes off during the reads.
-        if settings.importWorkoutRoutes {
-            result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries
-                .filter { !trips.isDeleted($0.tripId) }.count
-        }
-        routesWaiting = result.routesWaiting
-        routesUnanswered = result.routesUnanswered
+        routesWaiting = settings.importWorkoutRoutes
+            ? Set(WorkoutRouteBacklog.load(from: defaults).entries
+                .filter { !trips.isDeleted($0.tripId) }.map(\.sample.uuid))
+            : []
+        routesUnanswered = unanswered.intersection(routesWaiting)
+        result.routesWaiting = routesWaiting.count
         result.routePoints = fixes.count
         lastImportAt = now()
         lastSummary = result.summary
@@ -369,7 +371,8 @@ final class WorkoutImporter {
     /// is given up by the first look more than 24 hours after its workout was
     /// listed. Health locked or out of reach fails every read, so it ends the
     /// reads, and the routes left wait for the next import.
-    private func importRoutes(into result: inout WorkoutImportResult) async -> [Event] {
+    private func importRoutes(into result: inout WorkoutImportResult,
+                              unanswered: inout Set<UUID>) async -> [Event] {
         let waiting = WorkoutRouteBacklog.load(from: defaults).entries.filter(canTakeRoute)
         var fixes: [Event] = []
         var serverAnswers = true
@@ -381,7 +384,7 @@ final class WorkoutImporter {
                 // The owner can turn routes off, or delete the workout or its trip, during the questions.
                 guard canTakeRoute(of: entry) else { continue }
                 guard answered.contains(entry.sample.uuid) else {
-                    result.routesUnanswered += 1
+                    unanswered.insert(entry.sample.uuid)
                     continue
                 }
                 let route: [CLLocation]?
@@ -450,6 +453,9 @@ final class WorkoutImporter {
         var backlog = WorkoutRouteBacklog.load(from: defaults)
         change(&backlog)
         backlog.save(to: defaults)
+        let listed = Set(backlog.entries.map(\.sample.uuid))
+        routesWaiting.formIntersection(listed)
+        routesUnanswered.formIntersection(listed)
     }
 
     private func save(_ route: [CLLocation], of entry: WorkoutRouteBacklog.Entry) -> [Event] {
@@ -513,10 +519,8 @@ final class WorkoutImporter {
 struct WorkoutImportResult: Equatable {
     var added = 0
     var routePoints = 0
-    /// Routes still to come, counted while routes are imported, and those
-    /// among them whose workouts the server gave no answer about.
+    /// Routes still to come, counted while routes are imported.
     var routesWaiting = 0
-    var routesUnanswered = 0
     var routeError: String?
     var skipped: [WorkoutImportPlan.SkipReason: Int] = [:]
 
