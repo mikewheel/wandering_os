@@ -1564,16 +1564,6 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     })
 
     describe('just replay --reset', () => {
-      /** Clear the markers, the chain positions and the counts, as `prepareLedger` does. */
-      const reset = async (tripId: string, ports: Ports) => {
-        const state = await ports.ledger.getTripState(tripId)
-        ports.ledger.graphed.clear()
-        ports.ledger.counts.clear()
-        const kept = Object.entries(state ?? { tripId }).filter(
-          ([key]) => !/^(first|last)(Event|Geo)/.test(key),
-        )
-        ports.ledger.trips.set(tripId, Object.fromEntries(kept) as unknown as TripState)
-      }
       const loseGraph = (tripId: string) =>
         h.graph.transaction(async (run) => {
           await run(`MATCH (t:Trip {tripId:$tripId})-[:INCLUDES|COVERS]->(n) DETACH DELETE n`, { tripId })
@@ -1616,7 +1606,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
           for (const env of withStayAt(archive, stamp(s.stay), 9)) await deliver(env, ports)
 
           if (lost) await loseGraph(s.tripId)
-          await reset(s.tripId, ports)
+          await resetForReplay(ports, s.tripId)
           const again =
             position === undefined ? archive : withStayAt(archive, stamp(s.stay), position)
           for (const env of again) await deliver(env, ports)
@@ -1664,7 +1654,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
         expect(await ports.revisions.get(s.tripId, s.deleted.eventId)).toEqual({ deleted: true })
         expect((await readTrip(h, s.tripId)).stays).toHaveLength(1)
 
-        await reset(s.tripId, ports)
+        await resetForReplay(ports, s.tripId)
         for (const env of archive) await deliver(env, ports)
         // The reset cleared the count of a stay that the replay does not send
         // again, so removing it takes the count below zero. Nothing reads it.
