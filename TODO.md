@@ -12,9 +12,9 @@ Open work in priority order: sections first, then items within each section. Eac
 | Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, events still reach the S3 archive, and an edit, a delete or a publish builds the page from there. Once the graph answers again, the live-publisher builds such a page once more. Lambda sends the graph-writer's failed batches to the dead-letter queue after 10 retries, and the captures in them reach the graph, and most live pages, only through `just replay`. |
 | MCP server, `@bot` | Work. `@bot` signs in to Anthropic as its AWS role; no Anthropic key is stored. |
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
-| Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
+| Flink | Version 2.3, deployed and stopped. Start it for a trip with `just live-up`. |
 | Deploys from GitHub | Work. |
-| iPhone app | New version installed 2026-12-23, not yet tried on a trip. |
+| iPhone app | The phone has the build of 2026-12-23, 01:24. What has merged since then waits for `just flash`. |
 | Event archive (S3) | Intact. |
 | Tests | All pass: services, infra, tools, web, Flink, iOS. |
 | Dependencies | Up to date within their version ranges, with no known vulnerabilities. |
@@ -22,7 +22,29 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Trying it on a real trip
 
-1. **Try the new behavior in production** · You. On the morning of the trip, open https://api.travel.michaelwheeler.ai/v1/health: it should say `"graph":true` with a `checkedAt` of the last half hour. Then run `just live-up`, start the trip and check that:
+1. **Install the new app and check it** · You. The build on the phone lacks what has merged since: tracking that goes on after the app was closed, less battery use, voice memos that a locked phone or a call no longer cuts off, and the import of Apple Watch workouts. At least a day before the trip, with everything in the Outbox sent:
+   - run `just flash` with the phone unlocked and connected by cable. Over Wi-Fi, name the phone: `WOS_DEVICE=<udid> just flash`, with the udid from `xcrun devicectl list devices`;
+   - stay at the Mac for this first build. Xcode registers the app with HealthKit in your Apple account and makes its signing profile. If that fails, the phone keeps the app it has;
+   - in the app, turn on Settings → Apple Watch workouts and "Include routes", and allow access to Health.
+
+   Then try the following on trips named `test-…` with "Publish while live" off, and delete the trips afterwards. Finished when each row has been seen. The pull requests give the steps in full.
+
+   | Try | You should see | Pull request |
+   |---|---|---|
+   | Open Settings → Privacy zones | No orange warning. If there is one: sync, check the list, tap its button and switch tracking on again | 179 |
+   | Swipe the app closed while it tracks a trip, and open it again | "Track location" is on and the fixes count from zero. After a pause and a swipe, tracking stays off until you resume | 167 |
+   | With auto-send off, walk a minute, save a note, walk another minute | Two "Location stream" rows in the Outbox. A swipe on one deletes only its own fixes | 185 |
+   | Start a voice memo, lock the phone, talk for half a minute, unlock, stop | All of it is there. When a timer rings during a memo, the screen shows "Recorded" and Send works | 185 |
+   | Send a 20-second video | "Preparing video…", then the upload in the Outbox, then the clip on its trip page. Note how long "Preparing video…" took | 123 |
+   | Change a note's text, time and place on the website, then open the note in the Outbox | The new values | 170 |
+   | Move a note to another time and a photo to another place, also to a spot inside a privacy zone | The page follows. The map refuses the spot in the zone | 137 |
+   | In airplane mode, edit a sent note and write a new one, then go online | Both go out by themselves | 172 |
+   | End a trip and delete it from its menu in the Outbox | It leaves the Outbox, its page is gone, and the homepage no longer lists it | 153 |
+   | Start a trip with "Publish while live" off, and release it on the website | HELD on the homepage and no page. After the release, the Blog tab opens the page with LIVE. A trip that you do not release publishes when it ends | 118, 140 |
+   | Draw a zone and give it a decoy | The six checks of the zone editor | 113 |
+   | Record a short outdoor walk with the Apple Watch during a trip | One card on the trip, and its route on the line where the phone has no fixes of its own | 121 |
+
+2. **Try the new behavior in production** · You. On the morning of the trip, open https://api.travel.michaelwheeler.ai/v1/health: it should say `"graph":true` with a `checkedAt` of the last half hour. Then run `just live-up`, start the trip and check that:
    - a stay and live statistics appear while Flink runs (stop it afterwards with `just live-down`);
    - a note sent outside a trip appears under "Stray Captures" within a minute;
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working, both from the phone and from the website's owner mode;
@@ -31,24 +53,11 @@ Open work in priority order: sections first, then items within each section. Eac
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
    - a note that starts with `@bot` gets a reply in the Inbox tab.
-2. **Check the new app on the phone** · You. The phone has had the new version since 2026-12-23:
-   - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
-   - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
-   - record a 20-second video and send it: the capture screen shows "Preparing video…", the Outbox shows the upload and then sent, and the clip plays on its trip page. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload;
-   - on a `test-` trip, move a note to another time and a photo to another place, and try a spot inside a privacy zone, as pull request 137 lists;
-   - on a `test-` trip, release a held trip from the website and see the Blog tab open its page with LIVE, as pull request 140 lists.
-3. **The last deploys before your trip** · Claude. Production runs everything merged up to pull request 163. Left:
-   - the backend, then the website, with what has merged since, and the checks that each pull request lists;
-   - `just flash` with the app changes that have merged since, and their checks on the phone;
-   - Node 26 on Lambda and Flink 2.3 for the stream job, each in a deploy of its own.
-
-   Finished when they run and their checks pass.
 
 ## The iPhone app
 
-1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
-2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
-3. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
+1. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
+2. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
 
    Background:
    - **Recorded positions** make the trip's line. iOS pauses them by itself while the phone is at rest and goes on when it moves, which saves battery without camping.
@@ -68,7 +77,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
    Recommended: option 1, because iOS already pauses at rest and a whole line is what a trip is recorded for. The battery use on your next trip shows whether that is enough.
 
-4. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
+3. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
 
    Background:
    - **Tracking** goes on while other apps are in front, and iOS starts the app again when it has ended the app itself. After a swipe in the app switcher it waits until you open the app.
@@ -83,7 +92,22 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: a gap lasts until you happen to open the app.
 
    Recommended: option 1, because a swipe is easy to make and a missed part of the line cannot be recorded later.
-5. **Keep a voice memo that was not sent** · Claude. A finished recording lives on the Audio screen until Send. It is lost when you leave the screen, or when iOS ends the app, for example during the call that interrupted the recording. Finished when the app stores the recording at Stop or at the interruption, offers it when the Audio screen opens again, and removes it after Send or when you discard it.
+4. **Keep a voice memo that was not sent** · Claude. A finished recording lives on the Audio screen until Send. It is lost when you leave the screen, or when iOS ends the app, for example during the call that interrupted the recording. Finished when the app stores the recording at Stop or at the interruption, offers it when the Audio screen opens again, and removes it after Send or when you discard it.
+5. **The route of a deleted workout** · Decide. When you delete an Apple Watch workout, its card leaves the trip, but a route that the app has already sent stays on the trip's line. To remove it, delete its session in the Outbox with "Delete everywhere". Finished when the app does what you choose, with a test.
+
+   Background:
+   - **A workout** is one event, the card on the trip page. **Its route** is a tracking session of its own with up to 300 location fixes. A delete covers one event, so each fix needs one.
+   - **A route that is still to come** is dropped together with the workout already.
+
+   Options:
+   1. **Leave it.**
+      - Pros: nothing to build, and a card that is deleted because it says too much leaves the line whole.
+      - Cons: whoever deletes a workout to hide where they went has to know about the session in the Outbox.
+   2. **Ask.** The question before the delete also offers to delete the route, when its fixes are on the phone.
+      - Pros: the choice is in front of you at the moment it matters.
+      - Cons: one tap sends up to 300 deletes, and the website cannot offer the same, because it does not know which fixes belong to a workout.
+
+   Recommended: option 2, because a route that stays public after its workout is gone tells where you were.
 
 ## Backfill past places
 
@@ -149,6 +173,8 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Done recently
 
 - 2026-12-24 · `just replay --reset` during a trip keeps the links to an event that arrives while the archive is read, and a second run repairs a trip after one that stopped part way. Before, one link could go missing, one stretch count twice in the trip's distance, and a trip keep two first events for good
+- 2026-12-24 · The Lucid diagrams match their sources again: Node.js 26, Flink 2.3, the build in `flink-ci`, and the tests of the workout import
+- 2026-12-24 · The app imports the workouts that an Apple Watch records during a trip, each as a card. With routes on, the GPS route joins the trip's line where the phone has no fixes of its own
 - 2026-12-23 · An edit or a deletion made while the Outbox is sending goes out next. Before, it waited for the whole backlog. A file whose upload is cancelled and sent again goes up once, and a paused trip says when tracking cannot restart
 - 2026-12-23 · Tracking stays cheap after a look at the Outbox. Before, the app read every event on the phone after each fix, which took 64 % of a processor core with 5,000 events in a simulator and takes 1 % now
 - 2026-12-23 · A voice memo goes on while the phone is locked and is kept when a call or an alarm interrupts it. A tap on the Capture tab or on Record no longer throws it away
@@ -166,7 +192,7 @@ Open work in priority order: sections first, then items within each section. Eac
 - 2026-12-23 · While the phone cannot read one of its privacy zones, no position is saved: tracking, single locations, trip markers and the places of captures wait, and the Privacy zones screen names what to check
 - 2026-12-23 · The phone shows the text, time and place that an event has after an edit on the website, and an edit on the phone starts from them. An edit that the server refuses is taken back on the phone
 - 2026-12-23 · The website's Content-Security-Policy lets the map start its workers only from the site's own files. `blob:` workers, which MapLibre 5 needed, are blocked
-- 2026-12-23 · The backend, the stream job and the website run everything merged up to pull request 163. Test trips on the real site passed the checks of each pull request, and the three July trips were published again
+- 2026-12-23 · The backend, the stream job and the website run everything merged that day. Test trips on the real site passed the checks of each pull request, and the three July trips were published again
 - 2026-12-23 · Six API functions have 256 MB of memory instead of 128 MB
 - 2026-12-23 · Outbox and Inbox: `@bot`'s replies about a deleted trip or question leave the Inbox, a small photo or voice note that waits for the network can be cancelled, a request that the server keeps failing no longer holds the others back, and the toolbar shows the whole count
 - 2026-12-23 · Re-publish in the gear asks first when the trip was hidden on another device or in another tab. Before, one tap made it public again
