@@ -2,10 +2,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { newSeq, type Envelope } from '@wos/shared'
 import { removeTrip } from '../src/revise.js'
 import { ensureGraphRules } from '../src/schema.js'
+import type { TripState } from '../src/writer.js'
 import {
   deliverInBatches,
   dockerUp,
   eid,
+  forgetPositions,
   makeEnvelope,
   readGraph,
   resetForReplay,
@@ -309,6 +311,77 @@ describe.skipIf(!dockerUp && !external)('runs of location fixes', () => {
       const { processed } = await deliverInBatches(ports, [again!, ...added], 3)
       expect(runsOf(processed)).toEqual([3])
       expect(await readAll(ports)).toEqual(want)
+    })
+
+    it('a fix that arrives while the replay reads the archive, and is not sent again', async () => {
+      const events = received([start, fix(1, 1), fix(2, 10), fix(3, 20), fix(4, 30)])
+      const [kept, arrived, next] = [events.slice(0, 3), events[3]!, events[4]!]
+      const want = await oneByOne(events)
+      const ports = await emptyTrip()
+      await deliverInBatches(ports, kept, 1)
+      await forgetPositions(ports, TRIP)
+      await deliverInBatches(ports, [arrived], 1)
+      for (const { eventId } of kept) ports.ledger.graphed.delete(eventId)
+      await deliverInBatches(ports, [...kept, next], 1)
+      expect(await readGraph(h.graph, TRIP)).toEqual(want.graph)
+      expect(await ports.ledger.getTripState(TRIP)).toEqual(want.state)
+    })
+
+    it.each([
+      ['before it sends anything', 0],
+      ['after it sent the first event', 1],
+    ])('a replay that ends %s, a new fix, and a complete replay', async (_, sent) => {
+      const events = received([fix(1, 1), fix(2, 10), fix(3, 20), fix(4, 30)])
+      const [kept, arrived] = [events.slice(0, 3), events[3]!]
+      const want = await oneByOne(events)
+      for (const size of [1, 4]) {
+        const ports = await emptyTrip()
+        await deliverInBatches(ports, kept, 1)
+        await resetForReplay(ports, TRIP)
+        await deliverInBatches(ports, [...kept.slice(0, sent), arrived], 1)
+        await resetForReplay(ports, TRIP)
+        const { processed } = await deliverInBatches(ports, events, size)
+        expect(runsOf(processed)).toEqual(size === 1 ? [1, 1, 1, 1] : [4])
+        expect([size, await readAll(ports)]).toEqual([size, want])
+      }
+    })
+
+    /** The writer has read the positions when the replay clears them, and then writes the ones that the event moves. */
+    const deliverWhileCleared = async (ports: Ports, env: Envelope) => {
+      const updateTripState = async (changes: TripState) => {
+        await forgetPositions(ports, TRIP)
+        await ports.ledger.updateTripState(changes)
+      }
+      await deliverInBatches({ ...ports, ledger: { ...ports.ledger, updateTripState } }, [env], 1)
+    }
+
+    it('a replay clears the positions while a new first event is written, and sends the trip again', async () => {
+      const events = received([fix(1, 1), fix(2, 10), start, fix(3, 20)])
+      const want = await oneByOne(events)
+      const ports = await emptyTrip()
+      await deliverInBatches(ports, events.slice(0, 2), 1)
+      await deliverWhileCleared(ports, events[2]!)
+      await deliverInBatches(ports, [events[3]!], 1)
+      ports.ledger.graphed.clear()
+      await deliverInBatches(ports, events, 1)
+      expect(await readGraph(h.graph, TRIP)).toEqual(want.graph)
+      expect(await ports.ledger.getTripState(TRIP)).toEqual(want.state)
+    })
+
+    it.each([1, 3])('a replay clears the positions while a late fix is written, and the event after it is deleted: %i at a time', async (size) => {
+      const events = received([fix(1, 1), note(50, 30), fix(2, 10), change(60, 50, 'event_delete')])
+      const [kept, late, deletion] = [events.slice(0, 2), events[2]!, events[3]!]
+      const want = await oneByOne(events)
+      const ports = await emptyTrip()
+      await deliverInBatches(ports, kept, 1)
+      await deliverWhileCleared(ports, late)
+      ports.ledger.graphed.clear()
+      // The API has stored the delete, and the writer gets it after the replay.
+      await ports.revisions.record(deletion)
+      await deliverInBatches(ports, [...kept, late], size)
+      await deliverInBatches(ports, [deletion], 1)
+      expect(await readGraph(h.graph, TRIP)).toEqual(want.graph)
+      expect(await ports.ledger.getTripState(TRIP)).toEqual(want.state)
     })
 
     it.each<[string, Envelope, Envelope]>([

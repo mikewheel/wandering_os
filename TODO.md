@@ -148,6 +148,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-24 · `just replay --reset` during a trip keeps the links to an event that arrives while the archive is read, and a second run repairs a trip after one that stopped part way. Before, one link could go missing, one stretch count twice in the trip's distance, and a trip keep two first events for good
 - 2026-12-23 · An edit or a deletion made while the Outbox is sending goes out next. Before, it waited for the whole backlog. A file whose upload is cancelled and sent again goes up once, and a paused trip says when tracking cannot restart
 - 2026-12-23 · Tracking stays cheap after a look at the Outbox. Before, the app read every event on the phone after each fix, which took 64 % of a processor core with 5,000 events in a simulator and takes 1 % now
 - 2026-12-23 · A voice memo goes on while the phone is locked and is kept when a call or an alarm interrupts it. A tap on the Capture tab or on Record no longer throws it away

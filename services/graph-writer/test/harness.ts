@@ -257,20 +257,28 @@ export async function readGraph(graph: GraphClient, tripId: string): Promise<Tri
 }
 
 /**
- * What `just replay --reset` does to the ledger before it sends a trip again:
- * the graphed markers, the trip's chain positions and the counts go.
+ * What `just replay --reset` does to the ledger before it reads the archive:
+ * the trip's chain positions and the counts go.
  */
-export async function resetForReplay(
+export async function forgetPositions(
   ports: ReturnType<Harness['makePorts']>,
   tripId: string,
 ): Promise<void> {
   const state = await ports.ledger.getTripState(tripId)
-  ports.ledger.graphed.clear()
   ports.ledger.counts.clear()
   const kept = Object.entries(state ?? { tripId }).filter(
     ([key]) => !/^(first|last)(Event|Geo)/.test(key),
   )
   ports.ledger.trips.set(tripId, Object.fromEntries(kept) as unknown as TripState)
+}
+
+/** All that `just replay --reset` does to the ledger before it sends a trip again: the graphed markers go too. */
+export async function resetForReplay(
+  ports: ReturnType<Harness['makePorts']>,
+  tripId: string,
+): Promise<void> {
+  await forgetPositions(ports, tripId)
+  ports.ledger.graphed.clear()
 }
 
 let seqCounter = 0

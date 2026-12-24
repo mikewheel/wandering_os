@@ -39,13 +39,14 @@ export interface TripPointers {
 /**
  * The pointers an event moves. It becomes the last event, and the last located
  * one, when it is at or after the present one by `(t, seq)`, and the first
- * event when it is before the present one.
+ * event when it is before the present one. In a trip without pointers it is
+ * both the first event and the last.
  *
- * The last event itself, sent again, does not move `lastEventId`, and is
- * spliced in like a late one, because its links can be missing. On a replay
- * into a kept graph, an edit or a delete takes the pointers from the graph
- * (revise.ts), and they can name an event that the replay has yet to send and
- * that is not linked to what has arrived meanwhile.
+ * An event that a pointer names already does not move it when it is sent
+ * again, and is spliced in like a late one, because its links can be missing.
+ * On a replay into a kept graph, a move or a delete takes the pointers from the
+ * graph (revise.ts), and they can name an event that the replay has yet to send
+ * and that is not linked to what has arrived meanwhile.
  */
 export function movedPointers(pointers: TripPointers, node: ChainNode): TripPointers {
   const { eventId, t, seq, geo } = node
@@ -62,6 +63,7 @@ export function movedPointers(pointers: TripPointers, node: ChainNode): TripPoin
   }
   if (
     geo &&
+    eventId !== pointers.lastGeoEventId &&
     (pointers.lastGeoEventT === undefined ||
       t > pointers.lastGeoEventT ||
       (t === pointers.lastGeoEventT && seq >= (pointers.lastGeoEventSeq ?? '')))
@@ -85,20 +87,42 @@ export function movedPointers(pointers: TripPointers, node: ChainNode): TripPoin
 }
 
 /**
- * Append an event at the end of its trip: `NEXT` from the last event, and
- * `TRACK` from the last located one when it has coordinates. A trip's only
- * event is its `FIRST`.
+ * Whether an event that moves these pointers goes to the end of its trip: after
+ * the last event, and after the last located one when it has coordinates. The
+ * last located event is later than the last event when `just replay --reset`
+ * cleared the pointers while a late event was being stored, which then moved
+ * the one and not the other.
  */
-export function appendNode(run: RunFn, tripId: string, node: ChainNode, last: TripPointers): void {
-  if (last.lastEventId === undefined) {
-    mergeFirst(run, tripId, node.eventId)
-  } else {
-    link(run, 'NEXT', { eventId: last.lastEventId, t: last.lastEventT! }, node)
+export const isAtEnd = (node: ChainNode, moved: TripPointers): boolean =>
+  moved.lastEventId !== undefined && (!node.geo || moved.lastGeoEventId !== undefined)
+
+/**
+ * Append an event at the end of its trip: `NEXT` from the last event, and
+ * `TRACK` from the last located one when it has coordinates.
+ */
+export function appendNode(run: RunFn, node: ChainNode, last: TripPointers): void {
+  if (last.lastEventId !== undefined) {
+    extendChain(run, 'NEXT', { eventId: last.lastEventId, t: last.lastEventT! }, node)
   }
   if (node.geo && last.lastGeoEventId !== undefined) {
     const lastFix = { lat: last.lastGeoLat!, lon: last.lastGeoLon! }
-    link(run, 'TRACK', { eventId: last.lastGeoEventId, t: last.lastGeoEventT!, geo: lastFix }, node)
+    extendChain(run, 'TRACK', { eventId: last.lastGeoEventId, t: last.lastGeoEventT!, geo: lastFix }, node)
   }
+}
+
+/**
+ * Link the last event of a chain to the new one, and delete the edges from the
+ * last event that lead past the new one. A live trip has none. In a kept graph,
+ * an event that arrived after a replay had ended part way is linked to the last
+ * event of that replay, and the edge passes over the events it did not send.
+ */
+function extendChain(run: RunFn, edge: 'NEXT' | 'TRACK', last: LinkEnd, node: ChainNode): void {
+  void run(
+    `MATCH (:Event {eventId:$lastId})-[r:${edge}]->(later:Event)
+     WHERE later.t > $t OR (later.t = $t AND later.seq > $seq) DELETE r`,
+    { lastId: last.eventId, t: node.t, seq: node.seq },
+  )
+  link(run, edge, last, node)
 }
 
 export interface Neighbor {
@@ -179,13 +203,9 @@ function dropEdges(run: RunFn, eventId: string): void {
   }
 }
 
-/** Point the trip's `FIRST` at the node. */
+/** Point the trip's `FIRST` at the node, and at no other event. */
 export function takeFirst(run: RunFn, tripId: string, eventId: string): void {
   void run(`MATCH (t:Trip {tripId:$tripId})-[f:FIRST]->(:Event) DELETE f`, { tripId })
-  mergeFirst(run, tripId, eventId)
-}
-
-function mergeFirst(run: RunFn, tripId: string, eventId: string): void {
   void run(
     `MATCH (t:Trip {tripId:$tripId}) MATCH (e:Event {eventId:$eventId})
      MERGE (t)-[:FIRST]->(e)`,

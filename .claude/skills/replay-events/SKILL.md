@@ -23,6 +23,9 @@ It needs AWS credentials for account 458443189947 and these variables: `WOS_ARCH
 `WOS_KAFKA_API_SECRET` and `WOS_LEDGER_TABLE`. GETTING_STARTED §18.1 sets them all.
 
 ## Gotchas
+- Run `just replay --dry-run` before `--reset`: it reads and checks the whole archive and changes nothing. An archived event that is not valid stops every run, so correct it or the schema first.
+- A `--reset` run that stops part way leaves trips without their chain positions. Run it again until it ends with `replay complete`.
+- During a live trip a `--reset` replay can take about 0.4 s per event, and the trip's new events wait behind it.
 - Without `--reset`, the graph-writer skips every event it has already written. `--reset` works on an empty graph and on one that still holds the trips.
 - Edited and deleted events stay edited and deleted.
 - Deleted trips stay deleted. Before it sends anything, the replay writes the tombstone of every archived `trip_delete` to the ledger, also for trips outside `--trip` and `--since`, then sends the `trip_delete` events in scope and leaves out the other events of those trips. The dry run counts the `trip_delete` events and leaves out the rest. To restore a deleted trip, follow docs/UNPUBLISH_PLAN.md.

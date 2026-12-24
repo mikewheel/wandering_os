@@ -25,6 +25,7 @@ import { anchorNode } from './anchors.js'
 import {
   appendNode,
   findNeighbors,
+  isAtEnd,
   movedPointers,
   spliceNodes,
   takeFirst,
@@ -212,7 +213,7 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
   const day = localDayOf(env.createdAt, env.tzOffsetMin, state.tz)
   const node = chainNodeOf(env)
   const moved = movedPointers(state, node)
-  const fastPath = moved.lastEventId !== undefined
+  const fastPath = isAtEnd(node, moved)
 
   await ports.graph.transaction(async (run) => {
     // Splice needs its temporal neighbors BEFORE the new node exists (§6.2).
@@ -227,13 +228,12 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
       return
     }
 
-    if (neighbors) {
-      spliceNodes(run, [node], neighbors)
-      // New-earliest event takes over FIRST (§6.2).
-      if (moved.firstEventId !== undefined) takeFirst(run, tripId, env.eventId)
-    } else {
-      appendNode(run, tripId, node, state)
-    }
+    if (neighbors) spliceNodes(run, [node], neighbors)
+    else appendNode(run, node, state)
+    // FIRST follows the ledger's first event (§6.2). On the fast path that is
+    // the next event of a trip without pointers. After `just replay --reset`
+    // the graph can still have a FIRST to an earlier one.
+    if (moved.firstEventId !== undefined) takeFirst(run, tripId, env.eventId)
 
     // AT anchoring (§6.1): non-Geo events anchor to the nearest-in-time Geo
     // within 15 min; a new Geo steals anchors it is strictly closer for
