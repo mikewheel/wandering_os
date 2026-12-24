@@ -58,6 +58,7 @@ export {
   stayOf,
   strayEventsFromEnvelopes,
   type ArchiveReader,
+  type LoadedStrays,
   type SnapshotEvent,
   type SnapshotStay,
   type StrayEvent,
@@ -67,6 +68,7 @@ export {
   type TripSnapshot,
   type TripSource,
 } from './source.js'
+export { createComparingStraySource, createComparingTripSource } from './compare.js'
 export {
   assetKeyFor,
   assetKeysFor,

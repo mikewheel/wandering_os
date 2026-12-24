@@ -84,8 +84,8 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     const source = createArchiveStraySource(
       memoryReader([strayNote(1), makeEnvelope({ eventId: eid(2), type: 'note', tripId: 'test-t' })]),
     )
-    const rows = await source.loadStrays()
-    expect(rows.map((r) => r.id)).toEqual([eid(1)])
+    const { strays } = await source.loadStrays()
+    expect(strays.map((r) => r.id)).toEqual([eid(1)])
   })
 
   it('the graph source reads standalone Event nodes (no incoming INCLUDES)', async () => {
@@ -111,8 +111,8 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
       },
       close: async () => {},
     }
-    const rows = await createGraphStraySource(graph).loadStrays()
-    expect(rows).toEqual([
+    const { strays } = await createGraphStraySource(graph).loadStrays()
+    expect(strays).toEqual([
       { id: eid(1), type: 'note', t: at(60), seq: 'a1', text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
     ])
     expect(queries[0]!.cypher).toContain('INCLUDES')
@@ -136,7 +136,7 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
       },
       close: async () => {},
     }
-    const [fromGraph] = await createGraphStraySource(graph).loadStrays()
+    const [fromGraph] = (await createGraphStraySource(graph).loadStrays()).strays
     expect(cypher).toContain('REPLIES_TO')
     expect(fromGraph).toMatchObject({ id: eid(9), replyTo: eid(8) })
 
@@ -172,13 +172,30 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     expect((params as { types: string[] }).types).toContain('video')
   })
 
-  it('falls back to the archive when the graph fails', async () => {
+  it('falls back to the archive when the graph fails, and says so', async () => {
     const broken = { loadStrays: async (): Promise<never> => { throw new Error('graph down') } }
-    const rows = await createFallbackStraySource(
-      broken,
-      createArchiveStraySource(memoryReader([strayNote(1)])),
-    ).loadStrays()
-    expect(rows.map((r) => r.id)).toEqual([eid(1)])
+    const archive = createArchiveStraySource(memoryReader([strayNote(1)]))
+    const loaded = await createFallbackStraySource(broken, archive).loadStrays()
+    expect(loaded.strays.map((r) => r.id)).toEqual([eid(1)])
+    expect(loaded.fromFallback).toBe(true)
+
+    const { fromFallback } = await publishAtlasStrays(
+      strayPorts([], { strays: createFallbackStraySource(broken, archive) }),
+    )
+    expect(fromFallback).toBe(true)
+  })
+
+  it('says nothing of a fallback when the graph answered, or when the archive is the only source', async () => {
+    const graph = { loadStrays: async () => ({ strays: strayEventsFromEnvelopes([strayNote(1)]) }) }
+    const archive = createArchiveStraySource(memoryReader([strayNote(1)]))
+    for (const strays of [createFallbackStraySource(graph, archive), archive]) {
+      expect(await strays.loadStrays()).not.toHaveProperty('fromFallback')
+      expect(await publishAtlasStrays(strayPorts([], { strays }))).toEqual({
+        strays: 1,
+        changed: true,
+        fromFallback: false,
+      })
+    }
   })
 
   it('trip listers: graph returns tripIds; archive derives distinct non-null ids', async () => {
@@ -513,7 +530,9 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
       const reply: StrayEvent = {
         id: eid(2), type: 'bot_reply', t: at(70), seq: null, text: 'On the pier.', lat: null, lon: null, s3Key: null, replyTo: eid(1),
       }
-      const strays = await publishedStrays(strayPorts([], { strays: { loadStrays: async () => [reply] } }))
+      const strays = await publishedStrays(
+        strayPorts([], { strays: { loadStrays: async () => ({ strays: [reply] }) } }),
+      )
       expect(strays).toHaveLength(1)
       expect(strays[0]).not.toHaveProperty('replyTo')
     })
@@ -522,7 +541,7 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
       const [asked, answer] = strayEventsFromEnvelopes([question, replyTo(eid(1))])
       const note: StrayEvent = { ...asked!, id: eid(3), replyTo: eid(1) }
       const strays = await publishedStrays(
-        strayPorts([], { strays: { loadStrays: async () => [asked!, answer!, note] } }),
+        strayPorts([], { strays: { loadStrays: async () => ({ strays: [asked!, answer!, note] }) } }),
       )
       expect(strays.filter((stray) => stray.replyTo !== undefined).map((stray) => stray.eventId)).toEqual([eid(2)])
     })

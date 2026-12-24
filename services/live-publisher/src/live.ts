@@ -18,9 +18,16 @@ import {
   type PublishPorts,
   type SnapshotStay,
   type StraySource,
+  type TripSource,
 } from '@wos/publisher'
 import { isLiveStatsRecord, liveStatsRecordSchema, newestStats, type LiveStatsRecord } from './stats.js'
-import { ATLAS_MARKER, type MarkerStore, type PublishMarker } from './markers.js'
+import {
+  ATLAS_MARKER,
+  type MarkerKey,
+  type MarkerStore,
+  type PublishMarker,
+  type PublishedState,
+} from './markers.js'
 
 const defaultLog = createLogger('live-publisher')
 
@@ -36,7 +43,7 @@ const PUBLISHED_TYPE_SET = new Set<string>(PUBLISHED_EVENT_TYPES)
  */
 export const FLUSH_PENDING_EVENT = { wos: 'flush-pending' } as const
 
-/** The part of the Lambda context a tick reads. */
+/** The part of the Lambda context the handler reads. */
 export interface InvocationContext {
   getRemainingTimeInMillis(): number
 }
@@ -74,11 +81,23 @@ export function debounceSecFromEnv(
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_DEBOUNCE_SEC
 }
 
+/** Where a rebuild reads the events of a trip page and of the homepage. */
+interface EventSources {
+  source: TripSource
+  strays: StraySource
+}
+
 export interface LivePublisherDeps {
   /** the same ports the final-pass publisher uses — one core, two cadences */
   publish: PublishPorts
   /** untripped events for the atlas strays (graph primary, archive fallback) */
   strays: StraySource
+  /**
+   * The sources for the next flush of a page that was built from the archive
+   * because the graph did not answer. They compare the graph with the archive
+   * (publisher/src/compare.ts). Absent when only one of the two is configured.
+   */
+  afterOutage?: EventSources
   markers: MarkerStore
   /**
    * Drop a deleted event's files (photos, voice notes, videos), or a deleted
@@ -112,10 +131,14 @@ interface TouchedTrip {
 
 interface Rebuild {
   trigger: 'kafka' | 'schedule'
-  /** `rev` of the marker the rebuild started from */
-  rev: number
+  /** the marker the rebuild started from, with the `rev` of the claim if there is one */
+  marker: PublishMarker
   /** start of the rebuild, which becomes `lastPublishedAt` */
   nowMs: number
+  /** end of the claim, for the rebuild of a pending page (`flush`) */
+  retryAt?: string
+  /** the function's timeout, in ms */
+  timeoutMs: number
   /** deleted events whose files leave the CDN */
   deleted?: string[]
 }
@@ -140,7 +163,7 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  *   record unchanged once it is in the graph. Two kinds come sooner: a
  *   trip_delete, before its batch is written, and the edits and deletes of a
  *   batch whose write failed. The publisher core reads both from the ledger,
- *   so a page never renders without the records that triggered it.
+ *   so a page built from the graph has the records that triggered it.
  * - A tick of the one-minute schedule, `FLUSH_PENDING_EVENT`.
  *
  * Per batch, each trip touched gets `data.json` and `live.json` rebuilt
@@ -150,9 +173,9 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  *
  * Debounce: a batch that arrives within `debounceSec` of the page's last
  * rebuild is skipped, and the skip is recorded on the page's marker as
- * `pendingSince`. A tick rebuilds every pending page whose window has passed,
- * and a batch does the same for the homepage at its end. These bypass the
- * debounce:
+ * `pendingSince`. A tick flushes every pending page, which rebuilds it once
+ * its window has passed. A batch that brought nothing for the homepage flushes
+ * the homepage at its end. These bypass the debounce:
  * - trip_start and trip_end; trip_end rebuilds with status `archived`.
  * - event_edit and event_delete, for trips and strays: removed content
  *   leaves the page at once, also while the graph is unreachable. After the
@@ -182,11 +205,32 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  * current only if the marker's `rev` is unchanged since it read the marker.
  * A lost write leaves the page pending for a later tick.
  *
- * A tick claims a page before it rebuilds it. The claim sets `retryAt`, and
- * ticks leave the page alone until then. The claim ends with the rebuild,
- * whether its marker write lands or is lost. A rebuild that throws is logged
- * as `flush failed` and keeps its claim, so a page that cannot be rebuilt is
- * attempted at growing intervals, up to six hours. Batches ignore `retryAt`.
+ * When the graph does not answer, the publisher core builds a page from the
+ * S3 archive, which can lack events that the graph has. The marker then
+ * records the page as built, so that events debounce as usual, and as
+ * pending, so that a tick builds it again. Where the archive is the only
+ * source, its pages are current.
+ *
+ * The graph-writer gives a batch up after about ten minutes of retries, so
+ * after a longer outage the graph lacks events until `just replay` has run.
+ * `fromArchive` on the marker makes the next flush compare the two sources.
+ * The page comes from the graph if that has every event of the archive, and
+ * otherwise from the archive. It is current then, unless the archive lacks
+ * events of the graph as well. A batch with events for the page reads the
+ * graph alone once that answers, so its page lacks the given-up events until
+ * the replay.
+ *
+ * A flush claims the page before it rebuilds it. The claim sets `retryAt`, and
+ * other flushes leave the page alone until then. A rebuild that makes the page
+ * current ends the claim, and so does a flush that loses its marker write. The
+ * claim stays after a rebuild that throws, which is logged as `flush failed`,
+ * and after one that finds the graph silent, so the attempts at such a page
+ * grow apart, up to six hours. A batch with events for the page rebuilds it
+ * whatever `retryAt` says. The page can lack the events of a batch that the
+ * debounce skipped or that lost its marker write, so both bring the next
+ * attempt forward. The skip ends the claim, whose flush has finished. The lost
+ * write shortens it to the function's timeout, in which a flush that is still
+ * at work ends.
  *
  * Idempotency (§5.5): a rebuild overwrites the same keys from the source of
  * truth. A redelivered batch lands inside the window and is skipped, which
@@ -209,12 +253,62 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     return ageMs < deps.debounceSec * 1000 ? ageMs / 1000 : undefined
   }
 
+  /** How log lines name a page. */
+  const nameOf = (key: MarkerKey) => ('tripId' in key ? { tripId: key.tripId } : { page: 'atlas' })
+
+  /** The flush of a page that was built from the archive compares the graph with the archive. */
+  const sourcesOf = ({ retryAt, marker }: Rebuild): EventSources =>
+    retryAt !== undefined && marker.fromArchive && deps.afterOutage
+      ? deps.afterOutage
+      : { source: deps.publish.source, strays: deps.strays }
+
   /**
-   * A rebuild started by a tick holds the claim on its page. When its marker
-   * write is lost the rebuild is over all the same, so it gives the claim up
-   * and the next tick can rebuild the page.
+   * Writes the marker of a page that was rebuilt. With `fromFallback` the page
+   * stays pending, and `pendingSince` keeps its first value. A flush keeps its
+   * claim on the page. The rebuild for the events of a batch leaves none: the
+   * graph has usually stored them a moment ago, so the next tick asks it again.
+   *
+   * Returns `false` when the marker changed during the rebuild, and leaves the
+   * page pending. A flush then gives up its claim. Any other rebuild shortens
+   * the claim of a flush to the function's timeout.
    */
-  const holdsClaim = (job: Rebuild): boolean => job.trigger === 'schedule'
+  const recordRebuild = async (
+    key: MarkerKey,
+    job: Rebuild,
+    built: Omit<PublishedState, 'lastPublishedAt'>,
+    fromFallback: boolean,
+  ): Promise<boolean> => {
+    const { marker, retryAt } = job
+    const at = iso(job.nowMs)
+    const page = { ...nameOf(key), trigger: job.trigger }
+    const state = { ...built, lastPublishedAt: at }
+    const mark = { pendingSince: marker.pendingSince ?? at, retryAt }
+    const stored = await deps.markers.putIfUnchanged(
+      key,
+      state,
+      marker.rev ?? 0,
+      fromFallback ? { ...mark, fromArchive: true } : undefined,
+    )
+    if (!stored) {
+      await deps.markers.markPending(key, at, {
+        endedAt: built.endedAt,
+        fromArchive: fromFallback,
+        releaseClaim: retryAt !== undefined,
+      })
+      // A claim still on the row is another flush's, for up to six hours. That
+      // flush may have finished or failed, or be at work until its timeout.
+      const row = await deps.markers.get(key)
+      const until = now().getTime() + job.timeoutMs
+      if (row?.retryAt !== undefined && Date.parse(row.retryAt) > until) {
+        await deps.markers.claimFlush(key, iso(until), row.rev ?? 0)
+      }
+      log.info('rebuild left pending', page)
+    }
+    if (fromFallback) {
+      log.info('built from the archive, will be built again', { ...page, ...(stored ? mark : {}) })
+    }
+    return stored
+  }
 
   const rebuildTrip = async (tripId: string, job: TripRebuild): Promise<void> => {
     const { endedAt, stats } = job
@@ -231,32 +325,27 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           }
         : {}),
     }
-    const result = await publishTrip(tripId, deps.publish, opts)
+    const { source } = sourcesOf(job)
+    const result = await publishTrip(tripId, { ...deps.publish, source }, opts)
     await invalidateAssets(tripAssetDir(tripId), job.deleted ?? [])
     if (job.tripDeleted) await deps.invalidate(`/${tripPathFor(tripId)}*`, `trip-delete-${tripId}`)
 
     // A hidden trip gets its marker too. Capture continues while a trip is
     // hidden, and the fresh marker keeps a burst of events from repeating the
     // takedown sweep.
-    const at = iso(job.nowMs)
-    const stored = await deps.markers.putIfUnchanged(
+    const page = result.status === 'hidden' ? undefined : result
+    const end = endedAt ?? page?.endedAt
+    const stored = await recordRebuild(
       { tripId },
+      job,
       {
-        lastPublishedAt: at,
-        ...(result.status === 'hidden' ? {} : { headEventId: result.headEventId }),
-        ...(endedAt ? { endedAt } : {}),
+        ...(page ? { headEventId: page.headEventId } : {}),
+        ...(end ? { endedAt: end } : {}),
         ...(stats ? { stats } : {}),
       },
-      job.rev,
+      page?.fromFallback ?? false,
     )
-    if (!stored) {
-      await deps.markers.markPending({ tripId }, at, {
-        ...(endedAt ? { endedAt } : {}),
-        releaseClaim: holdsClaim(job),
-      })
-      if (stats && job.statsAreNew) await deps.markers.mergeStats(tripId, stats)
-      log.info('rebuild left pending', { tripId, trigger: job.trigger })
-    }
+    if (!stored && stats && job.statsAreNew) await deps.markers.mergeStats(tripId, stats)
 
     if (result.status === 'hidden') {
       log.info(`${result.reason} — takedown enforced, no page regenerated`, {
@@ -278,8 +367,8 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
   }
 
   const rebuildStrays = async (job: Rebuild): Promise<void> => {
-    const result = await publishAtlasStrays({
-      strays: deps.strays,
+    const { fromFallback, ...result } = await publishAtlasStrays({
+      strays: sourcesOf(job).strays,
       loadZones: deps.publish.loadZones,
       assets: deps.publish.assets,
       writer: deps.publish.writer,
@@ -287,67 +376,52 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       log,
     })
     await invalidateAssets(ATLAS_ASSET_DIR, job.deleted ?? [])
-    const at = iso(job.nowMs)
-    if (!(await deps.markers.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at }, job.rev))) {
-      await deps.markers.markPending(ATLAS_MARKER, at, { releaseClaim: holdsClaim(job) })
-      log.info('rebuild left pending', { page: 'atlas', trigger: job.trigger })
-    }
+    await recordRebuild(ATLAS_MARKER, job, {}, fromFallback)
     log.info('atlas strays regenerated', { trigger: job.trigger, ...result })
   }
 
-  /**
-   * One tick: rebuilds every pending page whose debounce window has passed.
-   * With nothing pending it is one index query.
-   */
-  const flushPending = async (context?: InvocationContext): Promise<void> => {
-    for (const key of await deps.markers.listPending()) {
-      // The index can trail the table, so the row decides.
-      const marker = await deps.markers.get(key)
-      const nowMs = now().getTime()
-      if (marker?.pendingSince === undefined) continue
-      if (ageInsideWindow(marker, nowMs) !== undefined) continue
-      if (marker.retryAt !== undefined && Date.parse(marker.retryAt) > nowMs) continue
+  /** Rebuilds a page that is pending, once its debounce window has passed and no claim is in force. */
+  const flush = async (
+    key: MarkerKey,
+    { trigger, timeoutMs }: Pick<Rebuild, 'trigger' | 'timeoutMs'>,
+  ): Promise<void> => {
+    const marker = await deps.markers.get(key)
+    const nowMs = now().getTime()
+    if (marker?.pendingSince === undefined) return
+    if (ageInsideWindow(marker, nowMs) !== undefined) return
+    if (marker.retryAt !== undefined && Date.parse(marker.retryAt) > nowMs) return
 
-      // The claim lasts as long as the page has been pending, within the two
-      // bounds, so the wait doubles with each failed attempt. It also lasts
-      // as long as this invocation can still run, so the next tick leaves a
-      // rebuild in progress alone. A `pendingSince` that is not a time, which
-      // only a hand edit of the row can write, counts as now.
-      const since = Date.parse(marker.pendingSince)
-      const pendingMs = Number.isNaN(since) ? 0 : nowMs - since
-      const waitMs = Math.max(
-        Math.min(Math.max(pendingMs, MIN_RETRY_MS), MAX_RETRY_MS),
-        context?.getRemainingTimeInMillis() ?? 0,
-      )
-      const retryAt = iso(nowMs + waitMs)
-      const rev = await deps.markers.claimFlush(key, retryAt, marker.rev ?? 0)
-      if (rev === false) continue // another writer changed the row first
+    // The claim lasts as long as the page has been pending, within the two
+    // bounds, so the wait doubles with each attempt that leaves the page
+    // pending. It also lasts for the function's timeout, so the next tick
+    // leaves a rebuild in progress alone. A `pendingSince` that is not a time,
+    // which only a hand edit of the row can write, counts as now.
+    const since = Date.parse(marker.pendingSince)
+    const pendingMs = Number.isNaN(since) ? 0 : nowMs - since
+    const waitMs = Math.max(Math.min(Math.max(pendingMs, MIN_RETRY_MS), MAX_RETRY_MS), timeoutMs)
+    const retryAt = iso(nowMs + waitMs)
+    const rev = await deps.markers.claimFlush(key, retryAt, marker.rev ?? 0)
+    if (rev === false) return // another writer changed the row first
 
-      try {
-        if ('tripId' in key) {
-          await rebuildTrip(key.tripId, {
-            trigger: 'schedule',
-            rev,
-            nowMs,
-            endedAt: marker.endedAt,
-            stats: marker.stats,
-          })
-        } else {
-          await rebuildStrays({ trigger: 'schedule', rev, nowMs })
-        }
-      } catch (err) {
-        // The row keeps its claim: the next attempt comes after `retryAt`.
-        log.error('flush failed', {
-          ...('tripId' in key ? { tripId: key.tripId } : { page: 'atlas' }),
-          retryAt,
-          err,
-        })
-      }
+    const { endedAt, stats } = marker
+    const job: Rebuild = { trigger, marker: { ...marker, rev }, nowMs, retryAt, timeoutMs }
+    try {
+      if ('tripId' in key) await rebuildTrip(key.tripId, { ...job, endedAt, stats })
+      else await rebuildStrays(job)
+    } catch (err) {
+      // The row keeps its claim: the next attempt comes after `retryAt`.
+      log.error('flush failed', { ...nameOf(key), retryAt, err })
     }
   }
 
   return async (event: unknown, context?: InvocationContext): Promise<void> => {
-    if (isFlushTick(event)) return flushPending(context)
+    const timeoutMs = context?.getRemainingTimeInMillis() ?? 0
+    if (isFlushTick(event)) {
+      // With nothing pending a tick is this one index query. The index can
+      // trail the table, so `flush` reads each row.
+      for (const key of await deps.markers.listPending()) await flush(key, { trigger: 'schedule', timeoutMs })
+      return
+    }
     if (!isKafkaBatch(event)) {
       throw new Error(`neither a Kafka batch nor a flush tick (${shapeOf(event)})`)
     }
@@ -434,17 +508,21 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       if (!bypass && ageSec !== undefined) {
         // Lambda commits the batch's offsets when this returns, so the mark
         // is the only record that the page is behind. The statistics go to
-        // the marker now and reach the page with the next rebuild.
+        // the marker now and reach the page with the next rebuild. A tick
+        // that has just built the page from the archive can hold a claim on
+        // it for hours. The claim goes, so that the next tick rebuilds the
+        // page.
         if (entry.stats && stats) await deps.markers.mergeStats(tripId, stats)
-        await deps.markers.markPending({ tripId }, iso(nowMs))
+        await deps.markers.markPending({ tripId }, iso(nowMs), { releaseClaim: true })
         log.info('debounced', { tripId, ageSec, debounceSec: deps.debounceSec })
         continue
       }
 
       await rebuildTrip(tripId, {
         trigger: 'kafka',
-        rev: marker.rev ?? 0,
+        marker,
         nowMs,
+        timeoutMs,
         endedAt: entry.endedAt ?? marker.endedAt,
         stats,
         statsAreNew: entry.stats !== undefined,
@@ -454,26 +532,24 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       })
     }
 
-    // The strays half of atlas/data.json (§9.7). A batch that brought no
-    // stray still flushes a pending homepage once the window has passed.
-    const atlasMarker = (await deps.markers.get(ATLAS_MARKER)) ?? {}
-    if (atlas.touched || atlas.revised || atlasMarker.pendingSince !== undefined) {
-      const nowMs = now().getTime()
-      const ageSec = ageInsideWindow(atlasMarker, nowMs)
-      if (!atlas.revised && ageSec !== undefined) {
-        // Marked on every deferred stray, also while the homepage is already
-        // pending: the raised `rev` tells a rebuild that is loading its data
-        // right now that it may have missed this stray.
-        if (atlas.touched) await deps.markers.markPending(ATLAS_MARKER, iso(nowMs))
-        log.info('atlas debounced', { ageSec, debounceSec: deps.debounceSec })
-      } else {
-        await rebuildStrays({
-          trigger: 'kafka',
-          rev: atlasMarker.rev ?? 0,
-          nowMs,
-          deleted: atlas.deleted,
-        })
-      }
+    // The strays half of atlas/data.json (§9.7).
+    if (!atlas.touched && !atlas.revised) {
+      await flush(ATLAS_MARKER, { trigger: 'kafka', timeoutMs })
+      return
     }
+    const marker = (await deps.markers.get(ATLAS_MARKER)) ?? {}
+    const nowMs = now().getTime()
+    const ageSec = ageInsideWindow(marker, nowMs)
+    if (!atlas.revised && ageSec !== undefined) {
+      // Marked on every deferred stray, also while the homepage is already
+      // pending: the raised `rev` tells a rebuild that is loading its data
+      // right now that it may have missed this stray. A claim on the row is
+      // that of a flush that has finished, and it can have hours left. It is
+      // released, so that the next tick rebuilds the homepage.
+      await deps.markers.markPending(ATLAS_MARKER, iso(nowMs), { releaseClaim: true })
+      log.info('atlas debounced', { ageSec, debounceSec: deps.debounceSec })
+      return
+    }
+    await rebuildStrays({ trigger: 'kafka', marker, nowMs, timeoutMs, deleted: atlas.deleted })
   }
 }
