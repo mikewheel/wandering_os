@@ -34,7 +34,7 @@ final class LibraryCapturePlanTests: XCTestCase {
     }
 
     func testAnItemWithoutMetadataGetsTheCurrentTimeAndNoPlace() {
-        let trip = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-10))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-10))
         let result = plan(MediaOrigin())
         XCTAssertEqual(result.createdAt, now)
         XCTAssertEqual(result.tzOffsetMin, -240)
@@ -45,9 +45,9 @@ final class LibraryCapturePlanTests: XCTestCase {
     }
 
     func testTheTripFollowsTheItemsDate() {
-        let past = trips.startTrip(named: "Past", at: Date(timeIntervalSince1970: 1_000))
+        let past = trips.startTrip(named: "Past", publishWhileLive: true, at: Date(timeIntervalSince1970: 1_000))
         trips.endTrip(at: Date(timeIntervalSince1970: 2_000))
-        let active = trips.startTrip(named: "Active", at: Date(timeIntervalSince1970: 50_000))
+        let active = trips.startTrip(named: "Active", publishWhileLive: true, at: Date(timeIntervalSince1970: 50_000))
         func trip(at seconds: TimeInterval) -> UUID? {
             plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: seconds), tzOffsetMin: 0)).trip?.id
         }
@@ -60,9 +60,9 @@ final class LibraryCapturePlanTests: XCTestCase {
     /// trip, whose events stay on the phone. Without a trip it would go out
     /// and show among the homepage's strays.
     func testAnItemFromADeletedTripsDatesJoinsThatTrip() {
-        let deleted = trips.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        let deleted = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: Date(timeIntervalSince1970: 1_000))
         trips.endTrip(at: Date(timeIntervalSince1970: 2_000))
-        let kept = trips.startTrip(named: "Osaka", at: Date(timeIntervalSince1970: 3_000))
+        let kept = trips.startTrip(named: "Osaka", publishWhileLive: true, at: Date(timeIntervalSince1970: 3_000))
         trips.endTrip(at: Date(timeIntervalSince1970: 4_000))
         trips.markDeleted(deleted.id)
         func planned(at seconds: TimeInterval) -> LibraryCapturePlan {
@@ -79,7 +79,7 @@ final class LibraryCapturePlanTests: XCTestCase {
     /// An item saved while the trip's deletion waits goes out if the trip
     /// comes back.
     func testTheScreenSaysWhetherTheItemIsSent() {
-        trips.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: Date(timeIntervalSince1970: 1_000))
         let id = trips.endTrip(at: Date(timeIntervalSince1970: 2_000))!.id
         func screen() -> LibraryCapturePlan {
             plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: 1_500), tzOffsetMin: 0))
@@ -103,7 +103,7 @@ final class LibraryCapturePlanTests: XCTestCase {
     /// The current time stands in for its date, as for a camera capture, so it
     /// also stays with a trip deleted while the screen was open.
     func testAnItemWithoutADateStaysWithTheTripDeletedMeanwhile() {
-        let trip = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-10))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-10))
         trips.markDeleted(trip.id, at: now.addingTimeInterval(-5))
 
         let late = plan(MediaOrigin(), openedDuring: trip.id)
@@ -147,7 +147,7 @@ final class LibraryCapturePlanTests: XCTestCase {
 
     func testTheStoreRecordsThePlannedTripAndOffset() throws {
         let fixture = try StoreFixture()
-        fixture.trips.startTrip(named: "Active")
+        fixture.trips.startTrip(named: "Active", publishWhileLive: true)
         let event = fixture.store.create(type: .photo, createdAt: now, tzOffsetMin: 540, trip: .fixed(nil))
         XCTAssertEqual(event.createdAt, now)
         XCTAssertEqual(event.tzOffsetMin, 540)

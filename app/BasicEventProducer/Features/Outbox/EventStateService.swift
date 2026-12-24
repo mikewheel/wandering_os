@@ -5,7 +5,8 @@ import Observation
 /// the website, and applies it to the copy on the phone. The event's screen
 /// asks when it opens, and again when the server accepts an edit of the event
 /// while the screen is open, because an edit made on the website meanwhile can
-/// be the newer one.
+/// be the newer one. `WorkoutImporter` asks about a workout before it reads
+/// the workout's route.
 ///
 /// - **Edited or moved:** the event takes the server's text, time and place,
 ///   with the edits still on their way on top (`EventStore.serverAnswered`).
@@ -30,8 +31,8 @@ final class EventStateService {
     }
 
     /// Asks about the event if the website can have changed it. False when the
-    /// answer could not be had. An event the server has not stored yet has
-    /// nothing to tell, which is no failure.
+    /// answer could not be had. That the server cannot tell about the event yet
+    /// is no failure.
     func check(_ event: Event) async -> Bool {
         guard canHaveChanged(event) else { return true }
         let id = event.id
@@ -45,6 +46,33 @@ final class EventStateService {
         return await check.value
     }
 
+    /// Whether an event made on this phone was deleted since: on the website,
+    /// with its trip, or from the phone before the server had it. Nil when the
+    /// answer could not be had. An event never sent is on this phone only, so
+    /// nothing is asked about it. A sent one takes the answer, as on its screen
+    /// (`check`). One whose upload is unconfirmed, or that has left the phone,
+    /// is asked about by its id alone.
+    func wasDeleted(_ id: UUID, ofTrip tripId: UUID) async -> Bool? {
+        if let event = store.event(withId: id) {
+            guard event.mayHaveReachedServer else { return false }
+            if event.status == .sent {
+                // An event removed during the question did not take the answer.
+                guard await check(event), event.isStored else { return nil }
+                return event.deletedOnWebsite || store.trips.deletedMark(of: tripId) == .confirmed
+            }
+        }
+        switch try? await client.state(of: id) {
+        case .found(let answer)?: return answer.deleted
+        case .notArchived?: return false
+        // One that is still on the phone goes out again.
+        case .unknown?: return store.event(withId: id) == nil
+        case .tripDeleted?:
+            tripState.tripDeleted(tripId)
+            return true
+        case nil: return nil
+        }
+    }
+
     private func ask(about event: Event) async -> Bool {
         let id = event.id
         while true {
@@ -56,7 +84,7 @@ final class EventStateService {
             switch state {
             case .found(let answer): store.serverAnswered(answer, about: event)
             case .tripDeleted: if let tripId = event.tripId { tripState.tripDeleted(tripId) }
-            case .unknown: break
+            case .notArchived, .unknown: break
             }
             return true
         }

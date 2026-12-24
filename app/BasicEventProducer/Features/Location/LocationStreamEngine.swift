@@ -169,7 +169,9 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     ///
     /// Called from `didFinishLaunching`: iOS shows no screen when it launches
     /// the app in the background, and lets the app take up its background
-    /// session again only in the first seconds.
+    /// session again only in the first seconds. With none to take up, as when
+    /// Health launches the app after a restart of the phone, the new session
+    /// gets no position until the app is opened, and holds from then on.
     @discardableResult
     func restartAfterLaunch(during trips: TripManager, asking tripState: TripStateService) -> Task<Void, Never>? {
         // Before the first unlock after a restart of the phone nothing stored

@@ -19,7 +19,7 @@ final class TripDeletionScreenTests: XCTestCase {
 
     /// An ended trip with a sent note.
     private func endedTrip(named name: String) -> TripRecord {
-        let trip = trips.startTrip(named: name)
+        let trip = trips.startTrip(named: name, publishWhileLive: true)
         _ = fixture.attempted(.note, text: "\(name) note")
         trips.endTrip()
         return trip
@@ -43,7 +43,7 @@ final class TripDeletionScreenTests: XCTestCase {
 
     func testTheMenuDeletesTheTripOfItsSection() async throws {
         let other = endedTrip(named: "Kyoto")
-        let trip = trips.startTrip(named: "Osaka")
+        let trip = trips.startTrip(named: "Osaka", publishWhileLive: true)
         _ = fixture.attempted(.note, text: "Castle")
         let session = UUID()
         for second in 1...3 {
@@ -96,7 +96,7 @@ final class TripDeletionScreenTests: XCTestCase {
     // MARK: The deletion's screen
 
     func testDiscardingTheDeletionSendsTheTripsEvents() async throws {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let note = fixture.store.create(type: .note, text: "Tea house")
         trips.endTrip()
         let deletion = try await deleteOffline(trip)

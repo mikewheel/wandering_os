@@ -90,7 +90,7 @@ extension EventStore {
     func deleteTrip(_ tripId: UUID) -> Event? {
         guard case .delete(let trip)? = trips.deletionOffer(for: tripId) else { return nil }
         // Only a refused one can be left.
-        for earlier in tripDeletions() where earlier.tripId == tripId { remove(earlier) }
+        remove(tripDeletions().filter { $0.tripId == tripId })
         for event in events(ofTrip: tripId) where event.savedAfterTripDeletion { event.savedAfterTripDeletion = false }
         let deletion = insert(type: .tripDelete, createdAt: Date(), text: nil, metadata: nil, trip: .fixed(tripId))
         deletion.revisionSummary = trip.name
@@ -106,9 +106,7 @@ extension EventStore {
     func removeTrip(deletedBy deletion: Event) {
         guard let tripId = deletion.tripId else { return }
         trips.markDeleted(tripId)
-        for event in events(ofTrip: tripId) where event.id != deletion.id && !event.savedAfterTripDeletion {
-            remove(event)
-        }
+        remove(events(ofTrip: tripId).filter { $0.id != deletion.id && !$0.savedAfterTripDeletion })
     }
 
     /// Records that no attempt to send this deletion can have arrived.

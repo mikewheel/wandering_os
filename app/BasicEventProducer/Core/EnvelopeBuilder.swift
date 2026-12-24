@@ -45,6 +45,7 @@ enum EnvelopeBuilder {
         case .bluetooth: return "bluetooth"
         case .sensorSnapshot: return "sensor_snapshot"
         case .llm: return "llm_exchange"
+        case .workout: return "workout"
         case .tripStart: return "trip_start"
         case .tripEnd: return "trip_end"
         case .tripSummary: return "trip_summary"

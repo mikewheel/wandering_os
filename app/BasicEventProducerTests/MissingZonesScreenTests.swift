@@ -56,7 +56,7 @@ final class MissingZonesScreenTests: XCTestCase {
 
     func testATripMarkerIsSavedWithoutAPlaceUntilTheListIsComplete() async throws {
         host.fixture.settings.produceURLString = ""
-        host.fixture.trips.startTrip(named: "Kyoto")
+        host.fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         host.location.latest = CLLocation(latitude: 35, longitude: 135)
         let pauseOrResume = IndexPath(item: 1, section: 0)
         try await host.show(NavigationStack { List { TripStatusSection() } })
@@ -70,6 +70,32 @@ final class MissingZonesScreenTests: XCTestCase {
         await host.settle(10) { resume?.place != .nowhere }
         XCTAssertEqual(host.fixture.allEvents.first { $0.type == .tripPause }?.place, .nowhere)
         XCTAssertEqual(resume?.place, .at(latitude: 35, longitude: 135))
+    }
+
+    func testTheWorkoutStatusSaysThatARouteWaitsForTheZones() async throws {
+        host.fixture.settings.produceURLString = ""
+        let start = Date(timeIntervalSinceNow: -3_600)
+        host.fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true, at: start)
+        let run = WorkoutSample(uuid: UUID(), activity: .run, start: start, end: start + 1_800, activeSeconds: 1_800,
+                                indoor: false, sourceProductType: "Watch7,1")
+        host.health.batches = [.success(WorkoutBatch(samples: [run], anchor: nil))]
+        host.health.routes[run.uuid] = [CLLocation(coordinate: .init(latitude: 35, longitude: 135), altitude: 30,
+                                                   horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: start + 60)]
+        await host.workouts.setEnabled(true)
+        await host.workouts.setRoutesEnabled(true)
+
+        try await host.show(NavigationStack { List { WorkoutSettingsSection() } })
+        let isToCome = await host.says("1 route still to come")
+        XCTAssertTrue(isToCome)
+        var saysWhy: Bool { host.spoken.contains { $0.label.contains(ZoneFilter.incompleteNotice) } }
+        XCTAssertTrue(saysWhy)
+
+        host.zones.confirmList()
+        await host.settle(10) { !saysWhy }
+        XCTAssertFalse(saysWhy, "no zone is missing any more")
+        try await host.press(row: IndexPath(item: 2, section: 0))   // Import now
+        let isRead = await host.says("Added 1 route point")
+        XCTAssertTrue(isRead)
     }
 
     func testTheLocationScreenTakesNoPositionUntilTheListIsComplete() async throws {

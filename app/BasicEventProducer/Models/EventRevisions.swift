@@ -13,7 +13,7 @@ extension EventType {
 
     var canEditText: Bool {
         switch self {
-        case .note, .location, .photo, .video, .audio, .tripStart, .tripSummary: return true
+        case .note, .location, .photo, .video, .audio, .workout, .tripStart, .tripSummary: return true
         case .locationStream, .bluetooth, .sensorSnapshot, .llm, .tripEnd,
              .tripPause, .tripResume, .eventEdit, .eventDelete, .tripDelete: return false
         }
@@ -31,7 +31,7 @@ extension EventType {
     /// exchanges keep the time and place they were recorded with.
     var canMove: Bool {
         switch self {
-        case .note, .location, .photo, .video, .audio: return true
+        case .note, .location, .photo, .video, .audio, .workout: return true
         case .locationStream, .bluetooth, .sensorSnapshot, .llm, .tripStart, .tripEnd, .tripSummary,
              .tripPause, .tripResume, .eventEdit, .eventDelete, .tripDelete: return false
         }

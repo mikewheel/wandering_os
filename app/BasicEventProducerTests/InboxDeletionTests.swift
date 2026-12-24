@@ -95,9 +95,9 @@ final class InboxDeletionTests: XCTestCase {
     // MARK: The trip is deleted
 
     func testRepliesLeaveOnceTheServerAcceptsTheirTripsDeletion() async throws {
-        let kyoto = trips.startTrip(named: "Kyoto")
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let first = ask("Kyoto")
-        trips.startTrip(named: "Osaka")
+        trips.startTrip(named: "Osaka", publishWhileLive: true)
         let second = ask("Osaka")
         trips.endTrip()
         let third = ask("No trip")
@@ -120,7 +120,7 @@ final class InboxDeletionTests: XCTestCase {
 
     /// A reply that arrives and a relaunch look at the deletions again.
     func testRepliesStayWhileTheirTripsDeletionWaitsAndAfterARefusal() async throws {
-        let kyoto = trips.startTrip(named: "Kyoto")
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let questions = [ask("First"), ask("Second")]
         trips.endTrip()
         try receive([reply(to: questions[0])])
@@ -141,7 +141,7 @@ final class InboxDeletionTests: XCTestCase {
     }
 
     func testRepliesLeaveWhenTheirTripWasDeletedElsewhere() async throws {
-        let kyoto = trips.startTrip(named: "Kyoto")
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let question = ask("Kyoto")
         trips.endTrip()
         try receive([question, ask("No trip")].map(reply))
@@ -157,7 +157,7 @@ final class InboxDeletionTests: XCTestCase {
     /// After "Clear sent", and on a phone that was set up anew, no event names
     /// the trip, so the Outbox does not ask about it.
     func testTheInboxAsksAboutTheTripsOfItsReplies() async throws {
-        let kyoto = trips.startTrip(named: "Kyoto")
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let question = ask("Kyoto")
         trips.endTrip()
         var unknown = reply(to: ask("Another phone's trip"))
@@ -185,8 +185,8 @@ final class InboxDeletionTests: XCTestCase {
     /// The Inbox's question can stay without an answer, or come before the
     /// deletion. The Outbox asks for itself when it opens after that.
     func testTheOutboxAsksAboutATripThatTheInboxHasAskedAbout() async throws {
-        let kyoto = trips.startTrip(named: "Kyoto")
-        let osaka = trips.startTrip(named: "Osaka")
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        let osaka = trips.startTrip(named: "Osaka", publishWhileLive: true)
         trips.endTrip()
         try receive([kyoto, osaka].map { reply(to: fixture.attempted(.note, text: "@bot \($0.name)?", in: $0)) })
         let unsent = [kyoto, osaka].map { store.create(type: .note, text: "Unsent", trip: .fixed($0.id)) }
@@ -270,7 +270,7 @@ final class InboxDeletionTests: XCTestCase {
 
     /// A reply can be on its way while the server accepts its question's deletion.
     func testALateReplyStaysOut() async throws {
-        let kyoto = trips.startTrip(named: "Kyoto")
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let inTrip = ask("Kyoto")
         trips.endTrip()
         let single = ask("Deleted")
@@ -316,7 +316,7 @@ final class InboxDeletionTests: XCTestCase {
     }
 
     func testAReplyStoredWithoutItsTripTakesItFromTheQuestion() async throws {
-        let kyoto = trips.startTrip(named: "Kyoto")
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let question = ask("Kyoto")
         trips.endTrip()
         let known = question.wireID
@@ -338,7 +338,7 @@ final class InboxDeletionTests: XCTestCase {
     /// The trip was deleted before the app knew the trips of its replies, or
     /// the app ended before it had removed them.
     func testRepliesAboutADeletedTripLeaveAtLaunch() throws {
-        let kyoto = trips.startTrip(named: "Kyoto")
+        let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let question = ask("Kyoto")
         try storeReplies(to: [question.wireID])
         trips.markDeleted(kyoto.id)

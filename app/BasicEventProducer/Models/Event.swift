@@ -56,7 +56,8 @@ final class Event {
     /// the event's own (`ServerValues`).
     var serverValuesJSON: String?
 
-    init(type: EventType,
+    init(id: UUID = UUID(),
+         type: EventType,
          createdAt: Date = Date(),
          text: String? = nil,
          metadata: [String: JSONValue]? = nil,
@@ -66,7 +67,7 @@ final class Event {
          blobFilename: String? = nil,
          blobMIMEType: String? = nil,
          blobByteCount: Int? = nil) {
-        self.id = UUID()
+        self.id = id
         self.createdAt = createdAt
         self.typeRaw = type.rawValue
         self.statusRaw = EventStatus.pending.rawValue

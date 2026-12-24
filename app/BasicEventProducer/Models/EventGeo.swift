@@ -24,4 +24,15 @@ extension Event {
         guard let latitude, let longitude else { return nil }
         return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
+
+    /// Whether this is a `location_stream` fix the phone took. A fix another
+    /// device recorded, such as a point of a workout's route, carries `source`
+    /// in its metadata.
+    var isPhoneFix: Bool {
+        guard type == .locationStream else { return false }
+        // Thousands of fixes can wait for the network, and searching the text of their metadata
+        // is about ten times faster than decoding it.
+        guard metadataJSON?.range(of: #""source""#, options: .literal) != nil else { return true }
+        return metadata["source"] == nil
+    }
 }

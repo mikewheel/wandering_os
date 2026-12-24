@@ -43,7 +43,7 @@ final class TripLifecycleTests: XCTestCase {
         producer.bufferedFixIDs = { Set(tracking.buffer.map(\.id)) }
         tracking.producer = producer
         self.tracking = tracking
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-3_600))
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-3_600))
     }
 
     private var lifecycle: TripLifecycle {
@@ -142,6 +142,25 @@ final class TripLifecycleTests: XCTestCase {
         await lifecycle.pause()?.value
         await lifecycle.resume()?.value
         XCTAssertEqual(tracking.starts, 0)
+    }
+
+    func testThePauseRunsFromThePauseMarkerToTheResumeMarker() async throws {
+        await lifecycle.pause()?.value
+        let pausedAt = now
+        now += 600
+        await lifecycle.resume()?.value
+
+        XCTAssertEqual(trips.activeTrip?.endedPauses, [DateInterval(start: pausedAt, end: now)])
+        XCTAssertEqual(try event(.tripResume).createdAt, now)
+    }
+
+    func testEndingAPausedTripClosesThePauseAtTheEnd() async throws {
+        await lifecycle.pause()?.value
+        let pausedAt = now
+        now += 600
+        await lifecycle.end()?.value
+
+        XCTAssertEqual(trips.pastTrips.last?.endedPauses, [DateInterval(start: pausedAt, end: now)])
     }
 
     func testNothingHappensOutOfTurn() async throws {
@@ -257,6 +276,24 @@ final class TripLifecycleTests: XCTestCase {
         await pass.value
         await ending?.value
         XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
+    }
+
+    /// A route can hold hundreds of points, and the server takes them after
+    /// the end as well as before it.
+    func testATripEndDoesNotWaitForTheRouteOfAWorkout() async throws {
+        answerLater = "location_stream"
+        store.create(type: .locationStream, metadata: ["source": "apple_watch"], capturedHere: false)
+        let pass = Task { await producer.resendDue() }
+        await yield { heldAnswer != nil }
+
+        let ending = lifecycle.end()
+        await yield { !requests.isEmpty }
+        XCTAssertEqual(requests, [["trip_end"]])
+
+        heldAnswer?.resume()
+        await pass.value
+        await ending?.value
+        XCTAssertEqual(requests, [["trip_end"], ["location_stream"]])
     }
 
     func testAnAutomaticPassLeavesTheTripEndUntilTheLastFixesAreIn() async throws {

@@ -39,7 +39,7 @@ final class LateCaptureTests: XCTestCase {
     // MARK: The trip of a capture
 
     func testACaptureStaysWithTheTripDeletedWhileItsScreenWasOpen() async {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.markDeleted(trip.id)
 
         let late = note(openedDuring: trip)
@@ -52,7 +52,7 @@ final class LateCaptureTests: XCTestCase {
     }
 
     func testARecordedFileStaysWithItToo() throws {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.markDeleted(trip.id)
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).m4a")
         try Data("audio".utf8).write(to: file)
@@ -64,13 +64,13 @@ final class LateCaptureTests: XCTestCase {
     }
 
     func testDuringTheTripTheCaptureJoinsIt() {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         XCTAssertEqual(note(openedDuring: trip).tripId, trip.id)
         XCTAssertEqual(note(openedDuring: nil).tripId, trip.id, "started while the screen was open")
     }
 
     func testAfterANormalEndTheCaptureHasNoTripAndGoesOut() async {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.endTrip()
 
         let late = note(openedDuring: trip)
@@ -81,18 +81,18 @@ final class LateCaptureTests: XCTestCase {
     }
 
     func testWithANewTripUnderWayTheCaptureJoinsThatOne() {
-        let deleted = trips.startTrip(named: "Kyoto")
+        let deleted = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.markDeleted(deleted.id)
-        let ended = trips.startTrip(named: "Nara")
+        let ended = trips.startTrip(named: "Nara", publishWhileLive: true)
         trips.endTrip()
-        let active = trips.startTrip(named: "Osaka")
+        let active = trips.startTrip(named: "Osaka", publishWhileLive: true)
 
         XCTAssertEqual(note(openedDuring: deleted).tripId, active.id)
         XCTAssertEqual(note(openedDuring: ended).tripId, active.id)
     }
 
     func testAScreenOpenedWithNoTripSavesWithNoTrip() {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.markDeleted(trip.id)
         XCTAssertNil(note(openedDuring: nil).tripId)
     }
@@ -100,7 +100,7 @@ final class LateCaptureTests: XCTestCase {
     /// Ended and deleted on this phone while the screen stayed open.
     func testACaptureSavedWhileTheDeletionWaitsSharesTheTripsFate() async throws {
         fixture.settings.autoSend = false
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.endTrip()
         let first = try XCTUnwrap(store.deleteTrip(trip.id))
         let late = note(openedDuring: trip)
@@ -157,11 +157,11 @@ final class LateCaptureTests: XCTestCase {
     func testAScreenRemembersTheTripItOpenedDuring() async throws {
         // A NavigationLink makes its destination when the link is drawn, before anyone opens it.
         let screen = Probe { [unowned self] in seen.append($0) }
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
 
         try await show(screen)
         try await drawing { trips.markDeleted(trip.id) }
-        try await drawing { trips.startTrip(named: "Osaka") }
+        try await drawing { trips.startTrip(named: "Osaka", publishWhileLive: true) }
         XCTAssertEqual(Set(seen), [trip.id])
 
         seen = []
@@ -171,7 +171,7 @@ final class LateCaptureTests: XCTestCase {
 
     func testAScreenOpenedWithNoTripKeepsNone() async throws {
         try await show(Probe { [unowned self] in seen.append($0) })
-        try await drawing { trips.startTrip(named: "Kyoto") }
+        try await drawing { trips.startTrip(named: "Kyoto", publishWhileLive: true) }
         XCTAssertEqual(Set(seen), [nil])
     }
 }

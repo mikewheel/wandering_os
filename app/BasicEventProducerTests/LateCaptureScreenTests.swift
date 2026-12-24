@@ -14,7 +14,7 @@ final class LateCaptureScreenTests: XCTestCase {
 
     override func setUp() async throws {
         host = try ScreenHost()
-        trip = host.fixture.trips.startTrip(named: "Kyoto")
+        trip = host.fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         // A fix in hand, so that "Include Location" does not wait for one.
         host.location.latest = CLLocation(latitude: 35, longitude: 135)
     }

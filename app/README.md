@@ -1,7 +1,8 @@
 # Event Producer: the iOS capture app
 
 A SwiftUI iPhone app that records timestamped events while you travel: notes, locations, photos, videos, voice memos, Bluetooth data, sensor
-readings, AI prompts and trip markers. Each capture is saved on the phone first, then uploaded to the [ingest API](../services/api/README.md).
+readings, AI prompts and trip markers. It also imports the workouts an Apple Watch records during a trip. Each capture is saved on the phone
+first, then uploaded to the [ingest API](../services/api/README.md).
 Captures made offline wait in the Outbox and go out when the network returns.
 
 It needs iOS 26 and Xcode 26 or later, and has no third-party dependencies. The bundle id is `dev.mbw.BasicEventProducer`.
@@ -22,12 +23,13 @@ each service, and every view reads them through SwiftUI's `@Environment`. During
 - `InboxService` starts its polling timer.
 
 [App/AppDelegate.swift](BasicEventProducer/App/AppDelegate.swift) runs at every launch, also when iOS launches the app in the background and no
-view appears. It starts location tracking again when the app stopped during a trip with tracking on
-([Tracking after a relaunch](#tracking-after-a-relaunch)). It also receives iOS's wake-up when the uploads of a closed app finish, and passes it
-to `AttachmentUploader`.
+view appears. Its `LaunchWork` first has `WorkoutImporter` watch Health for new workouts, when the workout import is on, and then starts
+location tracking again when the app stopped during a trip with tracking on ([Tracking after a relaunch](#tracking-after-a-relaunch)). The
+delegate also receives iOS's wake-up when the uploads of a closed app finish, and passes it to `AttachmentUploader`.
 
 [App/RootView.swift](BasicEventProducer/App/RootView.swift) then shows five tabs. Each time the app comes to the foreground, it
-resends what is due, syncs privacy zones, polls for replies and asks the server about the active trip.
+resends what is due, syncs privacy zones, polls for replies, imports new workouts and asks the server about the
+active trip.
 
 | Tab | View | Purpose |
 | --- | --- | --- |
@@ -35,7 +37,7 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
 | Outbox | `OutboxView` | Every event with its delivery status, grouped by trip, with "Send all". Edit or delete an event from its detail screen, and delete a trip that has ended from the menu of its section. A deleted trip lists its events in one collapsed section. |
 | Inbox | `InboxView` | Replies from the trip bot |
 | Blog | `BlogView` | The published trip page in a web view, with videos playing inside the page |
-| Settings | `SettingsView` | Endpoints, token, upload and tracking options, live mode, privacy zones |
+| Settings | `SettingsView` | Endpoints, token, upload and tracking options, live mode, privacy zones, Apple Watch workouts |
 
 ## Source map
 
@@ -48,10 +50,12 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", the server's answer on a trip's name and on whether it was released or deleted (`TripStateService`, `TripStateClient`), and the trip that was under way when a capture screen opened (`OpenedTrip`) |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
+| `Features/Workouts` | Apple Watch workout import: the HealthKit reads, the importer, the rules for trips and route points, the Settings section |
 | `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs. `Outbox` holds what its list shows and when it is read (`OutboxListing`, `OutboxFeed`), the event's screen, the edit sheet and the server's answer on what became of an event (`EventStateService`, `EventStateClient`) |
 
 [Info.plist](Info.plist) holds the permission prompts and the three background modes: `location` for tracking, `bluetooth-central` for Bluetooth
-captures and `audio` for voice memos.
+captures and `audio` for voice memos. [BasicEventProducer.entitlements](BasicEventProducer.entitlements) grants HealthKit and its background
+delivery.
 
 ## From capture to upload
 
@@ -104,10 +108,12 @@ lowercase form the server and its logs use.
   "Interrupted — will retry" after a relaunch has the button too, because iOS may still hold its request. A file of up to 4 MiB travels in
   the same request as its event, so the server may have received both before the cancel; "Delete everywhere" removes the event there.
   Deleting an event also cancels the upload of its file.
-- Within a pass, the deletion of a trip goes first, then edits and deletions, then location fixes, then the other captures. Events whose
-  file goes through an upload link come last, so a long upload does not hold back notes and photos.
-- After a 5xx for an edit or a deletion, the others go to the end of the pass. Deleting a tracking session queues a deletion for each of its
-  fixes, and a server that fails all of them still gets the captures.
+- Within a pass, the deletion of a trip goes first, then edits and deletions, then the location fixes the phone took, then the other
+  captures. Among these, events whose file goes through an upload link come last, so a long upload does not hold back notes and photos. The
+  routes of [Apple Watch workouts](#apple-watch-workouts) go at the very end, because one route can take 15 requests.
+- After a 5xx for an edit or a deletion, the captures go next, or one request of a route when no capture waits. The other edits and deletions
+  follow, ahead of the routes. Deleting a tracking session queues a deletion for each of its fixes, and a server that fails all of them still
+  gets the captures and the routes.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
   ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). Edits and deletions go out in batches of their own.
 - A batch succeeds or fails as a whole, and the events of a refused batch are then sent one at a time. An edit or a deletion that has failed
@@ -131,10 +137,10 @@ the event being changed.
 | No upload tried yet | Changes the copy on the phone, which goes out with the new values | Removes the only copy |
 | Sent, or tried and unconfirmed | Sends one `event_edit` with the fields that changed | "Delete everywhere" sends `event_delete`; "Remove from this phone" leaves the published page alone |
 
-- Text can be edited on notes, locations, photos, videos, voice memos, trip names and trip summaries.
+- Text can be edited on notes, locations, photos, videos, voice memos, workouts, trip names and trip summaries.
 - Every type can be deleted except a trip's start and end.
-- Notes, locations, photos, videos and voice memos can be moved to another time and place, and all of them except locations can lose their
-  place.
+- Notes, locations, photos, videos, voice memos and workouts can be moved to another time and place, and all of them except locations can
+  lose their place.
 - Edits and deletions change the published page and the AI tools. The S3 archive keeps the original.
 - Unsent ones are listed under "Edits and deletions" at the top of the Outbox, except those of a deleted trip, which sit with its events.
   Discarding one there cancels it.
@@ -197,7 +203,7 @@ an edit is unsent the event stores the server's values beside its own, and
 
 [EventStateService.swift](BasicEventProducer/Features/Outbox/EventStateService.swift) asks `GET …/v1/events/<eventId>` when an event's screen
 opens, and again when the server accepts an edit of the event while the screen is open. It asks about sent events whose type can be edited,
-moved or deleted, unless their trip is marked deleted.
+moved or deleted, unless their trip is marked deleted. The [workout import](#apple-watch-workouts) asks about a workout before it reads its route.
 
 | Answer | On the phone |
 | --- | --- |
@@ -205,7 +211,7 @@ moved or deleted, unless their trip is marked deleted.
 | 200 with `deleted: true` | The event is marked for good, and its row and its screen say that it was deleted on the website. It takes no more edits and stays as it is when a waiting edit of it is discarded. Delete removes the copy on the phone without sending anything. The reply to a deleted question leaves [the Inbox](#the-inbox) |
 | 410 | The event's trip is [marked deleted](#a-trip-marked-deleted), as after a 410 about the trip |
 | 404 or 409 | Nothing. The server has not stored the event yet |
-| Any other answer, one without the event's time, or no network | Nothing. The screen says that it could not check for changes |
+| Any other answer, one without the event's time, or no network | Nothing. The event's screen, or the status of the workout import, says that it could not check for changes |
 
 An answer can be from before an edit that the server accepted while the question was on its way. The app drops such an answer and asks again.
 
@@ -215,12 +221,13 @@ An answer can be from before an edit that the server accepted while the question
 
 - Pausing sends `trip_pause` and stops location tracking. Resuming sends `trip_resume` and restarts tracking if it was on.
 - Ending sends `trip_summary` when a summary was written, then `trip_end`, and stops tracking. The End sheet closes at once.
-- A pause or an end waits until the server has answered the fixes that tracking still held and any fixes already on their way. The app asks
-  iOS for background time to finish, because tracking no longer keeps it running.
+- A pause or an end waits until the server has answered the fixes that tracking still held and any other fixes the phone took that are
+  already on their way. The app asks iOS for background time to finish, because tracking no longer keeps it running.
 - The order matters for `trip_end`: the live-publisher rebuilds the page on it and skips rebuilds for the next 45 s, so fixes that arrive in
-  that time show only after a later rebuild or the final "Re-publish". Fixes can still arrive after the marker in two cases:
+  that time show only after a later rebuild or the final "Re-publish". Fixes can still arrive after the marker in three cases:
   - fixes whose send failed go out again after their backoff;
-  - with auto-send off, the fixes stay `pending` until you send them, while `trip_end` goes out at once.
+  - with auto-send off, the fixes stay `pending` until you send them, while `trip_end` goes out at once;
+  - the marker does not wait for the route of a workout.
 - Tracking switched on with no trip active runs until you switch it off or the app stops.
 - The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
 
@@ -263,6 +270,10 @@ paused at the launch starts it too, unless privacy zones may be missing at that 
 | A swipe in the app switcher, or a restart of the phone | You, by opening it. Nothing is recorded until then |
 | iOS, for example for memory, or a crash | iOS, in the background, for the next position |
 
+- iOS also launches the app in the background for a new workout, while the [workout import](#apple-watch-workouts) is on, and when an upload
+  ends. Tracking then follows the same rules. After a crash, or when iOS ended the app, positions arrive at once, because iOS kept the
+  tracking session. After a restart of the phone there is none, so the first position arrives when you open the app, and tracking then goes on
+  off screen.
 - Every launch begins a new tracking session with its own `streamSessionId`. The trip's page joins the last position before the gap and the
   first one after it with a straight line.
 - A session begins with a position at most 60 s old. CoreLocation can first hand over the last one it knew, from before the app was closed.
@@ -406,7 +417,7 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | `POST <produce URL>`, multipart part `events` (JSON array), no file parts | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
-| `GET …/v1/events/<eventId>` | When the screen of a sent event opens, and when the server accepts an edit of the event while it is open | Learn whether the owner edited or deleted the event on the website |
+| `GET …/v1/events/<eventId>` | When the screen of a sent event opens, when the server accepts an edit of the event while it is open, and before the route of an Apple Watch workout is read | Learn whether the owner edited or deleted the event on the website |
 | `GET …/v1/trips/<tripId>` | On foreground, when a launch starts tracking again, when the network returns during tracking, when the Blog tab opens or refreshes, and when the Outbox or the Inbox opens, for each other trip it has no answer about yet | Learn whether the owner released, renamed or deleted the trip on the website |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
@@ -502,6 +513,7 @@ again, it saves no position:
 - Location tracking stays off, and "Capture location now" is disabled.
 - Other captures and trip markers are saved and sent without a place. A library photo or video also loses the position in its file.
 - An edit cannot give an event a new place.
+- The route of an [Apple Watch workout](#apple-watch-workouts) is not read. The workout itself is imported and sent as usual.
 
 The Privacy zones screen says what is missing:
 
@@ -514,6 +526,57 @@ The Privacy zones screen says what is missing:
 - The zones that the phone can still read stay in the list, and their waiting edits are uploaded.
 - With no server set, the screen asks you to check the list at once.
 
+## Apple Watch workouts
+
+Settings → Apple Watch workouts has two switches, both off until you turn them on. The first adds each workout an Apple Watch records during a
+trip to that trip as a `workout` event. The second adds the workout's GPS route to the trip as location fixes. Turning a switch on shows the
+Health permission sheet. [WorkoutImporter.swift](BasicEventProducer/Features/Workouts/WorkoutImporter.swift) imports when the app comes to the
+foreground, on "Import now", and when Health reports a new workout, which can wake the app in the background once the phone is unlocked. Health
+hears back once the new workouts are stored, before the server is asked anything and also while an earlier import still reads routes. The routes
+and the upload go on under background time of their own, because HealthKit stops waking an app that fails to answer three times.
+
+| Step | Rule | Type |
+| --- | --- | --- |
+| Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip. Turned back on during the trip it was turned off in, by you or because Health could not be read, the import keeps its start | `HealthKitWorkoutSource` |
+| Keep | Saved by an Apple Watch, started inside a trip that is not marked deleted, with no part of it recorded between the switch going off in that trip and coming back on, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
+| Event | Id derived from the workout's HealthKit UUID, created at its start, text such as "Ride · 55 min · 18.4 km", `meta` with `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor` and `source`. No coordinates and no device block | `WorkoutIdentity`, `WorkoutEnvelope` |
+| Route | Read for an outdoor workout added while routes are on, or by the import that turns the workout switch on. Read once, when the watch has saved it: each import looks for it, and the first look more than 24 hours after the workout was added is the last. A route whose read fails waits like one not saved yet. An import that finds Health locked or out of reach stops reading routes, and those it did not read keep waiting | `WorkoutRouteBacklog` |
+| Route points | Kept inside the workout's trip, outside its pauses, where the privacy zones would keep a fix the phone took, more than 60 s from the phone's own fixes, removed ones included, and at least 50 m apart, up to 300 per route | `WorkoutRoutePlan` |
+
+- Route points follow the phone's zone rule as it stands at the import: a zone with a decoy drops them until the server has had it for two
+  minutes. While [privacy zones may be missing on the phone](#zones-the-phone-cannot-read), no route is read and none is given up, however
+  long that takes, and the status line says so. The first import after the zones are back reads them.
+- Before an import reads routes, it asks the server whether the owner deleted their workouts on the website
+  ([EventStateService](#an-event-edited-or-deleted-on-the-website)), once about each and four at a time. After four questions without an answer
+  it asks no more. A workout deleted there, by itself or with its trip, drops its route. Without an answer the route waits, however long, and
+  Settings says so. A workout that was never sent needs no question.
+- The pause rule reads the trip's record and its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before
+  trip records kept them (`TripRecord.endedPauses`). Before such markers leave the phone, `EventStore` adds the ended pauses they mark to the
+  trip's record. A pause marker without a resume marker is the pause in progress, which the record holds already. A build without the workout
+  import kept no record of the pauses whose markers it removed, so a route can fill those pauses.
+- The routes switch shows once the workout switch is on, so the workouts added when the workout switch goes on wait for their routes as if
+  routes were on. Turning either switch off cancels the routes not yet read.
+- A route's fixes share one stream session, so the Outbox shows them as one session. They go out 20 to a request, after everything else that
+  waits.
+- A workout can be edited, moved and deleted like a note, here and on the website. An edit can give it a place of its own. Reading the workout
+  again from Health leaves the event as it is, and its route keeps the times and positions the watch recorded.
+- "Delete everywhere" on a workout, and deleting one that was never sent, drop its route at once if it is still to come. "Clear sent" and
+  "Remove from this phone" leave the workout on the published page, and its route still joins it there. A workout that left the phone before the
+  server received it is on no page, so the server's answer drops its route. A route already read stays when its workout is deleted, here or on
+  the website. Deleting its session in the Outbox takes it off the trip's line.
+- A workout whose trip is [marked deleted](#a-trip-marked-deleted) counts as outside a trip, and stays out if a deletion that waited is
+  discarded or refused later. Once the server has deleted a trip, the routes still to come to it are dropped. While the deletion waits on
+  the phone they wait too, however long, because the trip can come back.
+- Without access to Health, as in a build without the HealthKit entitlement, the switches turn themselves off and Settings shows the reason.
+  The import notes when it went off, as it does when you turn it off, so turned back on during the same trip it leaves out the workouts
+  recorded meanwhile. A refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings →
+  Privacy & Security → Health → Event Producer changes the answer. On a device without Health data the workout switch is disabled, with the
+  reason beneath it.
+- The overlap rule also counts the phone's fixes that have left it, whatever removed them. `EventStore.remove` keeps the stretches such fixes
+  cover, split wherever two of them are more than 2 minutes apart, so a route stays off a stretch the owner deleted and still fills a gap
+  inside it, such as an hour in which the phone lay still and took no fix. A build without the workout import kept no such record, so a route
+  can fill the stretches its removed fixes left.
+
 ## Settings and local data
 
 | Setting | Default | Notes |
@@ -525,12 +588,14 @@ The Privacy zones screen says what is missing:
 | Wi-Fi only for large attachments | off | Attachments over 2 MB wait for a network that is not cellular |
 | Publish while live | on | Read when a trip starts, so a change applies to the next trip. Off, the trip's `trip_start` carries `meta.publishWhileLive: false`, and the server keeps the trip's page, its homepage entry and its place in the trip list off the site until the trip ends |
 | Tracking profile | Stroll | Minimum spacing between fixes: Stroll 12 m, Transit 100 m, Precision 5 m |
+| Import Apple Watch workouts, Include routes | off | Turning one on asks for Health access |
 
 During a trip started with Publish while live off, the Blog tab opens the home page and its badge reads HELD, until the trip ends or the
 server reports that the owner released it on the website.
 
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
-`Application Support/inbox.json`. Settings, trips, zones and whether tracking is on are in `UserDefaults`.
+`Application Support/inbox.json`. Settings, trips, zones, whether tracking is on, the workout import's start, the times it was off, its
+anchor and routes still to come, and the stretches of the phone's track whose fixes were removed are in `UserDefaults`.
 
 The Outbox needs every event for its list, and tracking saves one every few seconds.
 [OutboxFeed.swift](BasicEventProducer/Features/Outbox/OutboxFeed.swift) reads them only while the Outbox is on screen, with a rest after each
@@ -554,12 +619,18 @@ WOS_XCODE=/Applications/Xcode-beta.app just flash  # build with another Xcode
 The first time, follow [GETTING_STARTED.md](../docs/GETTING_STARTED.md) §6 to set a signing team, turn on Developer Mode and trust the Mac. The
 project names the owner's team, so pick your own under Signing & Capabilities if you use a different Apple ID.
 
+The HealthKit entitlement needs a provisioning profile for the app's own App ID. The first signed build registers `dev.mbw.BasicEventProducer`
+with HealthKit for the team and creates that profile, which needs the Mac online and Xcode signed in to the Apple ID under Settings →
+Accounts. Later builds reuse the profile. Without `CODE_SIGN_ENTITLEMENTS` the app builds with the team's wildcard profile, and the workout
+switches turn themselves off.
+
 To work in Xcode, open `app/BasicEventProducer.xcodeproj`, select the phone and press Cmd-R. New files under `BasicEventProducer/` join the target
 automatically.
 
 ## Testing
 
-The unit tests run on a simulator and need no backend. The camera and Bluetooth need a real iPhone.
+The unit tests run on a simulator and need no backend. The camera, Bluetooth and Health reads need a real iPhone; no test touches
+`HKHealthStore`.
 
 ```bash
 xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
@@ -569,8 +640,8 @@ xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProd
 `xcrun simctl list devices available` prints simulator ids. An id names one simulator, while a name such as "iPhone 17 Pro" can match several
 runtimes or none.
 
-[ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window, presses its buttons and reads its labels as VoiceOver
-does, for tests of what a screen does and says. [SilentLocationManager.swift](BasicEventProducerTests/SilentLocationManager.swift) stands in
+[ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window, uses its buttons and switches and reads its labels as
+VoiceOver does, for tests of what a screen does and says. [SilentLocationManager.swift](BasicEventProducerTests/SilentLocationManager.swift) stands in
 for iOS's location manager there, so each test answers the requests for a position itself.
 
 | Area | Files in `BasicEventProducerTests/` |
@@ -581,7 +652,7 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Edits, deletions | `EventRevisionTests`, `ServerValuesTests` (accepted, refused and discarded edits), `EventDraftTests` (the edit sheet while its event changes), `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Stores saved before `Event` gained an attribute | `EarlierStoreTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests`, `MissingZonesScreenTests` (screens of a phone that cannot read its zones) |
-| Location | `LocationServiceTests`, `LocationScreenTests` ("Capture location now" when no fix comes), `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, and what a launch does with it) |
+| Location | `LocationServiceTests`, `LocationScreenTests` ("Capture location now" when no fix comes), `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, what a launch does with it, and a launch for a new workout) |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxGroupingTests` (the rows of a tracking session), `OutboxFeedTests` (when the Outbox reads the events), `OutboxScreenTests` (deleting an unsent event with a swipe, the list after another tab was in front, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
@@ -589,6 +660,7 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Trips released, renamed or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed), `InboxDeletionTests` (replies that leave with their trip or question) |
 | Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |
+| Apple Watch workouts | `WorkoutIdentityTests`, `WorkoutActivityTests`, `WorkoutEnvelopeTests`, `WorkoutImportPlanTests`, `WorkoutRoutePlanTests`, `WorkoutRouteBacklogTests`, `WorkoutImporterTests`, `HealthKitWorkoutSampleTests`, `EventStoreImportTests`, `WorkoutScreenTests` (its row, screen, edit sheet and deletion in the Outbox, the import's section in Settings, and the import as the app comes to the front) |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS
@@ -603,7 +675,7 @@ ipconfig getifaddr en0         # the Mac's address
 Set the produce URL to `http://<address>:8080/produce`. The app derives `/uploads` from it, and the mock hands out links that point back at
 itself, stores PUT files under `./received_blobs/uploads/`, and answers 409 `upload_missing` to an event that names a file it never received
 ([tools/README.md](../tools/README.md#mock-server)). The mock handles uploads only: privacy-zone syncs and the checks of trips and events fail
-against it, and the phone keeps its zones, trips and events as they are.
+against it, and the phone keeps its zones, trips and events as they are. The route of a workout sent to the mock keeps waiting.
 
 ## Adding a new capture type
 

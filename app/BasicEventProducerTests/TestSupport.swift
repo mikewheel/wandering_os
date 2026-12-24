@@ -18,7 +18,7 @@ struct StoreFixture {
         trips = TripManager(defaults: defaults)
         container = try ModelContainer(for: Event.self,
                                        configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        store = EventStore(context: container.mainContext, settings: settings, trips: trips)
+        store = EventStore(context: container.mainContext, settings: settings, trips: trips, defaults: defaults)
     }
 
     /// The same phone after a relaunch: what was saved is kept, and the store
@@ -28,7 +28,7 @@ struct StoreFixture {
         settings = AppSettings(defaults: defaults)
         trips = TripManager(defaults: defaults)
         container = earlier.container
-        store = EventStore(context: ModelContext(container), settings: settings, trips: trips)
+        store = EventStore(context: ModelContext(container), settings: settings, trips: trips, defaults: defaults)
         store.resetInterruptedSends()
         store.removeDeliveredRevisions()
     }
@@ -50,11 +50,12 @@ struct StoreFixture {
 extension EventStore {
     /// An event of the trip under way. App code names the trip in every call.
     @discardableResult
-    func create(type: EventType, createdAt: Date = Date(), text: String? = nil,
+    func create(id: UUID? = nil, type: EventType, createdAt: Date = Date(), text: String? = nil,
                 metadata: [String: JSONValue]? = nil, streamSessionId: UUID? = nil, tzOffsetMin: Int? = nil,
+                capturedHere: Bool = true,
                 blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
-        create(type: type, createdAt: createdAt, text: text, metadata: metadata, streamSessionId: streamSessionId,
-               tzOffsetMin: tzOffsetMin, trip: .active, blob: blob)
+        create(id: id, type: type, createdAt: createdAt, text: text, metadata: metadata, streamSessionId: streamSessionId,
+               tzOffsetMin: tzOffsetMin, trip: .active, capturedHere: capturedHere, blob: blob)
     }
 }
 

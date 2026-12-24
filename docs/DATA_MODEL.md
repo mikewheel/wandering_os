@@ -35,10 +35,10 @@ A DynamoDB table, the ledger, tracks how far each event has got.
 
 | Field | Set by | Meaning |
 |---|---|---|
-| `eventId` | client | UUID, which the API stores in lower case. Sending the same id again is safe |
+| `eventId` | client | UUID, which the API stores in lower case. Sending the same id again is safe. An imported workout and its route fixes get ids derived from the workout's HealthKit UUID, so a second import repeats them |
 | `createdAt` | client | Time of capture. Every ordering uses it, so late uploads sort correctly |
 | `tzOffsetMin` | client | Offset from UTC, used to assign local days |
-| `streamSessionId` | client | Groups the fixes of one tracking session |
+| `streamSessionId` | client | Groups the fixes of one tracking session, or of one imported workout route |
 | `meta` | client | Type-specific data: coordinates, photo size, device details |
 | `seq` | API | Sortable id assigned on receipt. Breaks ties in `createdAt` and sets replay order |
 | `receivedAt` | API | Time of receipt |
@@ -324,7 +324,7 @@ Captures stay editable, in the app and on the trip page in owner mode. Edits and
 5. The archiver stores the three events. The original note, its reply and the photo stay in the private archive, and a replay ends with the same result.
 6. The phone that sent the delete takes the reply out of its Inbox once the API has accepted it.
 
-The phone shows an edit made on it at once, and stores the server's text, time and place beside the event until the server has answered. If the API refuses the edit, or the owner discards it, the event on the phone goes back to them. An edit or a delete made on the website reaches the phone when the event's screen opens there and asks `GET /v1/events/{eventId}`. [app/README.md](../app/README.md#an-edited-event-on-the-phone) has the rules.
+The phone shows an edit made on it at once, and stores the server's text, time and place beside the event until the server has answered. If the API refuses the edit, or the owner discards it, the event on the phone goes back to them. An edit or a delete made on the website reaches the phone when the event's screen opens there and asks `GET /v1/events/{eventId}`. For an Apple Watch workout, the import asks as well before it reads the workout's route. [app/README.md](../app/README.md#an-edited-event-on-the-phone) has the rules.
 
 Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The API stores the fix's capture time with the delete, as `fixT` on its `REV#` row. It comes from the fix's `EV#` row, which keeps the time and whether the event came with coordinates as captured. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers and the MCP server apply the same check. Moving an event leaves the stays as Flink computed them.
 
@@ -354,7 +354,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 |---|---|---|---|
 | `note` | `:Note` | yes | Text starting with `@bot` also goes to `wos.bot.jobs.v1` |
 | `location` | `:Location` | no | A single fix. Feeds the route |
-| `location_stream` | `:Location` | no | A fix from continuous tracking. Main input of the Flink job |
+| `location_stream` | `:Location` | no | A fix from continuous tracking, or a point of an imported workout's route, which carries `meta.source` `apple_watch`. Main input of the Flink job |
 | `photo` | `:Photo` | yes | Published as re-encoded JPEGs |
 | `video` | `:Video` | yes | Up to 250 MB. A file over 4 MB arrives through an upload link. With Media quality Optimized, the app sends a 720p H.264 MP4 of up to a minute whose only metadata is a frame as cover art. Published with its caption, a cleaned copy of an H.264 file of up to 100 MB, and its cover art as the poster |
 | `audio` | `:Audio` | yes | Voice note. The caption is in `text` and the app's transcript in `meta.transcript`, which the graph keeps as `transcript`. Published with both and a cleaned copy of the recording |
@@ -368,7 +368,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `event_edit` | none | no | New text, time or place for an earlier event, named in `meta.targetEventId`. Sent by the app and by the website's owner mode |
 | `event_delete` | none | no | Removes an earlier event everywhere except the archive, and the bot replies to it. Sent by the app and by the website's owner mode |
 | `trip_delete` | none | no | Removes a whole trip everywhere except the archive, along with the trip's events that arrive later. Sent by the app and by the website's owner mode |
-| `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
+| `workout` | `:Workout` | yes | An Apple Watch workout the app imported. `meta`: `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor`, `source`. Sent without coordinates: the `AT` fix places it, unless an edit gives it a place |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox. Deleted with its question, `meta.replyTo` |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
 

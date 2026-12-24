@@ -247,7 +247,7 @@ final class TripStateServiceTests: XCTestCase {
 
     /// A trip whose `trip_start` the server has, under way or ended.
     private func startedTrip(named name: String, isUnderWay: Bool) -> (trip: TripRecord, start: Event) {
-        let trip = trips.startTrip(named: name)
+        let trip = trips.startTrip(named: name, publishWhileLive: true)
         let start = fixture.attempted(.tripStart, text: name)
         if !isUnderWay { trips.endTrip() }
         return (trip, start)
@@ -403,7 +403,7 @@ final class TripStateServiceTests: XCTestCase {
     }
 
     func testNothingIsAskedWithoutAnActiveTrip() async {
-        let past = trips.startTrip(named: "Kyoto")
+        let past = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.endTrip()
         server.answers[past.id] = .success(.deleted)
         await makeService().checkActiveTrip()
@@ -413,7 +413,7 @@ final class TripStateServiceTests: XCTestCase {
     // MARK: Deleted on another device
 
     func testADeletedTripStopsRecordingWithoutAnEndAndSendsNothing() async throws {
-        let trip = trips.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: Date(timeIntervalSince1970: 1_000))
         let sent = fixture.attempted(.photo, text: "Harbor")
         let waiting = store.create(type: .note, text: "Lunch")
         tracking.isStreaming = true
@@ -440,7 +440,7 @@ final class TripStateServiceTests: XCTestCase {
     }
 
     func testAPausedDeletedTripEndsWithItsPause() async {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         trips.pauseTrip(trackingWasOn: true)
         server.answers[trip.id] = .success(.deleted)
         await makeService().checkActiveTrip()
@@ -450,7 +450,7 @@ final class TripStateServiceTests: XCTestCase {
     }
 
     func testTheOwnerIsToldOnceThatTheTripWasDeleted() async {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         server.answers[trip.id] = .success(.deleted)
         let service = makeService()
         await service.checkActiveTrip()
@@ -466,7 +466,7 @@ final class TripStateServiceTests: XCTestCase {
     }
 
     func testATripEndedWhileTheAnswerWasOnItsWayIsOnlyMarked() async {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         tracking.isStreaming = true
         server.answers[trip.id] = .success(.deleted)
         server.beforeAnswer = { [trips] in trips.endTrip() }
@@ -480,7 +480,7 @@ final class TripStateServiceTests: XCTestCase {
     // MARK: Past trips, from the Outbox
 
     private func pastTrip(named name: String) -> TripRecord {
-        let trip = trips.startTrip(named: name)
+        let trip = trips.startTrip(named: name, publishWhileLive: true)
         trips.endTrip()
         return trip
     }
@@ -507,7 +507,7 @@ final class TripStateServiceTests: XCTestCase {
     }
 
     func testTheActiveTripIsLeftToItsOwnCheck() async {
-        let trip = trips.startTrip(named: "Kyoto")
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         server.answers[trip.id] = .success(.deleted)
         await makeService().checkPastTrips([trip.id], for: .outbox)
         XCTAssertTrue(server.asked.isEmpty)
