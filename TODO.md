@@ -22,7 +22,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Trying it on a real trip
 
-1. **Install the new app and check it** · You. The build on the phone lacks what has merged since: tracking that goes on after the app was closed, less battery use, voice memos that a locked phone or a call no longer cuts off, and the import of Apple Watch workouts. At least a day before the trip, with everything in the Outbox sent:
+1. **Install the new app and check it** · You. The build on the phone lacks what has merged since: tracking that goes on after the app was closed, less battery use, voice memos that outlast a locked phone, a call and a closed screen, and the import of Apple Watch workouts. At least a day before the trip, with everything in the Outbox sent:
    - run `just flash` with the phone unlocked and connected by cable. Over Wi-Fi, name the phone: `WOS_DEVICE=<udid> just flash`, with the udid from `xcrun devicectl list devices`;
    - stay at the Mac for this first build. Xcode registers the app with HealthKit in your Apple account and makes its signing profile. If that fails, the phone keeps the app it has;
    - in the app, turn on Settings → Apple Watch workouts and "Include routes", and allow access to Health.
@@ -37,6 +37,7 @@ Open work in priority order: sections first, then items within each section. Eac
    | Turn on "Track location", swipe the app closed, and open it again | "Track location" is on and the fixes count from zero. After a pause and a swipe, tracking stays off until you resume | 167 |
    | Turn auto-send off and leave tracking on. Walk a minute, save a note, walk another minute, then turn auto-send on again | Two "Location stream" rows in the Outbox. A swipe on one deletes only its own fixes | 185 |
    | Start a voice memo, lock the phone, talk for half a minute, unlock, stop | "Transcribe on device" gives all the words. When a timer rings during a memo, the screen shows "Recorded" and Send works | 185 |
+   | Start a voice memo and swipe the app closed while it still records. Open it again | The Capture tab says "A memo has not been sent". The Audio screen offers what was recorded, with the time, place and trip of the recording | 194 |
    | In airplane mode, edit a sent note and write a new one, then go online | Both go out by themselves | 172 |
    | Release the trip: on the homepage in the Blog tab, open "Hidden and held trips" and press Re-publish | The Blog tab opens the trip's page with LIVE. Anyone can see the page from now until you delete the trip | 140 |
    | Send a 20-second video | "Preparing video…", then the upload in the Outbox, then the clip on the trip's page. Note how long "Preparing video…" took | 123 |
@@ -92,8 +93,7 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: a gap lasts until you happen to open the app.
 
    Recommended: option 1, because a swipe is easy to make and a missed part of the line cannot be recorded later.
-4. **Keep a voice memo that was not sent** · Claude. A finished recording lives on the Audio screen until Send. It is lost when you leave the screen, or when iOS ends the app, for example during the call that interrupted the recording. Finished when the app stores the recording at Stop or at the interruption, offers it when the Audio screen opens again, and removes it after Send or when you discard it.
-5. **The route of a deleted workout** · Decide. When you delete an Apple Watch workout, its card leaves the trip, but a route that the app has already sent stays on the trip's line. To remove it, delete its session in the Outbox with "Delete everywhere". Finished when the app does what you choose, with a test.
+4. **The route of a deleted workout** · Decide. When you delete an Apple Watch workout, its card leaves the trip, but a route that the app has already sent stays on the trip's line. To remove it, delete its session in the Outbox with "Delete everywhere". Finished when the app does what you choose, with a test.
 
    Background:
    - **A workout** is one event, the card on the trip page. **Its route** is a tracking session of its own with up to 300 location fixes. A delete covers one event, so each fix needs one.
@@ -190,6 +190,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-24 · A voice memo that was not sent is kept when you leave the Audio screen or iOS ends the app. The Capture tab says so, and the next visit offers it with the time, place and trip of its recording
 - 2026-12-24 · The stream job's JAR leaves out an HTTP client that the job never used, and is 2.4 MB smaller
 - 2026-12-24 · `just replay --reset` during a trip keeps the links to an event that arrives while the archive is read, and a second run repairs a trip after one that stopped part way. Before, one link could go missing, one stretch count twice in the trip's distance, and a trip keep two first events for good
 - 2026-12-24 · The Lucid diagrams match their sources again: Node.js 26, Flink 2.3, the build in `flink-ci`, and the tests of the workout import
