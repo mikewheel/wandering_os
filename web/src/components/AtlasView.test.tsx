@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { ViewerConfig } from '../config'
 import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
 import { formatDayTime } from '../lib/format'
-import { OVERLAY_TTL_MS } from '../lib/ownerChanges'
+import { OVERLAY_TTL_MS, REFETCH_DELAYS_MS } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
 import { sentEvent } from '../test-produce'
 import { AtlasView, refreshStrayPopup, strayPopupContent } from './AtlasView'
@@ -549,6 +549,19 @@ describe('AtlasView owner mode: strays', () => {
       fireEvent.click(button('p1', 'Delete photo'))
       expect(screen.getByRole('alert').textContent).toMatch(/^Delete failed: HTTP 503/)
       expect(line()).toBe(before)
+    })
+
+    it('reads the atlas again after a lost answer, and drops the failure once the atlas has the edit', async () => {
+      const answer = holdAnswer()
+      await saveNote('Gulls on every post.')
+      closeDialog()
+      await answer(503)
+      expect(line()).toMatch(/^Edit of /)
+      const strays = LONG_ATLAS.strays.map((s) => (s.eventId === 'n1' ? { ...s, text: 'Gulls on every post.' } : s))
+      atlasBody = { ...LONG_ATLAS, strays }
+      await act(() => vi.advanceTimersByTimeAsync(REFETCH_DELAYS_MS[0]!))
+      expect(within(rowOf('n1')!).getByText('Gulls on every post.')).toBeTruthy()
+      expect(line()).toBe('')
     })
 
     it('says nothing after a sign-out', async () => {

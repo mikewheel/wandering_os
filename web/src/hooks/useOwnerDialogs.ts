@@ -31,6 +31,7 @@ export interface OwnerDialog<A> {
  */
 export function useOwnerDialogs<A extends { kind: DialogKind }>(keyOf: (action: A) => string) {
   const [dialogs, setDialogs] = useState<readonly OwnerDialog<A>[]>([])
+  const [unansweredAt, setUnansweredAt] = useState<number | null>(null)
   // The newest list, ahead of the render that shows it.
   const listRef = useRef(dialogs)
   const commit = (next: readonly OwnerDialog<A>[]) => {
@@ -48,6 +49,8 @@ export function useOwnerDialogs<A extends { kind: DialogKind }>(keyOf: (action: 
 
   return {
     dialogs,
+    /** When a request last failed that can have gone through. The page's file shows whether it has. */
+    unansweredAt,
     /** Shows the dialog kept from an earlier press again. False when there is none. */
     resume,
     /** Shows the dialog for an action: the one kept from an earlier press, or a new one. */
@@ -66,6 +69,7 @@ export function useOwnerDialogs<A extends { kind: DialogKind }>(keyOf: (action: 
         onClose: () => close(key),
         onLeave: () => setAway(key, { line: `${running} ${subject}…`, note: `${running}…`, failed: false }),
         onFail: (message) => setAway(key, { line: failureOf(message, name, subject), note: message, failed: true }),
+        onUnanswered: () => setUnansweredAt(Date.now()),
       }
     },
     /**

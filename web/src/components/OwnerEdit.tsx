@@ -87,10 +87,11 @@ export function EditEventDialog({
   const [draft, setDraft] = useState(initial)
   const [timeDraft, setTimeDraft] = useState(opened.time)
   const [placeDraft, setPlaceDraft] = useState<PickedPlace>(opened.coords)
-  // The envelope of the last attempt, and the fields it carries. The same
-  // fields send it again, so a retry after a lost answer reaches the API as a
-  // duplicate.
-  const sentRef = useRef<{ fields: EditFields; envelope: EditEnvelope } | null>(null)
+  // The envelope of the last attempt, the fields it carries, and what the owner
+  // had entered. The same entries stand for the same fields, also once the page
+  // shows the edit, and the same fields send the envelope again. So a retry
+  // after a lost answer reaches the API as a duplicate.
+  const sentRef = useRef<{ entered: string; fields: EditFields; envelope: EditEnvelope } | null>(null)
   const arrived = sentRef.current !== null && showsEdit(event, initial, sentRef.current.fields)
   const { busy, error, send, close } = useDialogRequest(host, arrived)
   const formRef = useRef<HTMLFormElement>(null)
@@ -136,19 +137,24 @@ export function EditEventDialog({
     (placeDraft !== null || canRemovePlace)
   const placeIssue = movable && placeDraft === 'invalid'
 
-  const changed = textChanged || timeChanged || placeChanged
-  const blocked = timeIssue !== null || placeIssue
+  const entered = JSON.stringify([text, timeDraft, placeDraft])
+  const retry = sentRef.current?.entered === entered
+  const canSave = (textChanged || timeChanged || placeChanged || retry) && timeIssue === null && !placeIssue
   const removal = deleteLabel(event.type)
 
   const save = async () => {
-    const fields: EditFields = {
-      text: textChanged ? text : null,
-      t: timeChanged && pickedT !== null ? pickedT : undefined,
-      place: placeChanged ? (placeDraft as LonLat | null) : undefined,
-    }
-    if (JSON.stringify(sentRef.current?.fields) !== JSON.stringify(fields)) {
+    const sent = sentRef.current
+    const fields: EditFields =
+      sent?.entered === entered
+        ? sent.fields
+        : {
+            text: textChanged ? text : null,
+            t: timeChanged && pickedT !== null ? pickedT : undefined,
+            place: placeChanged ? (placeDraft as LonLat | null) : undefined,
+          }
+    if (JSON.stringify(sent?.fields) !== JSON.stringify(fields)) {
       const envelope = buildEditEnvelope({ tripId: trip.id, targetEventId: event.id, now: new Date(), ...fields })
-      sentRef.current = { fields, envelope }
+      sentRef.current = { entered, fields, envelope }
     }
     await postEvent({ apiBase, token, envelope: sentRef.current!.envelope })
     const accepted = { eventId: event.id, acceptedAt: Date.now() }
@@ -164,7 +170,7 @@ export function EditEventDialog({
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (changed && !blocked) void send(save)
+    if (canSave) void send(save)
   }
 
   // Enter adds a line in a text area; Cmd+Enter or Ctrl+Enter saves.
@@ -269,7 +275,7 @@ export function EditEventDialog({
                 {removal}…
               </button>
             )}
-            <button type="submit" disabled={busy || !changed || blocked}>
+            <button type="submit" disabled={busy || !canSave}>
               {busy ? 'Saving…' : 'Save'}
             </button>
             <button type="button" onClick={close}>

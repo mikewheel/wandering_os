@@ -147,6 +147,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · After an edit whose answer was lost, the page of an ended trip and the homepage load their file again and drop the failure once it has the edit. Before, the line stayed until a reload
 - 2026-12-23 · A backlog of location fixes that arrives late is stored in a few round trips, also when newer events are already in the graph. Before, each fix took about 0.4 s
 - 2026-12-23 · A page built while the graph did not answer is built again once it does, and keeps the captures that the graph missed. Before, the page of a trip that ended at such a moment could lack its last captures until somebody published it again
 - 2026-12-23 · Owner mode: a live page keeps the keyboard focus when it takes the focused button away, an insert whose answer was lost drops its failure once the page shows the note, and Re-publish in the gear loads an ended trip's page again
