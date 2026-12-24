@@ -91,12 +91,27 @@ export function movedPointers(pointers: TripPointers, node: ChainNode): TripPoin
  */
 export function appendNode(run: RunFn, node: ChainNode, last: TripPointers): void {
   if (last.lastEventId !== undefined) {
-    link(run, 'NEXT', { eventId: last.lastEventId, t: last.lastEventT! }, node)
+    extendChain(run, 'NEXT', { eventId: last.lastEventId, t: last.lastEventT! }, node)
   }
   if (node.geo && last.lastGeoEventId !== undefined) {
     const lastFix = { lat: last.lastGeoLat!, lon: last.lastGeoLon! }
-    link(run, 'TRACK', { eventId: last.lastGeoEventId, t: last.lastGeoEventT!, geo: lastFix }, node)
+    extendChain(run, 'TRACK', { eventId: last.lastGeoEventId, t: last.lastGeoEventT!, geo: lastFix }, node)
   }
+}
+
+/**
+ * Link the last event of a chain to the new one, and delete the edges from the
+ * last event that lead past the new one. A live trip has none. In a kept graph,
+ * an event that arrived after a replay had ended part way is linked to the last
+ * event of that replay, and the edge passes over the events it did not send.
+ */
+function extendChain(run: RunFn, edge: 'NEXT' | 'TRACK', last: LinkEnd, node: ChainNode): void {
+  void run(
+    `MATCH (:Event {eventId:$lastId})-[r:${edge}]->(later:Event)
+     WHERE later.t > $t OR (later.t = $t AND later.seq > $seq) DELETE r`,
+    { lastId: last.eventId, t: node.t, seq: node.seq },
+  )
+  link(run, edge, last, node)
 }
 
 export interface Neighbor {

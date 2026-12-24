@@ -329,6 +329,7 @@ describe.skipIf(!dockerUp && !external)('runs of location fixes', () => {
 
     it.each([
       ['before it sends anything', 0],
+      ['after it sent the first event', 1],
     ])('a replay that ends %s, a new fix, and a complete replay', async (_, sent) => {
       const events = received([fix(1, 1), fix(2, 10), fix(3, 20), fix(4, 30)])
       const [kept, arrived] = [events.slice(0, 3), events[3]!]
