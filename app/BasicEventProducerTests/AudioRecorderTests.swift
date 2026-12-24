@@ -268,8 +268,10 @@ final class AudioRecorderTests: XCTestCase {
 
         host.location.locationManager(CLLocationManager(),
                                       didUpdateLocations: [CLLocation(latitude: 35, longitude: 135)])
-        await host.settle(10) { !host.fixture.allEvents.isEmpty }
+        await host.settle(10) { host.fixture.allEvents.first?.status == .sent }
+        await host.producer.flushPending()
         XCTAssertEqual(host.fixture.allEvents.map(\.type), [.audio])
+        XCTAssertEqual(host.server.requests.count, 1)
         host.fixture.store.delete(host.fixture.allEvents)   // and their files
     }
 
