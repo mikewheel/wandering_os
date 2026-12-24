@@ -182,8 +182,8 @@ final class InboxDeletionTests: XCTestCase {
         XCTAssertEqual(try storedTexts(), ["Re: @bot No trip?"])
     }
 
-    /// The Inbox's question can stay without an answer, or come before the
-    /// deletion. The Outbox asks for itself when it opens after that.
+    /// The Inbox's question can meet an error, or come before the deletion.
+    /// The Outbox asks for itself when it opens after that.
     func testTheOutboxAsksAboutATripThatTheInboxHasAskedAbout() async throws {
         let kyoto = trips.startTrip(named: "Kyoto", publishWhileLive: true)
         let osaka = trips.startTrip(named: "Osaka", publishWhileLive: true)
@@ -194,8 +194,8 @@ final class InboxDeletionTests: XCTestCase {
         let host = try ScreenHost()
         defer { host.close() }
 
-        // No answer about Kyoto, and Osaka is not deleted yet.
-        server.answers[osaka.id] = .success(.unknown)
+        // An error about Kyoto, and Osaka is not deleted yet.
+        server.answers = [kyoto.id: .failure(TripStateError.http(503, nil)), osaka.id: .success(.unknown)]
         try await show(InboxView(), in: host, asking: service)
         await host.settle(10) { server.asked.count == 2 }
         XCTAssertEqual(Set(server.asked), [kyoto.id, osaka.id])

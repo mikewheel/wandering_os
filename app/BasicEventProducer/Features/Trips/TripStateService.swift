@@ -60,7 +60,7 @@ final class TripStateService {
         guard let trip = trips.activeTrip else { return }
         let task = Task {
             defer { activeCheck = nil }
-            await check(trip.id)
+            try? await check(trip.id)
         }
         activeCheck = task
         await task.value
@@ -79,7 +79,8 @@ final class TripStateService {
     /// it with the trips its events name, and the Inbox with those of its
     /// replies. A screen asks about a trip until it has had one answer since
     /// launch. The other screen's answer does not count, because the trip can
-    /// have been deleted since.
+    /// have been deleted since. The first question that gets no answer at all
+    /// ends the round, since the rest would wait for their timeouts too.
     func checkPastTrips(_ tripIds: Set<UUID>, for screen: Screen) async {
         let unasked = tripIds.subtracting(askedPastTrips[screen, default: []])
             .filter { $0 != trips.activeTrip?.id && !trips.isDeleted($0) }
@@ -88,9 +89,15 @@ final class TripStateService {
         askedPastTrips[screen, default: []].formUnion(unasked)
         // A task of its own, so that leaving the screen does not cancel the requests.
         await Task {
-            for tripId in unasked {
-                let isAnswered = await check(tripId)
-                if !isAnswered { askedPastTrips[screen]?.remove(tripId) }
+            for (index, tripId) in unasked.enumerated() {
+                do {
+                    try await check(tripId)
+                } catch TripStateError.http, TripStateError.badResponse {
+                    askedPastTrips[screen]?.remove(tripId)
+                } catch {
+                    askedPastTrips[screen]?.subtract(unasked[index...])
+                    break
+                }
             }
         }.value
     }
@@ -102,12 +109,10 @@ final class TripStateService {
         defaults.set(unannouncedDeletions, forKey: Key.unannounced)
     }
 
-    /// Returns whether the server answered.
-    @discardableResult
-    private func check(_ tripId: UUID) async -> Bool {
+    /// Asks about one trip and applies the answer. Throws when nothing was learned.
+    private func check(_ tripId: UUID) async throws {
         let renames = store.acceptedRenames(of: tripId)
-        guard let state = try? await client.state(of: tripId) else { return false }
-        switch state {
+        switch try await client.state(of: tripId) {
         case .found(let trip):
             if let releasedAt = trip.holdReleasedAt { trips.releaseHold(of: tripId, at: releasedAt) }
             // An answer can be from before a rename accepted while it was on its way.
@@ -119,7 +124,6 @@ final class TripStateService {
         case .unknown:
             break
         }
-        return true
     }
 
     /// Marks the trip deleted and stops sending its events, as an answer about
