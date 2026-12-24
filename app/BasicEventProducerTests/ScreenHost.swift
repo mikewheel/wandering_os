@@ -247,6 +247,24 @@ final class ScreenHost {
         button.handler(button, list) { _ in }
     }
 
+    /// Flips a switch, the topmost being 0, once it can be used.
+    func flip(switch index: Int) async throws {
+        var found: UISwitch? { switches.dropFirst(index).first }
+        await settle(10) { found?.isEnabled == true }
+        let toFlip = try XCTUnwrap(found, "no switch \(index)")
+        XCTAssertTrue(toFlip.isEnabled, "switch \(index) is disabled")
+        toFlip.setOn(!toFlip.isOn, animated: false)
+        toFlip.sendActions(for: .valueChanged)
+    }
+
+    /// The switches on screen, from the top. A list keeps those of rows that
+    /// have gone, in hidden cells.
+    private var switches: [UISwitch] {
+        views(UISwitch.self)
+            .filter { sequence(first: $0 as UIView, next: \.superview).allSatisfy { !$0.isHidden } }
+            .sorted { $0.convert(CGPoint.zero, to: nil).y < $1.convert(CGPoint.zero, to: nil).y }
+    }
+
     /// How many menus the screen offers.
     var menuCount: Int { menuButtons.count }
 

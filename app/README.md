@@ -637,8 +637,8 @@ xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProd
 `xcrun simctl list devices available` prints simulator ids. An id names one simulator, while a name such as "iPhone 17 Pro" can match several
 runtimes or none.
 
-[ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window, presses its buttons and reads its labels as VoiceOver
-does, for tests of what a screen does and says. [SilentLocationManager.swift](BasicEventProducerTests/SilentLocationManager.swift) stands in
+[ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window, uses its buttons and switches and reads its labels as
+VoiceOver does, for tests of what a screen does and says. [SilentLocationManager.swift](BasicEventProducerTests/SilentLocationManager.swift) stands in
 for iOS's location manager there, so each test answers the requests for a position itself.
 
 | Area | Files in `BasicEventProducerTests/` |
@@ -657,7 +657,7 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Trips released, renamed or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed), `InboxDeletionTests` (replies that leave with their trip or question) |
 | Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |
-| Apple Watch workouts | `WorkoutIdentityTests`, `WorkoutActivityTests`, `WorkoutEnvelopeTests`, `WorkoutImportPlanTests`, `WorkoutRoutePlanTests`, `WorkoutRouteBacklogTests`, `WorkoutImporterTests`, `HealthKitWorkoutSampleTests`, `EventStoreImportTests`, `WorkoutScreenTests` (its row, screen, edit sheet and deletion in the Outbox) |
+| Apple Watch workouts | `WorkoutIdentityTests`, `WorkoutActivityTests`, `WorkoutEnvelopeTests`, `WorkoutImportPlanTests`, `WorkoutRoutePlanTests`, `WorkoutRouteBacklogTests`, `WorkoutImporterTests`, `HealthKitWorkoutSampleTests`, `EventStoreImportTests`, `WorkoutScreenTests` (its row, screen, edit sheet and deletion in the Outbox, the import's section in Settings, and the import as the app comes to the front) |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS
