@@ -530,8 +530,8 @@ Settings → Apple Watch workouts has two switches, both off until you turn them
 trip to that trip as a `workout` event. The second adds the workout's GPS route to the trip as location fixes. Turning a switch on shows the
 Health permission sheet. [WorkoutImporter.swift](BasicEventProducer/Features/Workouts/WorkoutImporter.swift) imports when the app comes to the
 foreground, on "Import now", and when Health reports a new workout, which can wake the app in the background once the phone is unlocked. Health
-hears back once the new workouts are stored, and their upload goes on under background time of its own, because HealthKit stops waking an app
-that fails to answer three times.
+hears back once the new workouts are stored. The routes and the upload go on under background time of their own, because HealthKit stops waking an
+app that fails to answer three times.
 
 | Step | Rule | Type |
 | --- | --- | --- |

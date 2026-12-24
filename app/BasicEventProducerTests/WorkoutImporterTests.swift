@@ -688,6 +688,30 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(workoutEvents.first?.status, .sent)
     }
 
+    func testHealthHearsBackBeforeTheRoutesAreRead() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        await importWithRoutes([])
+        let run = workout(startingAgo: 1_800)
+        queue([run])
+        source.routes[run.uuid] = route(of: run)
+        var hasHeardBack = false, hadHeardBack: Bool?
+        source.duringRouteRead = {
+            let end = Date() + 5
+            while !hasHeardBack, Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+            hadHeardBack = hasHeardBack
+        }
+
+        await source.workoutSaved()
+        hasHeardBack = true
+        XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: run.uuid)])
+        XCTAssertTrue(importer.isImporting, "the route is still to be read")
+
+        for task in backgroundWork { await task.work.value }
+        XCTAssertEqual(hadHeardBack, true)
+        XCTAssertEqual(routeFixes(of: run).map(\.status), Array(repeating: .sent, count: 5))
+        XCTAssertFalse(importer.isImporting)
+    }
+
     func testObservingRunsWhileTheSwitchIsOn() async {
         importer.startObserving()
         XCTAssertFalse(source.isObserving, "not at a launch with the switch off")
