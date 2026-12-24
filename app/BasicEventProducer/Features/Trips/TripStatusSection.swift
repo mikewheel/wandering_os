@@ -61,12 +61,19 @@ struct TripStatusSection: View {
                 .disabled(isCreatingZone)
             }
         } footer: {
-            if trips.isPaused {
-                Text(trips.activeTrip?.resumeTracking == true
-                     ? "Location tracking is off and restarts when you resume. You can still capture things yourself."
-                     : "You can still capture things yourself while the trip is paused.")
-            }
+            if trips.isPaused { Text(pausedNotice) }
         }
+    }
+
+    private var pausedNotice: String {
+        guard trips.activeTrip?.resumeTracking == true else {
+            return "You can still capture things yourself while the trip is paused."
+        }
+        let tracking = zoneStore.areKnown
+            ? "Location tracking is off and restarts when you resume."
+            : "Location tracking is off and cannot restart, because privacy zones may be missing on this phone. "
+                + "See Settings → Privacy zones."
+        return "\(tracking) You can still capture things yourself."
     }
 
     @ViewBuilder private var statusRow: some View {

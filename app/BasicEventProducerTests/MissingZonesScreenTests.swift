@@ -72,6 +72,21 @@ final class MissingZonesScreenTests: XCTestCase {
         XCTAssertEqual(resume?.place, .at(latitude: 35, longitude: 135))
     }
 
+    func testThePausedTripSaysWhetherTrackingRestarts() async throws {
+        host.fixture.settings.produceURLString = ""
+        host.fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        host.fixture.trips.pauseTrip(trackingWasOn: true)
+        try await host.show(NavigationStack { List { TripStatusSection() } })
+        let saysWhy = await host.says("cannot restart, because privacy zones may be missing")
+        XCTAssertTrue(saysWhy)
+        XCTAssertFalse(host.spoken.contains { $0.label.contains("restarts when you resume") })
+
+        host.zones.confirmList()
+        let restarts = await host.says("restarts when you resume")
+        XCTAssertTrue(restarts)
+        XCTAssertFalse(host.spoken.contains { $0.label.contains("may be missing") })
+    }
+
     func testTheWorkoutStatusSaysThatARouteWaitsForTheZones() async throws {
         host.fixture.settings.produceURLString = ""
         let start = Date(timeIntervalSinceNow: -3_600)
