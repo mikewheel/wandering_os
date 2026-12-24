@@ -185,7 +185,7 @@ Every node gets `:Event` **plus a modality label**, plus cross-cutting labels wh
 
 | Dimension | Labels |
 |---|---|
-| Modality | `:Note` `:Location` `:Photo` `:Audio` `:Sensor` `:Bluetooth` `:Reply` `:Marker` (trip_start/end/summary) `:Stay` |
+| Modality | `:Note` `:Location` `:Photo` `:Video` `:Audio` `:Workout` `:Sensor` `:Bluetooth` `:Llm` `:Reply` `:Marker` (trip_start/pause/resume/end/summary) `:Stay` |
 | Cross-cutting | `:Geo` — node carries its **own** coordinates → member of the spatial track |
 | | `:Imported` — retro-imported or backdated provenance |
 | | `:Derived` — system-generated (Flink stays, WB-9 chapters) |
@@ -482,7 +482,7 @@ graph LR
 ```
 
 - `:Trip {tripId, name, startedAt, endedAt, summary, tz, status}` · `:Day {date, tz}` bucketed in **trip-local time** (`createdAt + tzOffsetMin`; fallback trip tz, else UTC).
-- Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, t, tzOffsetMin, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`; a `:Stay` adds `durationMin` (rounded) and `endT` (epoch ms of its exact end); a `:Reply` adds `replyTo`, its question's eventId. `tzOffsetMin` is the event's own offset, which files an event moved to a new time under its local day; a new place alone leaves the day as it is. An `event_edit` (§3.2) can replace `createdAt` and `t`, and set or remove `lat`/`lon` with the `:Geo` label; a place set this way has no `alt` or `hAcc`.
+- Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, t, tzOffsetMin, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`; a `:Stay` adds `durationMin` (rounded) and `endT` (epoch ms of its exact end); a `:Workout` adds `activityType` and `durationMin`; an `:Audio` or `:Video` adds `transcript`; a `:Reply` adds `replyTo`, its question's eventId, and in interview mode (§8.1) `gapStart` and `gapEnd`. `tzOffsetMin` is the event's own offset, which files an event moved to a new time under its local day; a new place alone leaves the day as it is. An `event_edit` (§3.2) can replace `createdAt` and `t`, and set or remove `lat`/`lon` with the `:Geo` label; a place set this way has no `alt` or `hAcc`.
 - Edges: `INCLUDES`, `ON`, `COVERS`, `FIRST`; temporal `NEXT` between consecutive Events `{dtSec}`; spatial `TRACK` between consecutive `:Geo` nodes `{dtSec, meters}` (haversine, writer-computed); `AT` from each non-Geo event to the nearest-in-time Geo within 15 min; `REPLIES_TO`. `AT` vs `TRACK` is decided by the `:Geo` label alone: a self-located content event (an **Include Location** capture, §4.10, or a geotagged workout/import) carries its own fix, so it joins `TRACK` instead of anchoring via `AT` — designed behavior, per the workout precedent (§3.3).
 - Device metadata never enters the graph (S3 only) — it can't leak through MCP or the blog.
 

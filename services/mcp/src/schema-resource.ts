@@ -16,7 +16,7 @@ track** (\`TRACK\`) through the \`:Geo\` members.
 | \`:Trip\` | \`{tripId, name, startedAt, endedAt, summary, tz, status}\` — \`status\` is \`live\` or \`archived\` |
 | \`:Day\` | \`{key, date, tz}\` — one per trip-local calendar day, \`date\` is \`YYYY-MM-DD\` |
 | \`:Event\` | every captured thing; always combined with a modality label |
-| Modality | \`:Note\` \`:Location\` \`:Photo\` \`:Video\` \`:Audio\` \`:Sensor\` \`:Bluetooth\` \`:Llm\` \`:Reply\` \`:Marker\` (trip_start/end/summary) \`:Stay\` |
+| Modality | \`:Note\` \`:Location\` \`:Photo\` \`:Video\` \`:Audio\` \`:Workout\` \`:Sensor\` \`:Bluetooth\` \`:Llm\` \`:Reply\` \`:Marker\` (trip_start/pause/resume/end/summary) \`:Stay\` |
 | \`:Geo\` | cross-cutting: the node carries its **own** \`lat\`/\`lon\` → member of the TRACK |
 | \`:Imported\` | retro-imported or backdated provenance |
 | \`:Derived\` | system-generated (dwell detection, chapters) |
@@ -27,15 +27,20 @@ is \`:Event:Photo:Geo:Imported\`; a detected dwell is \`:Event:Stay:Geo:Derived\
 ## Event properties
 
 \`{eventId, seq, type, createdAt, t, tzOffsetMin, text, s3Key, mime, lat, lon,
-alt, hAcc, streamSessionId, durationMin, endT, transcript, replyTo}\` — sparse;
-only what the event carries. \`tzOffsetMin\` is the UTC offset of the event's local
-time, in minutes. The owner can give an event a new time and place after
-capture; the node holds the new values.
+alt, hAcc, streamSessionId, durationMin, endT, activityType, transcript,
+replyTo, gapStart, gapEnd}\` — sparse; only what the event carries.
+\`tzOffsetMin\` is the UTC offset of the event's local time, in minutes. The
+owner can give an event a new time and place after capture; the node holds the
+new values.
 A \`:Stay\` runs from \`t\` to \`endT\` (epoch ms); \`durationMin\` is rounded
 to the minute. A stay without \`endT\` ends at \`t + durationMin * 60000\`.
+On a \`:Workout\`, \`t\` is the start, \`durationMin\` the active minutes without
+its pauses, and \`activityType\` the kind, such as \`hike\` or \`ride\`. Its distance
+is in \`text\`.
 \`transcript\` is the app's transcript of a voice note or video. A \`:Reply\`
 stored since \`replyTo\` was added names its question's \`eventId\` there; an
-older one may lack it.
+older one may lack it. A \`:Reply\` that asks about a quiet stretch of the trip
+holds the stretch's ends in \`gapStart\` and \`gapEnd\` (ISO strings).
 
 **The ordering idiom (important):** every event stores \`t\` (epoch **ms** —
 use it for all time arithmetic and comparisons) alongside \`createdAt\` (ISO
