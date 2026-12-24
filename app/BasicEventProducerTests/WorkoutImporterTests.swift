@@ -87,6 +87,7 @@ final class WorkoutImporterTests: XCTestCase {
     private var losesAnswers = false
     /// Answers questions about events: the server has each one as it was sent.
     private var website: FakeEventServer!
+    private var eventState: EventStateService!
     /// The events the owner has deleted on the website.
     private var deletedOnWebsite: Set<UUID> = []
     /// While false the server holds its answers, as on a slow network, until `releaseAnswers()`.
@@ -125,9 +126,9 @@ final class WorkoutImporterTests: XCTestCase {
         })
         let tripState = TripStateService(trips: trips, store: store, client: FakeTripServer(),
                                          tracking: FakeTripTracking(), producer: producer, defaults: fixture.defaults)
+        eventState = EventStateService(store: store, client: website, tripState: tripState)
         importer = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
-                                   source: source, filter: { [unowned self] in filter },
-                                   eventState: EventStateService(store: store, client: website, tripState: tripState),
+                                   source: source, filter: { [unowned self] in filter }, eventState: eventState,
                                    defaults: fixture.defaults, now: { [unowned self] in now })
     }
 
@@ -139,6 +140,7 @@ final class WorkoutImporterTests: XCTestCase {
         releaseAnswers()
         for task in backgroundWork { await task.work.value }
         importer = nil
+        eventState = nil
         producer = nil
         zones = nil
         fixture = nil
@@ -1335,7 +1337,8 @@ final class WorkoutImporterTests: XCTestCase {
     /// The server's list after the owner added a hotel at `place` on another device.
     private func zoneList(withAHotelAt place: CLLocation) -> String {
         let center = #"{"lat":\#(place.coordinate.latitude),"lon":\#(place.coordinate.longitude)}"#
-        return #"{"zones":[{"id":"hotel","name":"Hotel","center":\#(center),"radiusM":150,"kind":"lodging"}],"version":2}"#
+        return #"{"zones":[{"id":"hotel","name":"Hotel","center":\#(center),"radiusM":150,"kind":"lodging"}],"#
+            + #""version":2}"#
     }
 
     func testWithoutThePrivacyZonesAWorkoutIsSentAndItsRouteIsNotRead() async {
@@ -1548,6 +1551,23 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(WorkoutRouteBacklog.load(from: fixture.defaults), WorkoutRouteBacklog())
     }
 
+    func testARouteBeingReadWhenItsWorkoutTurnsOutToBeDeletedOnTheWebsiteStoresNothing() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        // The workout's screen, opened during the read, asks as well.
+        source.duringRouteRead = { [unowned self] in
+            deletedOnWebsite = Set(workoutEvents.map(\.id))
+            for workout in workoutEvents { _ = await eventState.check(workout) }
+        }
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(workoutEvents.map(\.deletedOnWebsite), [true])
+        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+    }
+
     func testTheRouteOfAWorkoutClearedFromThePhoneAndDeletedOnTheWebsiteStaysInHealth() async throws {
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
@@ -1615,7 +1635,8 @@ final class WorkoutImporterTests: XCTestCase {
 
         now += WorkoutRouteBacklog.patience + 1
         source.routes[run.uuid] = route(of: run)
-        let failures: [Error] = [URLError(.notConnectedToInternet), EventStateError.http(500), EventStateError.notConfigured]
+        let failures: [Error] = [URLError(.notConnectedToInternet), EventStateError.http(500),
+                                 EventStateError.notConfigured]
         for error in failures {
             website.answers = [.failure(error)]
             await importer.importNew()
