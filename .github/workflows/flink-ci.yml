@@ -1,4 +1,4 @@
-name: flink · CI (gradle test)
+name: flink · CI (test + shadowJar)
 on:
   workflow_dispatch: {} # manual run — kick off CI by hand when a push/PR didn't trigger it
   pull_request:
@@ -26,5 +26,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v5
-      - run: ./gradlew test
+      # shadowJar builds the JAR that flink-deploy.yml ships, so a JAR that
+      # fails to package fails CI before any deploy.
+      - run: ./gradlew test shadowJar
         working-directory: flink

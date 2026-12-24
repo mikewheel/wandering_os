@@ -2,7 +2,7 @@ import { Duration } from 'aws-cdk-lib'
 import { Construct } from 'constructs'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs'
-import { sharpLinuxBundling } from './bundling.js'
+import { NODE_RUNTIME, sharpLinuxBundling } from './bundling.js'
 import { lambdaLogGroup } from './logging.js'
 import * as sqs from 'aws-cdk-lib/aws-sqs'
 import * as iam from 'aws-cdk-lib/aws-iam'
@@ -59,7 +59,7 @@ export class KafkaConsumer extends Construct {
     this.fn = new NodejsFunction(this, 'Fn', {
       entry: props.entry,
       handler: props.handler ?? 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: props.timeout ?? Duration.seconds(60),
       memorySize: props.memorySize ?? 512,
       environment: props.environment,
@@ -68,7 +68,6 @@ export class KafkaConsumer extends Construct {
       bundling: (() => {
         const base = {
           format: OutputFormat.ESM,
-          target: 'node22',
           sourceMap: true,
           // kafkajs is bundled; the AWS SDK v3 ships in the runtime unless
           // the consumer asks for its own copy

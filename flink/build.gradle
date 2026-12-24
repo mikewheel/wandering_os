@@ -1,12 +1,12 @@
 // wos-stream-intelligence — PRD §11 (WB-8).
 //
-// Version pins (verified 2026-07-02):
-// - Apache Flink 1.20.5: latest patch of the 1.20 line. 1.20 is the newest 1.x
-//   runtime Amazon Managed Service for Apache Flink supports, and the Flink 1.x
-//   LTS release (docs.aws.amazon.com/managed-flink/latest/java/flink-1-20.html).
-// - flink-connector-kafka 3.4.0-1.20: latest connector built for Flink 1.20
-//   (the 4.x/5.x connector lines target Flink 2.x only).
-// - aws-kinesisanalytics-runtime 1.2.0: per the MSF 1.20 components table.
+// Version pins (verified 2026-12-22):
+// - Apache Flink 2.3.0: the version the Amazon Managed Service for Apache Flink
+//   runtime FLINK-2_3 runs (docs.aws.amazon.com/managed-flink/latest/java/flink-2-3.html).
+//   infra/lib/flink-stack.ts sets the runtime, and RuntimeVersionTest fails when
+//   it names another Flink version.
+// - flink-connector-kafka 5.1.0-2.3: the latest connector release built for Flink 2.3.
+// - aws-kinesisanalytics-runtime 1.2.0: per the MSF 2.3 components table.
 // - AWS SDK v2 2.46.7: latest on Maven Central (verified 2026-07-06); only the
 //   secretsmanager client is bundled, over the tiny UrlConnection HTTP client.
 plugins {
@@ -18,38 +18,23 @@ group = 'dev.wanderingos'
 version = '0.1.0'
 description = 'Stay-point detection + live trip stats over wos.events.v1'
 
-// PRD §11 mandates the Java 17 toolchain. The MSF Flink 1.20 runtime, however,
-// still executes jobs on Amazon Corretto 11 ("Java 11 (recommended)" in the MSF
-// components table) — a class-file-61 jar dies there with
-// UnsupportedClassVersionError. So: build with JDK 17, emit --release 11
-// bytecode for main sources. Tests compile/run on the full 17 toolchain.
+// Java 17, as PRD §11 sets: Managed Flink 2.3 runs jobs on Java 17 and offers no
+// newer Java, so a newer toolchain would emit class files the runtime cannot load.
+// Main and test code both compile for this toolchain.
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(17)
     }
 }
 
-tasks.named('compileJava') {
-    options.release = 11
-}
-
-def flinkVersion = '1.20.5'
-def kafkaConnectorVersion = '3.4.0-1.20'
-def jacksonVersion = '2.18.8'
+def flinkVersion = '2.3.0'
+def kafkaConnectorVersion = '5.1.0-2.3'
+def jacksonVersion = '2.22.4'
 def awsSdkVersion = '2.46.7'
 def junitBomVersion = '5.14.4'
 
 repositories {
     mavenCentral()
-}
-
-configurations.configureEach {
-    resolutionStrategy.capabilitiesResolution.withCapability('org.lz4:lz4-java') {
-        // flink-runtime 1.20.5 ships the at.yawk.lz4 fork of lz4-java; kafka-clients
-        // pulls the original org.lz4 artifact. Both declare the same capability —
-        // pick the highest version (the Flink-aligned fork) wherever both appear.
-        selectHighestVersion()
-    }
 }
 
 dependencies {
@@ -88,13 +73,15 @@ dependencies {
 tasks.named('test') {
     useJUnitPlatform()
     maxHeapSize = '2g'
+    // RuntimeVersionTest reads the runtime the Flink stack declares.
+    inputs.file('../infra/lib/flink-stack.ts')
     testLogging {
         events 'passed', 'failed', 'skipped'
     }
 }
 
 tasks.named('shadowJar') {
-    // .github/workflows/flink.yml uploads flink/build/libs/wos-stream-intelligence-all.jar.
+    // flink-ci.yml builds and flink-deploy.yml uploads flink/build/libs/wos-stream-intelligence-all.jar.
     archiveBaseName = 'wos-stream-intelligence'
     archiveVersion = ''
     archiveClassifier = 'all'

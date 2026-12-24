@@ -403,7 +403,8 @@ Settings → Media quality decides what a photo or video becomes before it is st
 - Clips run up to a minute ([VideoLength.swift](BasicEventProducer/Features/Media/VideoLength.swift)). The camera stops recording at 60 s.
 - Videos recorded in the app are not saved to Photos, so with Optimized the 720p upload is the only copy.
 - Voice notes stop at 30 minutes, about 14 MB at 62 kbit/s, and the recorder shows the limit beside its clock. A recording goes on while the phone
-  is locked. A phone call or an alarm ends it, and what was recorded until then can be sent.
+  is locked. A phone call, an alarm or another app that takes the microphone ends it, and what was recorded until then can be sent. A recording is
+  lost with its screen, so the back button and the tabs are hidden until Stop, and Record asks before it replaces a memo that was not sent.
 
 ### HTTP calls
 
@@ -698,6 +699,7 @@ both sides.
 | 4 MiB inside the produce request | A larger file takes three requests: the link, the upload to S3, then the event. |
 | One minute per video | The camera stops at 60 s, and a longer library clip is refused when it is picked. |
 | 30 minutes per voice note | The recorder stops by itself; a full-length note is about 14 MB. |
+| A voice note stays on its screen until it is sent | It is lost when the owner leaves the screen, or iOS ends the app, before Send. |
 | One library item at a time | Use the [import-old-photos skill](../.claude/skills/import-old-photos/SKILL.md) to add a folder of photos as a past trip. |
 | On-device AI needs Apple Intelligence | It runs on an iPhone 15 Pro or later. Other phones, including the iPhone 12 Pro, show the reason it is unavailable. The Apple cloud option needs iOS 27 and a build from Xcode 27. |
 | Free Apple ID signing | The app stops launching 7 days after it was installed. A paid developer account extends this to a year. |

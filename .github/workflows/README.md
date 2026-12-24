@@ -10,7 +10,7 @@ Nine workflows. Four run tests automatically. Five change production and change 
 | --- | --- | --- |
 | [app-ci.yml](app-ci.yml) | Pull requests touching `app/` | Builds the iOS app and runs its unit tests in a simulator. macOS runners cost ten times the Linux rate, so it skips pushes to `main`. |
 | [backend-ci.yml](backend-ci.yml) | Pull requests and pushes to `main` touching `services/`, `infra/`, `tools/`, `bootstrap/`, the `justfile`, `web/src/securityHeaders.ts` (which the CDK app imports), the root `package.json`, `package-lock.json` or `tsconfig.base.json` | Type check, tests of every npm workspace with coverage thresholds, `cdk synth` |
-| [flink-ci.yml](flink-ci.yml) | Pull requests and pushes to `main` touching `flink/` | `./gradlew test` on Java 17 |
+| [flink-ci.yml](flink-ci.yml) | Pull requests and pushes to `main` touching `flink/` | `./gradlew test shadowJar` on Java 17: the tests and the JAR that `flink-deploy.yml` ships |
 | [web-ci.yml](web-ci.yml) | Pull requests and pushes to `main` touching `web/`, `services/api/src/multipart.ts` (with which the browser tests read what the page sends), the root `package.json`, `package-lock.json` or `tsconfig.base.json` | Unit tests and build; Playwright tests against the fixture trips; the voice note and video tests again in WebKit on macOS |
 
 All four can also be dispatched by hand.

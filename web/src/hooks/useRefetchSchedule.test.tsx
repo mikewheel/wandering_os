@@ -13,11 +13,11 @@ const edit = (eventId: string, acceptedAt: number): OwnerChange => ({
   acceptedAt,
 })
 
-/** Renders the hook with a list of changes and the time of a Re-publish that a test can replace. */
+/** Renders the hook with a list of changes and one other time to start from, which a test can replace. */
 function schedule(initial: OwnerChange[], publishedAt: number | null = null) {
   const refetch = vi.fn<(scheduledAt: number) => void>()
   const initialProps: { changes: OwnerChange[]; publishedAt?: number | null } = { changes: initial, publishedAt }
-  const hook = renderHook(({ changes, publishedAt }) => useRefetchSchedule(changes, publishedAt ?? null, refetch), {
+  const hook = renderHook(({ changes, publishedAt }) => useRefetchSchedule(changes, [null, publishedAt ?? null], refetch), {
     initialProps,
   })
   return { refetch, ...hook }
@@ -78,6 +78,15 @@ describe('useRefetchSchedule', () => {
     ])
   })
 
+  it('starts over from a time after the newest change, such as that of a lost answer', () => {
+    const { refetch, rerender } = schedule([edit('photo', START)])
+    vi.advanceTimersByTime(30_000)
+    const calls = refetch.mock.calls.length
+    rerender({ changes: [edit('photo', START)], publishedAt: START + 30_000 })
+    vi.advanceTimersByTime(REFETCH_DELAYS_MS[0] ?? 0)
+    expect(refetch.mock.calls.slice(calls).map(([at]) => at)).toEqual([START + 30_000 + (REFETCH_DELAYS_MS[0] ?? 0)])
+  })
+
   it('starts over from a newer change', () => {
     const { refetch, rerender } = schedule([edit('photo', START)])
     vi.advanceTimersByTime(30_000)
@@ -109,7 +118,7 @@ describe('useRefetchSchedule', () => {
     const first = vi.fn<(scheduledAt: number) => void>()
     const second = vi.fn<(scheduledAt: number) => void>()
     const changes = [edit('photo', START)]
-    const { rerender } = renderHook(({ refetch }) => useRefetchSchedule(changes, null, refetch), {
+    const { rerender } = renderHook(({ refetch }) => useRefetchSchedule(changes, [], refetch), {
       initialProps: { refetch: first },
     })
     vi.advanceTimersByTime(1_000)

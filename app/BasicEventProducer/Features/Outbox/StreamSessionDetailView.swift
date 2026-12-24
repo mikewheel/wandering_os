@@ -3,23 +3,25 @@ import MapKit
 
 /// A whole location-stream session: polyline of every fix with the latest fix
 /// highlighted, plus footer stats (fixes, duration, km, avg hAcc) — PRD §4.2.
-/// The fixes of a deleted trip read "Trip deleted" in place of their delivery
-/// status, as in the Outbox.
+/// A fix deleted from its own screen leaves this one as well.
 struct StreamSessionDetailView: View {
-    @Environment(TripManager.self) private var trips
-    private let session: StreamSessionGroup
-
-    /// Leaves out fixes deleted from their own detail screen since the Outbox built the session.
-    init(session: StreamSessionGroup) {
-        self.session = StreamSessionGroup(id: session.id, events: session.events.filter(\.isStored),
-                                          aggregateStatus: session.aggregateStatus)
-    }
+    let session: StreamSessionGroup
 
     var body: some View {
-        WhileStored(session.events) { details }
+        WhileStored(session.events) { stored in
+            StreamSessionDetails(session: StreamSessionGroup(id: session.id, events: stored,
+                                                             aggregateStatus: session.aggregateStatus))
+        }
     }
+}
 
-    private var details: some View {
+/// The fixes of a deleted trip read "Trip deleted" in place of their delivery
+/// status, as in the Outbox.
+private struct StreamSessionDetails: View {
+    @Environment(TripManager.self) private var trips
+    let session: StreamSessionGroup
+
+    var body: some View {
         List {
             Section {
                 Map(initialPosition: .automatic, interactionModes: [.pan, .zoom]) {

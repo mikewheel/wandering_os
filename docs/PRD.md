@@ -185,7 +185,7 @@ Every node gets `:Event` **plus a modality label**, plus cross-cutting labels wh
 
 | Dimension | Labels |
 |---|---|
-| Modality | `:Note` `:Location` `:Photo` `:Audio` `:Sensor` `:Bluetooth` `:Reply` `:Marker` (trip_start/end/summary) `:Stay` |
+| Modality | `:Note` `:Location` `:Photo` `:Video` `:Audio` `:Workout` `:Sensor` `:Bluetooth` `:Llm` `:Reply` `:Marker` (trip_start/pause/resume/end/summary) `:Stay` |
 | Cross-cutting | `:Geo` — node carries its **own** coordinates → member of the spatial track |
 | | `:Imported` — retro-imported or backdated provenance |
 | | `:Derived` — system-generated (Flink stays, WB-9 chapters) |
@@ -512,7 +512,7 @@ graph LR
 ```
 
 - `:Trip {tripId, name, startedAt, endedAt, summary, tz, status}` · `:Day {date, tz}` bucketed in **trip-local time** (`createdAt + tzOffsetMin`; fallback trip tz, else UTC).
-- Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, t, tzOffsetMin, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`; a `:Stay` adds `durationMin` (rounded) and `endT` (epoch ms of its exact end); a `:Reply` adds `replyTo`, its question's eventId. `tzOffsetMin` is the event's own offset, which files an event moved to a new time under its local day; a new place alone leaves the day as it is. An `event_edit` (§3.2) can replace `createdAt` and `t`, and set or remove `lat`/`lon` with the `:Geo` label; a place set this way has no `alt` or `hAcc`.
+- Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, t, tzOffsetMin, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`; a `:Stay` adds `durationMin` (rounded) and `endT` (epoch ms of its exact end); a `:Workout` adds `activityType` and `durationMin`; an `:Audio` or `:Video` adds `transcript`; a `:Reply` adds `replyTo`, its question's eventId, and in interview mode (§8.1) `gapStart` and `gapEnd`. `tzOffsetMin` is the event's own offset, which files an event moved to a new time under its local day; a new place alone leaves the day as it is. An `event_edit` (§3.2) can replace `createdAt` and `t`, and set or remove `lat`/`lon` with the `:Geo` label; a place set this way has no `alt` or `hAcc`.
 - Edges: `INCLUDES`, `ON`, `COVERS`, `FIRST`; temporal `NEXT` between consecutive Events `{dtSec}`; spatial `TRACK` between consecutive `:Geo` nodes `{dtSec, meters}` (haversine, writer-computed); `AT` from each non-Geo event to the nearest-in-time Geo within 15 min; `REPLIES_TO`. `AT` vs `TRACK` is decided by the `:Geo` label alone: a self-located content event (an **Include Location** capture, §4.10, or a geotagged import) carries its own fix, so it joins `TRACK` instead of anchoring via `AT`.
 - Device metadata never enters the graph (S3 only) — it can't leak through MCP or the blog.
 
@@ -729,7 +729,7 @@ Gear icon → paste owner token (kept in browser storage on his own site). Unloc
 
 **The homepage lists the trips friends do not see.** The homepage carries the owner gear too. With a token stored and an API base it asks `GET /v1/trips` (§5.6) and lists each hidden or held trip under the map, between the map and the side panel on a phone: its name, linked to `/?trip=trips/<id>`, its dates, "Hidden" or "Held until it ends", **Re-publish**, which asks first as above, and **Delete…** for a hidden trip that has ended. Trips can share a name, so the confirmations give the dates too, and the dates of a one-day trip include its hours. A deleted trip leaves the list at once, and later answers that still list it do not bring it back. After the `202` the row says the trip is being published, and the list asks again 30 s later, when the trip has left it; it also asks every 30 s while the atlas polls a live trip. An answer that arrives while a confirmation is open or its request runs shows after that. A trip that leaves because friends now see it is named in a status line under the heading, and focus in its row moves to the heading. A failed first request or an empty first list shows nothing; a list that empties later says no trip is hidden or held; a `401` or `403` shows the API's refusal. A visitor's homepage sends the API nothing, and the list is never in the published files (`web/src/components/OwnerTripList.tsx`).
 
-**Strays on the homepage.** With a token stored and an API base, each stray in the "Stray captures" list and in its map popup gets the edit and delete buttons a trip page gives its type (`web/src/components/StrayOwner.tsx`). Edit first asks `GET /v1/events/{eventId}` (§5.6) and starts from the whole text it answers: the atlas keeps a 200-character excerpt, and saving the excerpt would cut the text. While the request is out the button reads "Loading…"; when it fails, or the stray is already deleted, the editor stays closed and the row says why. A text that arrives after the owner has opened another dialog, or is typing elsewhere, opens no editor. Delete confirms in the page, naming the stray by its first words and time, or by its type when it has no text. Each sends an `event_edit` or `event_delete` with `tripId: null`. The row, the popup and the map marker show an accepted change at once, and a deleted stray leaves the list and the map. A deleted question to `@bot` takes its reply along (§3.2), by the reply's `replyTo` in the atlas (§9.7). The live-publisher rebuilds the strays for an edit or a delete without the debounce (§9.3), but the homepage reads the atlas again only while a trip is live, so the change stays on the page until an atlas the page reads shows it. While it polls, the homepage drops a change that no atlas has shown after 3 minutes, as a trip page does, and says under the "Stray captures" heading how many changes the atlas lacks, until it shows them or a newer edit in their place.
+**Strays on the homepage.** With a token stored and an API base, each stray in the "Stray captures" list and in its map popup gets the edit and delete buttons a trip page gives its type (`web/src/components/StrayOwner.tsx`). Edit first asks `GET /v1/events/{eventId}` (§5.6) and starts from the whole text it answers: the atlas keeps a 200-character excerpt, and saving the excerpt would cut the text. While the request is out the button reads "Loading…"; when it fails, or the stray is already deleted, the editor stays closed and the row says why. A text that arrives after the owner has opened another dialog, or is typing elsewhere, opens no editor. Delete confirms in the page, naming the stray by its first words and time, or by its type when it has no text. Each sends an `event_edit` or `event_delete` with `tripId: null`. The row, the popup and the map marker show an accepted change at once, and a deleted stray leaves the list and the map. A deleted question to `@bot` takes its reply along (§3.2), by the reply's `replyTo` in the atlas (§9.7). The live-publisher rebuilds the strays for an edit or a delete without the debounce (§9.3), but the homepage reads the atlas again only while a trip is live and for 3 minutes after an edit or a delete whose answer was lost, so the change stays on the page until an atlas the page reads shows it. While it polls, the homepage drops a change that no atlas has shown after 3 minutes, as a trip page does, and says under the "Stray captures" heading how many changes the atlas lacks, until it shows them or a newer edit in their place.
 
 ### 9.5 Brushing & linking
 
@@ -892,7 +892,7 @@ Bootstrap once: deploy `WosCiStack` (GitHub OIDC provider + a deploy role trust-
 | `backend-deploy.yml` | `workflow_dispatch` (manual, dispatched against `main`) | OIDC assume → preserve stored Confluent bootstrap → `cdk deploy --all --require-approval never` → post-deploy smoke (§15) |
 | `web-ci.yml` | PR + push `main` (`web/**`, `package.json`, `package-lock.json`) | vitest + Playwright vs fixtures, build |
 | `web-deploy.yml` | `workflow_dispatch` (manual) | build → `aws s3 sync` → CloudFront invalidation |
-| `flink-ci.yml` | PR + push `main` (`flink/**`) | `gradle test` (MiniCluster) |
+| `flink-ci.yml` | PR + push `main` (`flink/**`) | `gradle test shadowJar` (MiniCluster tests and the JAR `flink-deploy.yml` ships) |
 | `flink-deploy.yml` | `workflow_dispatch` (manual) | `gradle shadowJar` → upload to artifacts bucket (MSF picks up on next `live-up`) |
 | `app-ci.yml` | PR + push `main` (`app/**`) | `xcodebuild build + test` on `macos-latest` — CI only, no signing; device deploys are local via `tools/flash.sh` |
 
@@ -912,7 +912,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
-        with: { node-version: 22, cache: npm }
+        with: { node-version: 26, cache: npm }
       - run: npm ci && npm test --workspaces -- --coverage
       - run: npx cdk synth --quiet
         working-directory: infra

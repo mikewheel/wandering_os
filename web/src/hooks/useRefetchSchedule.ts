@@ -2,11 +2,12 @@ import { useEffect, useRef } from 'react'
 import { REFETCH_DELAYS_MS, type OwnerChange } from '../lib/ownerChanges'
 
 /**
- * Fetches data.json again while owner changes wait for the public page: once
- * at each of `REFETCH_DELAYS_MS` after the newest accepted change, and after a
- * Re-publish that the API accepted at `publishedAt`. A newer change or
- * Re-publish starts the schedule over. An empty list without a Re-publish
- * stops it. On an archived trip these are the only fetches after the first.
+ * Fetches the page's file again while owner changes wait for it: once at each
+ * of `REFETCH_DELAYS_MS` after the newest accepted change or the newest of
+ * `alsoAfter`, the times of what else can change the file: a Re-publish, or a
+ * request whose answer was lost. A newer one starts the schedule over. An
+ * empty list without such a time stops it. On an archived trip these are the
+ * only fetches after the first.
  *
  * `refetch` gets the time the fetch was planned for. Judging expiry by the
  * later of that time and the clock makes the last fetch settle or expire
@@ -14,12 +15,13 @@ import { REFETCH_DELAYS_MS, type OwnerChange } from '../lib/ownerChanges'
  */
 export function useRefetchSchedule(
   changes: readonly OwnerChange[],
-  publishedAt: number | null,
+  alsoAfter: readonly (number | null)[],
   refetch: (scheduledAt: number) => void,
 ): void {
   const refetchRef = useRef(refetch)
   refetchRef.current = refetch
-  const newest = Math.max(publishedAt ?? Number.NEGATIVE_INFINITY, ...changes.map((change) => change.acceptedAt))
+  // -Infinity when there is none.
+  const newest = Math.max(...changes.map((change) => change.acceptedAt), ...alsoAfter.filter((at) => at !== null))
 
   useEffect(() => {
     if (newest === Number.NEGATIVE_INFINITY) return

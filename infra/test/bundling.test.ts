@@ -9,7 +9,6 @@ import { sharpLinuxBundling } from '../lib/bundling.js'
 describe('sharpLinuxBundling (deploy-host-independent sharp)', () => {
   const base = {
     format: 'esm' as never,
-    target: 'node22',
     sourceMap: true,
     mainFields: ['module', 'main'],
     banner: 'b',
@@ -17,7 +16,6 @@ describe('sharpLinuxBundling (deploy-host-independent sharp)', () => {
 
   it('preserves the base bundling options', () => {
     const bundling = sharpLinuxBundling(base)
-    expect(bundling.target).toBe('node22')
     expect(bundling.sourceMap).toBe(true)
     expect(bundling.mainFields).toEqual(['module', 'main'])
     expect(bundling.banner).toBe('b')

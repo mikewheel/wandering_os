@@ -197,8 +197,10 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 - `project`, `stack` and `env` tags on every resource
 - the site's security headers, the ones `vite preview` sends, on every CloudFront path except `/mcp`
 - limited log retention
+- the same Node.js runtime on every function of the project
 - secret ARNs, and no secret values, in Lambda environment variables
 - the permissions of each role
+- a Managed Flink runtime that runs the Flink version in `flink/build.gradle`
 
 ## Other suites
 
@@ -209,12 +211,12 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down, and a second build for what arrived while photos and recordings were processed |
 | `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, pages built from the archive during a graph outage, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, STS and DynamoDB are mocked, and the trip's last events are read from a Neo4j container |
-| `tools` | Replay, publish, trace, token management, photo import, smoke test, diagram renders |
+| `tools` | Replay, publish, trace, token management, photo import, smoke test, the restart check of `live-smoke.sh` against a stand-in for the AWS CLI, diagram renders, the Node versions that `bootstrap/preflight.sh` accepts |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, the owner's list of hidden and held trips, the question before publishing one of them, deleting a trip, edits and deletes of strays from their whole text, dialog focus, the owner's edit, move and delete rules against `services/shared`, the form owner mode posts, read by the API's own parser, trip time at the trip's UTC offset, the place picker, owner changes shown before the public page has them |
 | `web/e2e` | Homepage, trip viewer, maps, voice note and video players, and owner mode, against `web/public/fixtures` served with the site's security headers: edits, deletes and inserts with a mocked API that reads the form with the API's own parser, a note moved in time and a photo given a new place, swipes, drags and pinches on the place map, the owner's list of hidden and held trips on the homepage, the question before publishing one of them, the gear of a trip that was hidden or deleted on another device, deleting a trip from its page and from that list, editing a long stray from its whole text, editing and deleting one from its map popup, a stray's popup whole inside maps from a small phone's to a laptop's and on a map of the whole world, dialogs closed while their request runs, the page catching up with a `data.json` the test publishes, and a link or a long name in every text of a page 320 and 375 px wide. The specs run in Chromium and WebKit. WebKit leaves out `harness.spec.ts` (Chromium's own switches), the finger gestures on the place map, the keyboard re-publish test and, on Linux, where CI runs, the voice note and video tests; [web/README.md](../web/README.md#commands) gives the reasons. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so do a request to the production site or its API, which Chromium cannot reach, and a Content-Security-Policy violation. |
-| `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
+| `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker. `RuntimeVersionTest` checks that the runtime in `infra/lib/flink-stack.ts` runs the Flink version the job builds against |
 | `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, location tracking, trips, zones, settings, Apple Watch workout import. [app/README.md](../app/README.md) lists the files. |
 
 ## Coverage thresholds
@@ -236,7 +238,7 @@ npm test --workspaces --if-present -- --coverage
 |---|---|
 | [backend-ci.yml](../.github/workflows/backend-ci.yml) | Type check, all workspace tests with coverage, `cdk synth`. Docker, exiftool and `just` are available. |
 | [web-ci.yml](../.github/workflows/web-ci.yml) | Unit tests, build, Playwright; the voice note and video tests also on macOS |
-| [flink-ci.yml](../.github/workflows/flink-ci.yml) | Flink tests |
+| [flink-ci.yml](../.github/workflows/flink-ci.yml) | Flink tests and the JAR build, `./gradlew test shadowJar` |
 | [app-ci.yml](../.github/workflows/app-ci.yml) | Simulator build and unit tests, on pull requests |
 
 The [smoke test](DELIVERY.md#smoke-test) is the only test that runs against the deployed system.

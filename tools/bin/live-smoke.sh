@@ -60,15 +60,15 @@ echo "live-smoke: letting the job run ${HEALTH_WAIT}s so a crash loop would show
 sleep "$HEALTH_WAIT"
 
 # The stale-jar/PLAINTEXT incident reached RUNNING and then restarted ~1/min.
-# fullRestarts must be 0. CloudWatch can lag (no datapoint yet) — only a POSITIVE
+# numRestarts must be 0. CloudWatch can lag (no datapoint yet) — only a POSITIVE
 # count fails here; missing data falls through to the graceful stop below, which
 # itself cannot snapshot a crash-looping job and so fails the run anyway.
 NOW="$(date -u +%s)"
 RESTARTS="$(aws cloudwatch get-metric-statistics --namespace AWS/KinesisAnalytics \
-  --metric-name fullRestarts --dimensions Name=Application,Value="$APP_NAME" \
+  --metric-name numRestarts --dimensions Name=Application,Value="$APP_NAME" \
   --start-time "$((NOW - 360))" --end-time "$NOW" --period 60 --statistics Maximum \
   --region "$REGION" --query 'sort_by(Datapoints,&Timestamp)[-1].Maximum' --output text 2>/dev/null || echo None)"
-echo "live-smoke: fullRestarts(recent max)=$RESTARTS"
+echo "live-smoke: numRestarts(recent max)=$RESTARTS"
 case "$RESTARTS" in
   None | 0 | 0.0) : ;; # zero, or not yet reported — graceful stop is the backstop
   *)

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { messageOf } from '../lib/owner'
+import { canHaveGoneThrough, messageOf } from '../lib/owner'
 import { useMounted } from './useMounted'
 
 /** A failure that has been on the screen for less than this counts as unread when the dialog is closed. */
@@ -18,6 +18,8 @@ export interface DialogHost {
   onLeave: () => void
   /** The request of a dialog that is off the screen failed. The caller says so. */
   onFail: (message: string) => void
+  /** The request failed, and it can have gone through. The caller looks whether the page's file has it. */
+  onUnanswered?: () => void
 }
 
 /**
@@ -73,6 +75,7 @@ export function useDialogRequest(host: DialogHost, arrived = false) {
       setError(message)
       setBusy(false)
       if (away.current) hostRef.current.onFail(message)
+      if (canHaveGoneThrough(err)) hostRef.current.onUnanswered?.()
       return
     }
     inFlight.current = false

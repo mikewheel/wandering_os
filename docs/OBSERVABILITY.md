@@ -52,6 +52,8 @@ Lambda logs and the access log are kept for 30 days, and Flink logs for 14.
 
 The archiver, graph-writer, responder and live-publisher also log `batch` before they work on a Kafka batch, and the first three log `record failed` before they rethrow. [Following one event](#following-one-event) lists their fields.
 
+The first request to Kafka in each container of `produce`, `graph-writer` and `dependencies` also logs a `TimeoutNegativeWarning`, which Lambda tags `ERROR`. It is harmless: kafkajs sets a timer with a negative delay, and Node runs it after 1 ms.
+
 ```bash
 # Follow one component (AWS CLI v2)
 GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosGraphStack-GraphWriterLogs \

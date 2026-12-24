@@ -112,8 +112,29 @@ final class ScreenHost {
     /// Whether the back button and a swipe leave the screen in front.
     var hasWayBack: Bool { screenDepth > 1 && navigationItems.last?.hidesBackButton == false }
 
+    /// Whether the tabs at the bottom can be tapped.
+    var hasTabBar: Bool {
+        guard let window else { return false }
+        return views(UITabBar.self).contains { bar in
+            !bar.isHidden && bar.alpha > 0 && window.bounds.intersects(bar.convert(bar.bounds, to: window))
+        }
+    }
+
     /// Draws the screen at a text size of the phone's settings.
     func setTextSize(_ size: UIContentSizeCategory) { window?.traitOverrides.preferredContentSizeCategory = size }
+
+    /// Taps a tab at the bottom, the leftmost being 0.
+    func openTab(_ index: Int) async throws {
+        func search(_ controller: UIViewController) -> UITabBarController? {
+            (controller as? UITabBarController) ?? controller.children.lazy.compactMap(search).first
+        }
+        let tabs = try XCTUnwrap(window?.rootViewController.flatMap(search), "no tabs")
+        let controller = try XCTUnwrap(tabs.viewControllers?[index])
+        guard tabs.delegate?.tabBarController?(tabs, shouldSelect: controller) ?? true else { return }
+        tabs.selectedIndex = index
+        tabs.delegate?.tabBarController?(tabs, didSelect: controller)
+        await settle(1) { false }
+    }
 
     // MARK: What the screen says
 
@@ -176,6 +197,12 @@ final class ScreenHost {
     /// Whether the button at the end of the navigation bar is enabled, or nil
     /// when there is none.
     func isBarButtonEnabled(_ title: String) -> Bool? { barButtons.first { $0.title == title }?.isEnabled }
+
+    /// Whether any button at the end of the navigation bar is enabled.
+    var hasEnabledBarButton: Bool { barButtons.contains(where: \.isEnabled) }
+
+    /// Whether a question or a sheet lies on top of the screen.
+    var isAsking: Bool { presented != nil }
 
     /// What stands at the start of the navigation bars.
     var leadingBarItems: [UIBarButtonItem] {
