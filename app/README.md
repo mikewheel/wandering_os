@@ -531,8 +531,8 @@ Settings → Apple Watch workouts has two switches, both off until you turn them
 trip to that trip as a `workout` event. The second adds the workout's GPS route to the trip as location fixes. Turning a switch on shows the
 Health permission sheet. [WorkoutImporter.swift](BasicEventProducer/Features/Workouts/WorkoutImporter.swift) imports when the app comes to the
 foreground, on "Import now", and when Health reports a new workout, which can wake the app in the background once the phone is unlocked. Health
-hears back once the new workouts are stored, before the server is asked anything. The routes and the upload go on under background time of their
-own, because HealthKit stops waking an app that fails to answer three times.
+hears back once the new workouts are stored, before the server is asked anything and also while an earlier import still reads routes. The routes
+and the upload go on under background time of their own, because HealthKit stops waking an app that fails to answer three times.
 
 | Step | Rule | Type |
 | --- | --- | --- |
@@ -546,9 +546,9 @@ own, because HealthKit stops waking an app that fails to answer three times.
   minutes. While [privacy zones may be missing on the phone](#zones-the-phone-cannot-read), no route is read and none is given up, however
   long that takes, and the status line says so. The first import after the zones are back reads them.
 - Before an import reads routes, it asks the server whether the owner deleted their workouts on the website
-  ([EventStateService](#an-event-edited-or-deleted-on-the-website)), about all of them at once and once about each. A workout deleted there, by
-  itself or with its trip, drops its route. Without an answer the route waits, however long, and Settings says so. A workout that was never
-  sent needs no question.
+  ([EventStateService](#an-event-edited-or-deleted-on-the-website)), once about each and four at a time. After four questions without an answer
+  it asks no more. A workout deleted there, by itself or with its trip, drops its route. Without an answer the route waits, however long, and
+  Settings says so. A workout that was never sent needs no question.
 - The pause rule reads the trip's record and its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before
   trip records kept them (`TripRecord.endedPauses`). Before such markers leave the phone, `EventStore` adds the ended pauses they mark to the
   trip's record. A pause marker without a resume marker is the pause in progress, which the record holds already. A build without the workout
@@ -560,8 +560,9 @@ own, because HealthKit stops waking an app that fails to answer three times.
 - A workout can be edited, moved and deleted like a note, here and on the website. An edit can give it a place of its own. Reading the workout
   again from Health leaves the event as it is, and its route keeps the times and positions the watch recorded.
 - "Delete everywhere" on a workout, and deleting one that was never sent, drop its route at once if it is still to come. "Clear sent" and
-  "Remove from this phone" leave the workout on the published page, and its route still joins it there. A route already read stays when its
-  workout is deleted, here or on the website. Deleting its session in the Outbox takes it off the trip's line.
+  "Remove from this phone" leave the workout on the published page, and its route still joins it there. A workout that left the phone before the
+  server received it is on no page, so the server's answer drops its route. A route already read stays when its workout is deleted, here or on
+  the website. Deleting its session in the Outbox takes it off the trip's line.
 - A workout whose trip is [marked deleted](#a-trip-marked-deleted) counts as outside a trip, and stays out if a deletion that waited is
   discarded or refused later. Once the server has deleted a trip, the routes still to come to it are dropped. While the deletion waits on
   the phone they wait too, however long, because the trip can come back.
