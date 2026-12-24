@@ -96,6 +96,40 @@ final class OutboxFeedTests: XCTestCase {
         XCTAssertEqual(feed.readings, 1)
     }
 
+    func testEveryRemovalReachesTheListWhileAnotherTabIsInFront() throws {
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        let deleted = fixture.attempted(.note, text: "Deleted everywhere")
+        let cleared = fixture.attempted(.note, text: "Cleared")
+        _ = fixture.attempted(.note, text: "Of the deleted trip")
+        fixture.trips.endTrip()
+        let feed = OutboxFeed()
+        feed.follow(store, isOnScreen: true)
+        feed.follow(store, isOnScreen: false)
+
+        store.deleteEverywhere([deleted])
+        XCTAssertEqual(texts(feed).compactMap(\.self), ["Of the deleted trip", "Cleared"])
+        store.delete([cleared])
+        XCTAssertEqual(texts(feed).compactMap(\.self), ["Of the deleted trip"])
+
+        store.removeTrip(deletedBy: try XCTUnwrap(store.deleteTrip(trip.id)))
+        store.save()
+        XCTAssertEqual(texts(feed).compactMap(\.self), [])
+    }
+
+    /// A route adds up to 300 fixes, all in one save.
+    func testTheFixesOfAWorkoutRouteAreReadTogether() async throws {
+        let feed = OutboxFeed(shortestRest: .milliseconds(100))
+        feed.follow(store, isOnScreen: true)
+        try await Task.sleep(for: .seconds(1))
+        store.savingOnce {
+            for second in 1...300 {
+                store.create(type: .locationStream, createdAt: Date(timeIntervalSinceNow: Double(second - 400)))
+            }
+        }
+        XCTAssertEqual(feed.readings, 2)
+        XCTAssertEqual(feed.listing?.pendingCount, 300)
+    }
+
     func testATripMarkedDeletedMovesItsRows() throws {
         let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
         store.create(type: .note, text: "Tea house")
