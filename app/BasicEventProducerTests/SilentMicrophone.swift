@@ -51,10 +51,11 @@ final class RecorderSpy: AVAudioRecorder, @unchecked Sendable {
 
     override func record() -> Bool { record(forDuration: .infinity) }
 
+    /// Makes its file, as the phone's recorder does. That fails without the folder.
     override func record(forDuration duration: TimeInterval) -> Bool {
         requestedDuration = duration
-        isRunning = starts
-        return starts
+        isRunning = FileManager.default.createFile(atPath: url.path, contents: nil) && starts
+        return isRunning
     }
 
     override func stop() {

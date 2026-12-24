@@ -16,6 +16,7 @@ struct AudioCaptureView: View {
 
     @State private var recorder: AudioRecorder
     @State private var isOpen = false
+    @State private var isStarting = false
     @State private var caption = ""
     @State private var includeLocation = true
     @State private var transcript = ""
@@ -104,15 +105,13 @@ struct AudioCaptureView: View {
             }
         }
         // The screen closes once the memo is sent, and a recording begun
-        // meanwhile would be lost with it.
+        // meanwhile would go on unseen.
         .disabled(isSending)
         .navigationTitle("Audio")
         .navigationBarTitleDisplayMode(.inline)
-        // A recording can end with its screen, so it is stopped first. A memo
-        // that is on its way out would be offered again on the next visit. A tap
-        // on the Capture tab would close the screen as well.
-        .navigationBarBackButtonHidden(recorder.isRecording || isSending)
-        .toolbarVisibility(recorder.isRecording || isSending ? .hidden : .automatic, for: .tabBar)
+        // A tap on the Capture tab closes the screen as the back button does.
+        .navigationBarBackButtonHidden(isBusy)
+        .toolbarVisibility(isBusy ? .hidden : .automatic, for: .tabBar)
         // Another tab in between is no new visit.
         .onAppear {
             if !isOpen { recorder.restore() }
@@ -123,10 +122,14 @@ struct AudioCaptureView: View {
                 Button(action: { Task { await send() } }) {
                     if isSending { ProgressView() } else { Text("Send") }
                 }
-                .disabled(recorder.recordedURL == nil || recorder.isRecording || isSending)
+                .disabled(recorder.recordedURL == nil || isBusy)
             }
         }
     }
+
+    /// The screen has to stay. Without it a recording would go on unseen, and a
+    /// memo on its way out would be offered again on the next visit.
+    private var isBusy: Bool { isStarting || recorder.isRecording || isSending }
 
     private func toggleRecording() async {
         if recorder.isRecording {
@@ -139,6 +142,8 @@ struct AudioCaptureView: View {
     }
 
     private func record() async {
+        isStarting = true
+        defer { isStarting = false }
         await recorder.start(at: includeLocation ? CaptureGeotagger.placeInHand(location: location, engine: engine,
                                                                                 zones: zoneStore) : nil)
         if recorder.isRecording { transcript = "" }

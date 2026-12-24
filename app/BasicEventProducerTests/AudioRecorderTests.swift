@@ -231,6 +231,25 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertEqual(silence.recorders.count, 1)
     }
 
+    /// The Capture tab can keep the recorder of a closed screen, and a recording
+    /// that starts after the owner left would go on unseen.
+    func testTheWaysOutCloseWithTheTapOnRecord() async throws {
+        var slow = silence.microphone
+        slow.isAllowed = { try? await Task.sleep(for: .seconds(2)); return true }
+        recorder = AudioRecorder(microphone: slow, memos: memos)
+        let host = try await open()
+        defer { host.close() }
+        try await host.press(row: recordButton)
+        await host.settle(1.5) { !host.hasWayBack && !host.hasTabBar }
+        XCTAssertFalse(recorder.isRecording, "it has not started yet")
+        XCTAssertFalse(host.hasWayBack)
+        XCTAssertFalse(host.hasTabBar)
+        await host.settle(10) { recorder.isRecording }
+        recorder.stop()
+        await host.settle(10) { host.hasWayBack && host.hasTabBar }
+        XCTAssertTrue(host.hasWayBack)
+    }
+
     /// A call can end the recording just before the owner reaches for Stop,
     /// and that button says "Record" by then.
     func testANewRecordingAsksBeforeItReplacesTheLast() async throws {
