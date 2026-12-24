@@ -56,8 +56,9 @@ struct BasicEventProducerApp: App {
         producer.onDelivered = { [weak inbox] in
             inbox?.pollSoon()
         }
+        let eventState = EventStateService(store: store, client: EventStateClient(settings: settings), tripState: tripState)
         let workouts = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
-                                       source: HealthKitWorkoutSource(), zones: zones)
+                                       source: HealthKitWorkoutSource(), zones: zones, eventState: eventState)
 
         self.container = container
         self.connectivity = connectivity
@@ -71,8 +72,7 @@ struct BasicEventProducerApp: App {
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
         _tripState = State(initialValue: tripState)
-        _eventState = State(initialValue: EventStateService(store: store, client: EventStateClient(settings: settings),
-                                                            tripState: tripState))
+        _eventState = State(initialValue: eventState)
         _workouts = State(initialValue: workouts)
 
         appDelegate.onLaunch = {

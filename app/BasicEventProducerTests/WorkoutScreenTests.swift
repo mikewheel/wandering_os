@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 import XCTest
 @testable import BasicEventProducer
@@ -59,6 +60,26 @@ final class WorkoutScreenTests: XCTestCase {
         XCTAssertEqual(host.pickedTime, moved)
         let hasAPlace = await host.says("35.0116")
         XCTAssertTrue(hasAPlace)
+    }
+
+    func testTheWorkoutStatusSaysThatItsRouteWaitsForTheServer() async throws {
+        let workout = try XCTUnwrap(workout)
+        host.health.routes[ride.uuid] = [CLLocation(coordinate: .init(latitude: 35, longitude: 135), altitude: 30,
+                                                    horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: ride.start + 60)]
+        await host.workouts.setRoutesEnabled(true)   // the server does not answer
+
+        try await host.show(NavigationStack { List { WorkoutSettingsSection() } })
+        let isToCome = await host.says("1 route still to come")
+        XCTAssertTrue(isToCome)
+        var saysWhy: Bool { host.spoken.contains { $0.label.contains(WorkoutSettingsSection.unansweredNotice) } }
+        XCTAssertTrue(saysWhy)
+
+        host.events.answers = [.success(.found(OwnerEvent(eventId: workout.wireID, text: workout.text,
+                                                          createdAt: workout.createdAt, place: .nowhere, deleted: false)))]
+        try await host.press(row: IndexPath(item: 2, section: 0))   // Import now
+        let isRead = await host.says("Added 1 route point")
+        XCTAssertTrue(isRead)
+        XCTAssertFalse(saysWhy)
     }
 
     func testItCanBeDeletedEverywhere() async throws {

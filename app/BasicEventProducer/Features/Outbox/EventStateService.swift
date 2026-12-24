@@ -5,7 +5,8 @@ import Observation
 /// the website, and applies it to the copy on the phone. The event's screen
 /// asks when it opens, and again when the server accepts an edit of the event
 /// while the screen is open, because an edit made on the website meanwhile can
-/// be the newer one.
+/// be the newer one. `WorkoutImporter` asks about a workout before it reads
+/// the workout's route.
 ///
 /// - **Edited or moved:** the event takes the server's text, time and place,
 ///   with the edits still on their way on top (`EventStore.serverAnswered`).
@@ -43,6 +44,30 @@ final class EventStateService {
         }
         checks[id] = check
         return await check.value
+    }
+
+    /// Whether an event made on this phone was deleted since, alone or with its
+    /// trip. Nil when the answer could not be had. An event never sent is on
+    /// this phone only, so nothing is asked about it. A sent one takes the
+    /// answer, as on its screen (`check`). One whose upload is unconfirmed, or
+    /// that has left the phone, is asked about by its id alone.
+    func wasDeleted(_ id: UUID, ofTrip tripId: UUID) async -> Bool? {
+        if let event = store.event(withId: id) {
+            guard event.mayHaveReachedServer else { return false }
+            if event.status == .sent {
+                // An event removed during the question did not take the answer.
+                guard await check(event), event.isStored else { return nil }
+                return event.deletedOnWebsite || store.trips.deletedMark(of: tripId) == .confirmed
+            }
+        }
+        switch try? await client.state(of: id) {
+        case .found(let answer)?: return answer.deleted
+        case .unknown?: return false
+        case .tripDeleted?:
+            tripState.tripDeleted(tripId)
+            return true
+        case nil: return nil
+        }
     }
 
     private func ask(about event: Event) async -> Bool {

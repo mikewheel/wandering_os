@@ -22,15 +22,17 @@ import Observation
 ///   route is read. The first look for it after 24 hours is the last.
 ///   Turning either switch off drops the routes still to come.
 ///   Routes are read while their own switch is on, and only for workouts
-///   still on the phone and not deleted (`canTakeRoute`). `WorkoutRoutePlan`
-///   picks the points, with the privacy zones as they are at that moment.
-///   While zones may be missing on the phone no route is read, and none is
-///   given up.
+///   still on the phone and not deleted (`canTakeRoute`). The server is asked
+///   before each read whether the owner deleted the workout on the website.
+///   `WorkoutRoutePlan` picks the points, with the privacy zones as they are
+///   at that moment. While zones may be missing on the phone, or the server
+///   does not answer, no route is read, and none is given up.
 /// - An import runs when the app becomes active, on "Import now", and when
 ///   Health reports a new workout, which can wake the app in the background.
-///   Health hears back once the new workouts are stored, and the routes and
-///   the sends go on under background time of their own: HealthKit stops
-///   waking an app that fails to answer three times.
+///   Health hears back once the new workouts are stored, and the questions
+///   to the server, the routes and the sends go on under background time of
+///   their own: HealthKit stops waking an app that fails to answer three
+///   times.
 /// - Imports read and store one at a time, in the order they were asked
 ///   for, and each then sends what it stored.
 @MainActor
@@ -43,8 +45,10 @@ final class WorkoutImporter {
     private(set) var lastImportAt: Date?
     /// What the last import did, or why it failed.
     private(set) var lastSummary: String?
-    /// Routes the last import left to come.
+    /// Routes the last import left to come, and those among them whose
+    /// workouts the server gave no answer about.
     private var routesWaiting = 0
+    private var routesUnanswered = 0
 
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let trips: TripManager
@@ -52,19 +56,21 @@ final class WorkoutImporter {
     @ObservationIgnored private let producer: EventProducer
     @ObservationIgnored private let source: any WorkoutSource
     @ObservationIgnored private let zones: PrivacyZoneStore
+    @ObservationIgnored private let eventState: EventStateService
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var lastImport: Import?
 
     init(settings: AppSettings, trips: TripManager, store: EventStore, producer: EventProducer,
-         source: any WorkoutSource, zones: PrivacyZoneStore, defaults: UserDefaults = .standard,
-         now: @escaping () -> Date = Date.init) {
+         source: any WorkoutSource, zones: PrivacyZoneStore, eventState: EventStateService,
+         defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.settings = settings
         self.trips = trips
         self.store = store
         self.producer = producer
         self.source = source
         self.zones = zones
+        self.eventState = eventState
         self.defaults = defaults
         self.now = now
     }
@@ -75,6 +81,10 @@ final class WorkoutImporter {
     /// Whether a route is still to come that no import reads for now, because
     /// privacy zones may be missing on the phone.
     var routesWaitForZones: Bool { settings.importWorkoutRoutes && routesWaiting > 0 && !zones.areKnown }
+
+    /// Whether the last import left a route to come because the server could
+    /// not be asked about its workout.
+    var routesWaitForServer: Bool { settings.importWorkoutRoutes && routesUnanswered > 0 }
 
     // MARK: The switches
 
@@ -275,6 +285,7 @@ final class WorkoutImporter {
                 .filter { !trips.isDeleted($0.tripId) }.count
         }
         routesWaiting = result.routesWaiting
+        routesUnanswered = result.routesUnanswered
         lastImportAt = now()
         lastSummary = result.summary
         return Stored(workoutIds: workouts.ids, hasFixes: !fixes.isEmpty)
@@ -334,13 +345,28 @@ final class WorkoutImporter {
     // MARK: Routes
 
     /// Reads the routes still to come, stores the points kept and returns
-    /// them. A route that is missing, or whose read fails, keeps waiting, and
+    /// them. The server is asked first which of the workouts were deleted, and
+    /// the route of a workout it gives no answer about waits for the next
+    /// import. A route that is missing, or whose read fails, keeps waiting, and
     /// is given up by the first look more than 24 hours after its workout was
     /// listed. Health locked or out of reach fails every read, so it ends the
     /// reads, and the routes left wait for the next import.
     private func importRoutes(into result: inout WorkoutImportResult) async -> [Event] {
+        let waiting = WorkoutRouteBacklog.load(from: defaults).entries.filter(canTakeRoute)
+        // All at once, so that a server that does not answer costs the time of one question.
+        let questions = waiting.map { entry in
+            Task { await eventState.wasDeleted(entry.eventId, ofTrip: entry.tripId) }
+        }
         var fixes: [Event] = []
-        for entry in WorkoutRouteBacklog.load(from: defaults).entries where canTakeRoute(of: entry) {
+        for (entry, question) in zip(waiting, questions) {
+            let wasDeleted = await question.value
+            if wasDeleted == true { updateBacklog { $0.remove(entry.sample.uuid) } }
+            // The owner can turn routes off, or delete the workout or its trip, during the question.
+            guard canTakeRoute(of: entry) else { continue }
+            guard wasDeleted != nil else {
+                result.routesUnanswered += 1
+                continue
+            }
             let route: [CLLocation]?
             do {
                 route = try await source.route(ofWorkout: entry.sample.uuid)
@@ -350,7 +376,7 @@ final class WorkoutImporter {
                 if error is WorkoutSourceError { break }
                 route = nil
             }
-            // The owner can turn routes off, or delete the workout or its trip, during the read.
+            // The same can happen during the read.
             guard canTakeRoute(of: entry) else { continue }
             if let route {
                 fixes += save(route, of: entry)
@@ -371,7 +397,7 @@ final class WorkoutImporter {
     /// stays listed, since that trip can come back.
     private func canTakeRoute(of entry: WorkoutRouteBacklog.Entry) -> Bool {
         let workout = entry.sample.uuid
-        let event = store.event(withId: WorkoutIdentity.eventId(forWorkout: workout))
+        let event = store.event(withId: entry.eventId)
         if event?.deletedOnWebsite ?? true || trips.deletedMark(of: entry.tripId) == .confirmed {
             updateBacklog { $0.remove(workout) }
         }
@@ -449,8 +475,10 @@ final class WorkoutImporter {
 struct WorkoutImportResult: Equatable {
     var added = 0
     var routePoints = 0
-    /// Routes still to come, counted while routes are imported.
+    /// Routes still to come, counted while routes are imported, and those
+    /// among them whose workouts the server gave no answer about.
     var routesWaiting = 0
+    var routesUnanswered = 0
     var routeError: String?
     var skipped: [WorkoutImportPlan.SkipReason: Int] = [:]
 

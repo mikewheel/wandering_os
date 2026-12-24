@@ -83,6 +83,12 @@ final class WorkoutImporterTests: XCTestCase {
     private var now = Date(timeIntervalSince1970: 100_000)
     /// Envelopes of every request the server has answered, in order.
     private var requests: [[String: Any]] = []
+    /// While true the server takes a request, and its answer is lost on the way back.
+    private var losesAnswers = false
+    /// Answers questions about events: the server has each one as it was sent.
+    private var website: FakeEventServer!
+    /// The events the owner has deleted on the website.
+    private var deletedOnWebsite: Set<UUID> = []
     /// While false the server holds its answers, as on a slow network, until `releaseAnswers()`.
     private var serverAnswers = true
     private var heldAnswers: [CheckedContinuation<Void, Never>] = []
@@ -104,6 +110,8 @@ final class WorkoutImporterTests: XCTestCase {
                                  transport: { [unowned self] _, body, _ in try await answer(body) },
                                  now: { [unowned self] in now })
         producer.keepAwake = { [unowned self] in backgroundWork.append(($0, $1)) }
+        website = FakeEventServer()
+        website.otherwise = { [unowned self] in try serverState(of: $0) }
         makeImporter()
     }
 
@@ -113,9 +121,12 @@ final class WorkoutImporterTests: XCTestCase {
             guard let serverZones else { throw URLError(.notConnectedToInternet) }
             return (Data(serverZones.utf8), HTTPURLResponse.stub(200))
         })
+        let tripState = TripStateService(trips: trips, store: store, client: FakeTripServer(),
+                                         tracking: FakeTripTracking(), producer: producer, defaults: fixture.defaults)
         importer = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
-                                   source: source, zones: zones, defaults: fixture.defaults,
-                                   now: { [unowned self] in now })
+                                   source: source, zones: zones,
+                                   eventState: EventStateService(store: store, client: website, tripState: tripState),
+                                   defaults: fixture.defaults, now: { [unowned self] in now })
     }
 
     override func tearDown() async throws {
@@ -143,7 +154,19 @@ final class WorkoutImporterTests: XCTestCase {
         let json = try XCTUnwrap(parts.dropFirst().first?.components(separatedBy: "\r\n").first)
         let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
         requests += try (object as? [[String: Any]]) ?? [XCTUnwrap(object as? [String: Any])]
+        if losesAnswers { throw URLError(.networkConnectionLost) }
         return (Data("{}".utf8), HTTPURLResponse.stub(202))
+    }
+
+    /// What `GET /v1/events/{eventId}` says about an event.
+    private func serverState(of id: UUID) throws -> EventServerState {
+        guard let sent = requests.first(where: { $0["eventId"] as? String == id.uuidString.lowercased() }) else {
+            return .unknown
+        }
+        let isDeleted = deletedOnWebsite.contains(id)
+        return .found(OwnerEvent(eventId: id.uuidString.lowercased(), text: isDeleted ? nil : sent["text"] as? String,
+                                 createdAt: try XCTUnwrap(Formatters.iso8601.date(from: sent["createdAt"] as? String ?? "")),
+                                 place: .nowhere, deleted: isDeleted))
     }
 
     private func workout(startingAgo age: TimeInterval, lasting duration: TimeInterval = 1_500,
@@ -710,6 +733,22 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(hadHeardBack, true)
         XCTAssertEqual(routeFixes(of: run).map(\.status), Array(repeating: .sent, count: 5))
         XCTAssertFalse(importer.isImporting)
+    }
+
+    func testHealthHearsBackBeforeTheServerIsAskedAboutAWaitingRoute() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        await importWithRoutes([workout(startingAgo: 3_600)])
+        var hasHeardBack = false, hadHeardBack: Bool?
+        website.beforeAnswer = {
+            let end = Date() + 5
+            while !hasHeardBack, Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+            hadHeardBack = hasHeardBack
+        }
+
+        await source.workoutSaved()
+        hasHeardBack = true
+        for task in backgroundWork { await task.work.value }
+        XCTAssertEqual(hadHeardBack, true)
     }
 
     func testObservingRunsWhileTheSwitchIsOn() async {
@@ -1347,15 +1386,118 @@ final class WorkoutImporterTests: XCTestCase {
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
         let event = try XCTUnwrap(workoutEvents.first)
-        store.serverAnswered(OwnerEvent(eventId: event.wireID, text: event.text, createdAt: event.createdAt, place: .nowhere,
-                                        deleted: true), about: event)
+        // Nothing tells the phone before it asks.
+        deletedOnWebsite = [event.id]
 
         source.routes[run.uuid] = route(of: run)
         await importer.importNew()
 
         XCTAssertEqual(source.routeReads, [run.uuid], "once, before the workout was deleted")
         XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertTrue(event.deletedOnWebsite)
         XCTAssertEqual(importer.lastSummary, "No workouts found")
+        XCTAssertEqual(WorkoutRouteBacklog.load(from: fixture.defaults), WorkoutRouteBacklog())
+    }
+
+    func testAWorkoutWhoseSendHadNoAnswerCanHaveBeenDeletedOnTheWebsite() async throws {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        queue([run])
+        losesAnswers = true
+        await importer.setEnabled(true)
+        let event = try XCTUnwrap(workoutEvents.first)
+        XCTAssertEqual(event.status, .failed)
+        deletedOnWebsite = [event.id]
+
+        await importer.setRoutesEnabled(true)
+
+        XCTAssertEqual(website.asked, [event.id])
+        XCTAssertTrue(source.routeReads.isEmpty)
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+    }
+
+    func testAWorkoutNeverSentCannotHaveBeenDeletedOnTheWebsite() async {
+        settings.autoSend = false
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+
+        await importWithRoutes([run])
+
+        XCTAssertTrue(website.asked.isEmpty)
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+    }
+
+    func testTheAnswerAboutAWorkoutTellsThatItsTripWasDeleted() async {
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+
+        website.answers = [.success(.tripDeleted)]
+        source.routes[run.uuid] = route(of: run)
+        await importer.importNew()
+
+        XCTAssertEqual(trips.deletedMark(of: trip.id), .confirmed)
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertEqual(WorkoutRouteBacklog.load(from: fixture.defaults), WorkoutRouteBacklog())
+    }
+
+    func testARouteWaitsPast24HoursUntilTheServerAnswersAboutItsWorkout() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        XCTAssertFalse(importer.routesWaitForServer)
+
+        now += WorkoutRouteBacklog.patience + 1
+        source.routes[run.uuid] = route(of: run)
+        for error in [URLError(.notConnectedToInternet), EventStateError.http(500), EventStateError.notConfigured] as [Error] {
+            website.answers = [.failure(error)]
+            await importer.importNew()
+            XCTAssertEqual(source.routeReads, [run.uuid], "\(error)")
+            XCTAssertEqual(importer.lastSummary, "No new workouts · 1 route still to come", "\(error)")
+            XCTAssertTrue(importer.routesWaitForServer, "\(error)")
+        }
+
+        await importer.importNew()
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+        XCTAssertFalse(importer.routesWaitForServer)
+    }
+
+    func testEachWorkoutIsAskedAboutOnceInAnImportAndAllAtOnce() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let first = workout(startingAgo: 3_600), second = workout(startingAgo: 3_000)
+        queue([first, second])
+        await importer.setEnabled(true)
+        source.routes[first.uuid] = route(of: first, points: 30)
+        source.routes[second.uuid] = route(of: second, points: 30)
+        var askedBeforeTheFirstAnswer = 0
+        website.beforeAnswer = { [unowned self] in
+            let end = Date() + 5
+            while website.asked.count < 2, Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+            askedBeforeTheFirstAnswer = website.asked.count
+        }
+
+        await importer.setRoutesEnabled(true)
+
+        XCTAssertEqual(askedBeforeTheFirstAnswer, 2)
+        XCTAssertEqual(Set(website.asked), Set([first, second].map { WorkoutIdentity.eventId(forWorkout: $0.uuid) }))
+        XCTAssertEqual(website.asked.count, 2)
+        XCTAssertFalse(routeFixes(of: first).isEmpty)
+        XCTAssertFalse(routeFixes(of: second).isEmpty)
+    }
+
+    func testRoutesTurnedOffWhileTheServerIsAskedStayInHealth() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        source.routes[run.uuid] = route(of: run)
+        website.beforeAnswer = { [unowned self] in await importer.setRoutesEnabled(false) }
+
+        await importer.importNew()
+
+        XCTAssertEqual(source.routeReads, [run.uuid], "not read again")
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
     }
 
     // MARK: The phone's own fixes

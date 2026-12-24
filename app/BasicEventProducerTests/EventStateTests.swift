@@ -531,13 +531,90 @@ final class EventStateServiceTests: XCTestCase {
         await check(inTrip)
         XCTAssertEqual(Copy(inTrip), before, "an event of a deleted trip keeps what the phone has")
     }
+
+    // MARK: Whether an event was deleted
+
+    func testItTellsWhetherASentEventWasDeletedAndTheEventTakesTheAnswer() async {
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        let note = sentNote()
+        server.answers = [answer(note, text: "Noodles"), answer(note, text: nil, place: .nowhere, deleted: true)]
+        var wasDeleted = await service.wasDeleted(note.id, ofTrip: trip.id)
+        XCTAssertEqual(wasDeleted, false)
+        XCTAssertEqual(note.text, "Noodles")
+
+        wasDeleted = await service.wasDeleted(note.id, ofTrip: trip.id)
+        XCTAssertEqual(wasDeleted, true)
+        XCTAssertTrue(note.deletedOnWebsite)
+        XCTAssertEqual(server.asked, [note.id, note.id])
+    }
+
+    func testAnEventNeverSentCannotHaveBeenDeleted() async {
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        let wasDeleted = await service.wasDeleted(store.create(type: .note, text: "Lunch").id, ofTrip: trip.id)
+        XCTAssertEqual(wasDeleted, false)
+        XCTAssertTrue(server.asked.isEmpty)
+    }
+
+    /// One whose upload has no answer, and one that has left the phone.
+    func testAnEventTheServerMayHaveIsAskedAboutByItsId() async {
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        let unconfirmed = fixture.attempted(.note, text: "Lunch", status: .failed)
+        let sent = sentNote("Dinner")
+        let removed = (id: sent.id, deleted: answer(sent, deleted: true), kept: answer(sent))
+        store.delete(sent)
+        for (id, reply, expected) in [
+            (unconfirmed.id, answer(unconfirmed), false), (unconfirmed.id, answer(unconfirmed, deleted: true), true),
+            (unconfirmed.id, .success(.unknown), false), (removed.id, removed.kept, false),
+            (removed.id, removed.deleted, true), (removed.id, .success(.unknown), false),
+        ] as [(UUID, Result<EventServerState, Error>, Bool)] {
+            server.answers = [reply]
+            let wasDeleted = await service.wasDeleted(id, ofTrip: trip.id)
+            XCTAssertEqual(wasDeleted, expected, "\(reply)")
+            XCTAssertEqual(server.asked.last, id)
+        }
+        XCTAssertEqual(server.asked.count, 6)
+        XCTAssertEqual(unconfirmed.text, "Lunch")
+    }
+
+    func testAnEventIsDeletedWithItsTrip() async {
+        for isOnThePhone in [true, false] {
+            let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
+            let note = sentNote()
+            let id = note.id
+            if !isOnThePhone { store.delete(note) }
+            server.answers = [.success(.tripDeleted)]
+            let wasDeleted = await service.wasDeleted(id, ofTrip: trip.id)
+            XCTAssertEqual(wasDeleted, true)
+            XCTAssertEqual(trips.deletedMark(of: trip.id), .confirmed)
+        }
+    }
+
+    func testWithoutAnAnswerNothingIsKnown() async {
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        let note = sentNote(), removed = sentNote()
+        let ids = [note.id, removed.id]
+        store.delete(removed)
+        for id in ids {
+            for error in [URLError(.notConnectedToInternet), EventStateError.http(500), EventStateError.notConfigured] as [Error] {
+                server.answers = [.failure(error)]
+                let wasDeleted = await service.wasDeleted(id, ofTrip: trip.id)
+                XCTAssertNil(wasDeleted, "\(error)")
+            }
+        }
+        server.answers = [answer(note, deleted: true)]
+        server.beforeAnswer = { [store] in store.delete(note) }
+        let wasDeleted = await service.wasDeleted(ids[0], ofTrip: trip.id)
+        XCTAssertNil(wasDeleted, "it left the phone during the question, and the answer was not read")
+    }
 }
 
 /// Answers `EventStateFetching` in turn, and records what it was asked.
 @MainActor
 final class FakeEventServer: EventStateFetching {
-    /// The next answers. Without one the request gets a network error.
+    /// The next answers.
     var answers: [Result<EventServerState, Error>] = []
+    /// Answers once those have run out. Without it the request gets a network error.
+    var otherwise: ((UUID) throws -> EventServerState)?
     private(set) var asked: [UUID] = []
     /// Runs before the next answer, then clears.
     var beforeAnswer: (() async -> Void)?
@@ -546,8 +623,10 @@ final class FakeEventServer: EventStateFetching {
         asked.append(eventId)
         let hook = beforeAnswer
         beforeAnswer = nil
-        let answer = answers.isEmpty ? .failure(URLError(.notConnectedToInternet)) : answers.removeFirst()
+        let answer = answers.isEmpty ? nil : answers.removeFirst()
         await hook?()
-        return try answer.get()
+        if let answer { return try answer.get() }
+        guard let otherwise else { throw URLError(.notConnectedToInternet) }
+        return try otherwise(eventId)
     }
 }

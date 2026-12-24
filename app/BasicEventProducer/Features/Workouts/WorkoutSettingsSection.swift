@@ -2,10 +2,15 @@ import SwiftUI
 
 /// The Settings section for Apple Watch workouts: the switch for workouts,
 /// the one for their routes, "Import now", what the last import did, and why
-/// routes wait while privacy zones may be missing on the phone.
+/// routes wait while privacy zones may be missing on the phone or the server
+/// does not answer.
 struct WorkoutSettingsSection: View {
     @Environment(AppSettings.self) private var settings
     @Environment(WorkoutImporter.self) private var workouts
+
+    /// Shown while routes wait because the server could not be asked about their workouts.
+    static let unansweredNotice =
+        "Could not check for workouts deleted on the website. Routes wait until the server answers."
 
     var body: some View {
         Section {
@@ -40,6 +45,9 @@ struct WorkoutSettingsSection: View {
                     Text(summary)
                     if workouts.routesWaitForZones {
                         Text(ZoneFilter.incompleteNotice)
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if workouts.routesWaitForServer {
+                        Text(Self.unansweredNotice)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if let at = workouts.lastImportAt {

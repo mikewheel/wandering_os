@@ -202,7 +202,7 @@ an edit is unsent the event stores the server's values beside its own, and
 
 [EventStateService.swift](BasicEventProducer/Features/Outbox/EventStateService.swift) asks `GET …/v1/events/<eventId>` when an event's screen
 opens, and again when the server accepts an edit of the event while the screen is open. It asks about sent events whose type can be edited,
-moved or deleted, unless their trip is marked deleted.
+moved or deleted, unless their trip is marked deleted. The [workout import](#apple-watch-workouts) asks about a workout before it reads its route.
 
 | Answer | On the phone |
 | --- | --- |
@@ -210,7 +210,7 @@ moved or deleted, unless their trip is marked deleted.
 | 200 with `deleted: true` | The event is marked for good, and its row and its screen say that it was deleted on the website. It takes no more edits and stays as it is when a waiting edit of it is discarded. Delete removes the copy on the phone without sending anything. The reply to a deleted question leaves [the Inbox](#the-inbox) |
 | 410 | The event's trip is [marked deleted](#a-trip-marked-deleted), as after a 410 about the trip |
 | 404 or 409 | Nothing. The server has not stored the event yet |
-| Any other answer, one without the event's time, or no network | Nothing. The screen says that it could not check for changes |
+| Any other answer, one without the event's time, or no network | Nothing. The event's screen, or the status of the workout import, says that it could not check for changes |
 
 An answer can be from before an edit that the server accepted while the question was on its way. The app drops such an answer and asks again.
 
@@ -415,7 +415,7 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | `POST <produce URL>`, multipart part `events` (JSON array), no file parts | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
-| `GET …/v1/events/<eventId>` | When the screen of a sent event opens, and when the server accepts an edit of the event while it is open | Learn whether the owner edited or deleted the event on the website |
+| `GET …/v1/events/<eventId>` | When the screen of a sent event opens, when the server accepts an edit of the event while it is open, and before the route of an Apple Watch workout is read | Learn whether the owner edited or deleted the event on the website |
 | `GET …/v1/trips/<tripId>` | On foreground, when a launch starts tracking again, when the network returns during tracking, when the Blog tab opens or refreshes, and when the Outbox or the Inbox opens, for each other trip it has no answer about yet | Learn whether the owner released, renamed or deleted the trip on the website |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
@@ -530,8 +530,8 @@ Settings → Apple Watch workouts has two switches, both off until you turn them
 trip to that trip as a `workout` event. The second adds the workout's GPS route to the trip as location fixes. Turning a switch on shows the
 Health permission sheet. [WorkoutImporter.swift](BasicEventProducer/Features/Workouts/WorkoutImporter.swift) imports when the app comes to the
 foreground, on "Import now", and when Health reports a new workout, which can wake the app in the background once the phone is unlocked. Health
-hears back once the new workouts are stored. The routes and the upload go on under background time of their own, because HealthKit stops waking an
-app that fails to answer three times.
+hears back once the new workouts are stored, before the server is asked anything. The routes and the upload go on under background time of their
+own, because HealthKit stops waking an app that fails to answer three times.
 
 | Step | Rule | Type |
 | --- | --- | --- |
@@ -544,6 +544,10 @@ app that fails to answer three times.
 - Route points follow the phone's zone rule as it stands at the import: a zone with a decoy drops them until the server has had it for two
   minutes. While [privacy zones may be missing on the phone](#zones-the-phone-cannot-read), no route is read and none is given up, however
   long that takes, and the status line says so. The first import after the zones are back reads them.
+- Before an import reads routes, it asks the server whether the owner deleted their workouts on the website
+  ([EventStateService](#an-event-edited-or-deleted-on-the-website)), about all of them at once and once about each. A workout deleted there, by
+  itself or with its trip, drops its route. Without an answer the route waits, however long, and Settings says so. A workout that was never
+  sent needs no question.
 - The pause rule reads the trip's record and its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before
   trip records kept them (`TripRecord.endedPauses`). Before such markers leave the phone, `EventStore` adds the ended pauses they mark to the
   trip's record. A pause marker without a resume marker is the pause in progress, which the record holds already. A build without the workout
@@ -666,7 +670,7 @@ ipconfig getifaddr en0         # the Mac's address
 Set the produce URL to `http://<address>:8080/produce`. The app derives `/uploads` from it, and the mock hands out links that point back at
 itself, stores PUT files under `./received_blobs/uploads/`, and answers 409 `upload_missing` to an event that names a file it never received
 ([tools/README.md](../tools/README.md#mock-server)). The mock handles uploads only: privacy-zone syncs and the checks of trips and events fail
-against it, and the phone keeps its zones, trips and events as they are.
+against it, and the phone keeps its zones, trips and events as they are. The route of a workout sent to the mock keeps waiting.
 
 ## Adding a new capture type
 

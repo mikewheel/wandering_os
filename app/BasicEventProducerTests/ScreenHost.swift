@@ -20,7 +20,7 @@ final class ScreenHost {
     /// What the watch has saved to Health.
     let health = FakeWorkoutSource()
     let server: Server
-    /// Says what the server has for the events whose screens open.
+    /// Says what the server has for an event.
     let events = FakeEventServer()
     private var window: UIWindow?
 
@@ -58,7 +58,8 @@ final class ScreenHost {
                                      tracking: engine, producer: producer, defaults: fixture.defaults)
         eventState = EventStateService(store: fixture.store, client: events, tripState: tripState)
         workouts = WorkoutImporter(settings: fixture.settings, trips: fixture.trips, store: fixture.store,
-                                   producer: producer, source: health, zones: zones, defaults: fixture.defaults)
+                                   producer: producer, source: health, zones: zones, eventState: eventState,
+                                   defaults: fixture.defaults)
         self.fixture = fixture
         self.server = server
         self.zones = zones

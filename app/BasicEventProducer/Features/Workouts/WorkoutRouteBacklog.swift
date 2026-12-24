@@ -14,6 +14,9 @@ struct WorkoutRouteBacklog: Codable, Equatable {
         /// The trip the workout joined.
         let tripId: UUID
         let addedAt: Date
+
+        /// The id of the workout's event.
+        var eventId: UUID { WorkoutIdentity.eventId(forWorkout: sample.uuid) }
     }
 
     /// Oldest first.
