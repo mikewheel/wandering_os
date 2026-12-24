@@ -159,16 +159,14 @@ async function storeRun(steps: RunStep[], state: TripState, ports: WriterPorts):
       const day = localDayOf(env.createdAt, env.tzOffsetMin, state.tz)
       includeEvent(run, tripId, env)
       fileUnderDay(run, tripId, env.eventId, day, env.tzOffsetMin ?? state.tz ?? null)
-      if (!gap) appendNode(run, tripId, node, last)
+      if (!gap) appendNode(run, node, last)
       anchorNode(run, tripId, node)
       fixes.push(step)
       days.add(day)
     }
-    if (gap) {
-      spliceNodes(run, fixes.map(({ node }) => node), gap)
-      const { firstEventId } = movedBy(fixes)
-      if (firstEventId !== undefined) takeFirst(run, tripId, firstEventId)
-    }
+    if (gap) spliceNodes(run, fixes.map(({ node }) => node), gap)
+    const { firstEventId } = movedBy(fixes)
+    if (firstEventId !== undefined) takeFirst(run, tripId, firstEventId)
     for (const day of days) placeDay(run, tripId, day)
     return fixes
   })

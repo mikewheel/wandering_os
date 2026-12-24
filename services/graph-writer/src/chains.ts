@@ -39,7 +39,8 @@ export interface TripPointers {
 /**
  * The pointers an event moves. It becomes the last event, and the last located
  * one, when it is at or after the present one by `(t, seq)`, and the first
- * event when it is before the present one.
+ * event when it is before the present one. In a trip without pointers it is
+ * both the first event and the last.
  *
  * The last event itself, sent again, does not move `lastEventId`, and is
  * spliced in like a late one, because its links can be missing. On a replay
@@ -86,13 +87,10 @@ export function movedPointers(pointers: TripPointers, node: ChainNode): TripPoin
 
 /**
  * Append an event at the end of its trip: `NEXT` from the last event, and
- * `TRACK` from the last located one when it has coordinates. A trip's only
- * event is its `FIRST`.
+ * `TRACK` from the last located one when it has coordinates.
  */
-export function appendNode(run: RunFn, tripId: string, node: ChainNode, last: TripPointers): void {
-  if (last.lastEventId === undefined) {
-    mergeFirst(run, tripId, node.eventId)
-  } else {
+export function appendNode(run: RunFn, node: ChainNode, last: TripPointers): void {
+  if (last.lastEventId !== undefined) {
     link(run, 'NEXT', { eventId: last.lastEventId, t: last.lastEventT! }, node)
   }
   if (node.geo && last.lastGeoEventId !== undefined) {
@@ -179,13 +177,9 @@ function dropEdges(run: RunFn, eventId: string): void {
   }
 }
 
-/** Point the trip's `FIRST` at the node. */
+/** Point the trip's `FIRST` at the node, and at no other event. */
 export function takeFirst(run: RunFn, tripId: string, eventId: string): void {
   void run(`MATCH (t:Trip {tripId:$tripId})-[f:FIRST]->(:Event) DELETE f`, { tripId })
-  mergeFirst(run, tripId, eventId)
-}
-
-function mergeFirst(run: RunFn, tripId: string, eventId: string): void {
   void run(
     `MATCH (t:Trip {tripId:$tripId}) MATCH (e:Event {eventId:$eventId})
      MERGE (t)-[:FIRST]->(e)`,
