@@ -10,14 +10,19 @@ import XCTest
 @MainActor
 final class AudioRecorderTests: XCTestCase {
     private var silence: Silence!
+    private var memos: UnsentMemos!
     private var recorder: AudioRecorder!
 
     override func setUp() async throws {
         silence = Silence()
-        recorder = AudioRecorder(microphone: silence.microphone)
+        memos = .temporary()
+        recorder = AudioRecorder(microphone: silence.microphone, memos: memos)
     }
 
-    override func tearDown() async throws { recorder = nil }
+    override func tearDown() async throws {
+        recorder = nil
+        try? FileManager.default.removeItem(at: memos.directory)
+    }
 
     /// Starts a recording that records nothing.
     private func record() async throws -> RecorderSpy {
@@ -167,8 +172,8 @@ final class AudioRecorderTests: XCTestCase {
     }
 
     /// Its clock runs on the main run loop, which keeps it.
-    func testTheClockStopsWithItsRecorder() async throws {
-        _ = try await record()
+    func testTheRecordingStopsWithItsScreen() async throws {
+        let spy = try await record()
         let clock = try XCTUnwrap(recorder.timer)
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertTrue(clock.isValid, "it runs as long as its recorder is there")
@@ -176,6 +181,7 @@ final class AudioRecorderTests: XCTestCase {
         recorder = nil
         try await wait { !clock.isValid }
         XCTAssertFalse(clock.isValid, "it goes on for as long as the app runs")
+        XCTAssertTrue(spy.isClosed, "the next visit could not offer it")
         XCTAssertFalse(silence.isOpen)
     }
 
@@ -207,7 +213,7 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertTrue(done())
     }
 
-    /// The recording is lost with its screen. A tap on the tab in front closes
+    /// The recording ends with its screen. A tap on the tab in front closes
     /// the screen as the back button does.
     func testTheWaysOutOpenOnceTheRecordingIsStopped() async throws {
         let host = try await open()
@@ -261,6 +267,8 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertTrue(host.location.hasPendingOneShot)
         await host.settle(10) { !host.hasEnabledBarButton }
         XCTAssertFalse(host.hasEnabledBarButton, "a second tap would send it twice")
+        XCTAssertFalse(host.hasWayBack, "the next visit would offer it again")
+        XCTAssertFalse(host.hasTabBar)
         try await host.press(row: recordButton)
         await host.settle { false }
         XCTAssertFalse(recorder.isRecording)

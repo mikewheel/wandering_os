@@ -1,7 +1,8 @@
 import CoreLocation
 import SwiftUI
 
-/// The date, place and trip a library item will be saved with.
+/// The date, place and trip a library item or an earlier voice memo will be
+/// saved with.
 struct LibraryCaptureSection: View {
     let plan: LibraryCapturePlan
     @State private var locality: String?
@@ -39,7 +40,7 @@ struct LibraryCaptureSection: View {
         switch plan.place {
         case .recorded(let place):
             return locality ?? String(format: "%.4f, %.4f", place.latitude, place.longitude)
-        case .missing: return "None in the file"
+        case .missing: return plan.missingPlaceText
         case .switchedOff: return "Not included"
         case .privacyZone: return "Left out (privacy zones)"
         }
@@ -56,9 +57,19 @@ extension LibraryCapturePlan {
         }
     }
 
+    var missingPlaceText: String {
+        switch item {
+        case .media: "None in the file"
+        case .memo: "Unknown"
+        }
+    }
+
     /// Where the values come from, and whether the item is sent.
     var footerText: String {
-        let source = "The date and place come from the photo or video. The trip is the one under way on that date."
+        let source = switch item {
+        case .media: "The date and place come from the photo or video. The trip is the one under way on that date."
+        case .memo: "The date and place are those of the recording. The trip is the one that was under way."
+        }
         switch tripMark {
         case .waiting:
             return source + " It is being deleted, so the item stays on this phone and is sent only if the trip comes back."

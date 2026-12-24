@@ -62,3 +62,27 @@ final class RecorderSpy: AVAudioRecorder, @unchecked Sendable {
         isClosed = true
     }
 }
+
+extension UnsentMemos {
+    /// A folder that no other test and no real memo uses.
+    static func temporary() -> UnsentMemos {
+        UnsentMemos(directory: .temporaryDirectory.appending(path: "UnsentMemos-\(UUID().uuidString)"))
+    }
+
+    /// The names of the files in it.
+    var files: [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+    }
+}
+
+/// Writes silence as a recording that was closed. `whileOpen` runs before
+/// that, when the file is still what an app that ends leaves behind.
+func writeSilence(_ seconds: Double, to url: URL, whileOpen: () throws -> Void = {}) throws {
+    let file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                                                           AVSampleRateKey: 44_100.0, AVNumberOfChannelsKey: 1])
+    let frames = AVAudioFrameCount(seconds * 44_100)
+    let silence = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
+    silence.frameLength = frames
+    try file.write(from: silence)
+    try whileOpen()
+}

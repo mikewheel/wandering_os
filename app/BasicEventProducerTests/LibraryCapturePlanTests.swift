@@ -13,11 +13,11 @@ final class LibraryCapturePlanTests: XCTestCase {
     }
 
     /// `unconfirmed` lists the zones the server may not have; nil means all of them.
-    private func plan(_ origin: MediaOrigin, includeLocation: Bool = true,
+    private func plan(_ origin: MediaOrigin, of item: LibraryCapturePlan.Item = .media, includeLocation: Bool = true,
                       zones: [PrivacyZone] = [], unconfirmed: Set<String>? = nil,
                       openedDuring: UUID? = nil) -> LibraryCapturePlan {
         let filter = unconfirmed.map { ZoneFilter(zones: zones, unconfirmed: $0) } ?? ZoneFilter(zones: zones)
-        return LibraryCapturePlan(origin: origin, includeLocation: includeLocation,
+        return LibraryCapturePlan(origin: origin, item: item, includeLocation: includeLocation,
                                   filter: filter, trips: trips, openedDuring: openedDuring,
                                   now: now, timeZone: TimeZone(secondsFromGMT: -4 * 3600)!)
     }
@@ -98,6 +98,19 @@ final class LibraryCapturePlanTests: XCTestCase {
         XCTAssertEqual(screen().footerText, source + " It was deleted, so the item stays on this phone and is not sent.")
 
         XCTAssertEqual(plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: 5_000), tzOffsetMin: 0)).tripText, "No trip")
+    }
+
+    func testTheScreenSaysWhereTheValuesOfAMemoComeFrom() {
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: Date(timeIntervalSince1970: 1_000))
+        let memo = MediaOrigin(takenAt: Date(timeIntervalSince1970: 1_500), tzOffsetMin: 0)
+        let source = "The date and place are those of the recording. The trip is the one that was under way."
+        XCTAssertEqual(plan(memo, of: .memo).footerText, source)
+        XCTAssertEqual(plan(memo, of: .memo).missingPlaceText, "Unknown")
+        XCTAssertEqual(plan(memo).missingPlaceText, "None in the file")
+
+        trips.markDeleted(trip.id)
+        XCTAssertEqual(plan(memo, of: .memo).footerText,
+                       source + " It was deleted, so the item stays on this phone and is not sent.")
     }
 
     /// The current time stands in for its date, as for a camera capture, so it

@@ -32,6 +32,21 @@ enum CaptureGeotagger {
         }
     }
 
+    /// Where the phone is, if a fix in hand is fresh enough to say so and lies
+    /// in no zone that hides it. Does not wake the radio.
+    static func placeInHand(location: LocationService,
+                            engine: LocationStreamEngine,
+                            zones: PrivacyZoneStore) -> MediaOrigin.Place? {
+        guard let fix = latestFix(location: location, engine: engine),
+              CaptureLocationPolicy.source(latestFixTimestamp: fix.timestamp) == .reuse,
+              CaptureLocationPolicy.mayAttach(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude,
+                                              filter: zones.filter)
+        else { return nil }
+        return MediaOrigin.Place(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
+                                 altitude: fix.verticalAccuracy > 0 ? fix.altitude : nil,
+                                 horizontalAccuracy: fix.horizontalAccuracy)
+    }
+
     /// The newest fix in hand, of any age, without waking the radio.
     static func latestFix(location: LocationService, engine: LocationStreamEngine) -> CLLocation? {
         freshest(engine.latestFix, location.latest)
