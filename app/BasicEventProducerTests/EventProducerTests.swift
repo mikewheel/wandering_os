@@ -730,6 +730,49 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(Set(points.map(\.status)), [.sent])
     }
 
+    /// What each request carried: "route" for points of one, else the type of its first event, and how many.
+    private var sequence: [String] {
+        requests.map { (Self.isOfARoute($0) ? "route" : $0.first?["type"] as? String ?? "") + " \($0.count)" }
+    }
+
+    /// 45 deletions, as a deleted tracking session leaves them, go out in three batches.
+    private func deleteATrackingSession() {
+        store.deleteEverywhere((0..<45).map { _ in fixture.attempted(.locationStream) })
+    }
+
+    func testTheOtherDeletionsGoBeforeARouteAfterAServerErrorOnOne() async {
+        let producer = makeProducer()
+        route(points: 60)
+        deleteATrackingSession()
+        store.create(type: .note, text: "Tea house")
+        reply = { [unowned self] _ in requests.count == 1 ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(sequence, ["event_delete 20", "note 1", "event_delete 20", "event_delete 5",
+                                  "route 20", "route 20", "route 20"])
+    }
+
+    /// Two server errors in a row end a pass, so a part of the route goes in between.
+    func testOneRequestOfARouteFollowsAServerErrorOnADeletionWhenNoCaptureWaits() async {
+        let producer = makeProducer()
+        route(points: 60)
+        deleteATrackingSession()
+        reply = { [unowned self] _ in requests.count == 1 ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(sequence, ["event_delete 20", "route 20", "event_delete 20", "event_delete 5",
+                                  "route 20", "route 20"])
+    }
+
+    func testDeletionsThatTheServerKeepsFailingHoldBackNoRoute() async {
+        let producer = makeProducer()
+        let points = route(points: 60)
+        deleteATrackingSession()
+        let note = store.create(type: .note, text: "Tea house")
+        reply = { $0.contains { $0["type"] as? String == "event_delete" } ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(note.status, .sent)
+        XCTAssertEqual(Set(points.map(\.status)), [.sent])
+    }
+
     /// A pass that sends a route can be busy for a minute on a slow network.
     func testACaptureGoesOutWhileARouteIsOnItsWay() async {
         var answer: CheckedContinuation<Void, Never>?

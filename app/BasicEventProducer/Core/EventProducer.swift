@@ -208,9 +208,16 @@ final class EventProducer {
 
     /// One request of a pass.
     private struct Request {
+        enum Kind {
+            /// Edits and deletions of single events.
+            case revisions
+            /// Points of workouts' routes.
+            case route
+            case other
+        }
+
         let ids: [UUID]
-        /// Whether it holds edits and deletions of single events.
-        let isRevision: Bool
+        let kind: Kind
     }
 
     private func runPass(automatic: Bool) async {
@@ -244,14 +251,22 @@ final class EventProducer {
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
             }
-            // The server may fail them all, so the other edits and deletions go last, behind the captures.
-            if request.isRevision, answers.last == .serverError {
-                queue = queue.filter { !$0.isRevision } + queue.filter(\.isRevision)
-            }
+            if request.kind == .revisions, answers.last == .serverError { queue = Self.queueAfterFailedRevision(queue) }
             queue = tripDeletionsDue(besides: queue) + queue
         }
         let sent = waiting.filter { store.event(withId: $0)?.status == .sent }.count
         lastFlushSummary = "Sent \(sent) • \(waiting.count - sent) still pending"
+    }
+
+    /// The rest of a pass after a server error on an edit or a deletion. The
+    /// server may fail them all, and the second error in a row ends the pass, so
+    /// the captures go next, or one request of a route when none waits. The other
+    /// edits and deletions follow, ahead of the routes.
+    private static func queueAfterFailedRevision(_ queue: [Request]) -> [Request] {
+        let captures = queue.filter { $0.kind == .other }
+        let routes = queue.filter { $0.kind == .route }
+        let next = captures.isEmpty ? Array(routes.prefix(1)) : captures
+        return next + queue.filter { $0.kind == .revisions } + routes.dropFirst(captures.isEmpty ? 1 : 0)
     }
 
     /// Whether the next request would most likely fail too, because of the
@@ -299,8 +314,13 @@ final class EventProducer {
                 Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
             }
             let alone = group.filter { !Self.canBatch($0) }.map { [$0] }
-            return (batches + alone).map { Request(ids: $0.map(\.id), isRevision: $0[0].type.isRevision) }
+            return (batches + alone).map { Request(ids: $0.map(\.id), kind: Self.kind(of: $0[0])) }
         }
+    }
+
+    private static func kind(of event: Event) -> Request.Kind {
+        if event.type.isRevision { return .revisions }
+        return event.type == .locationStream && !event.isPhoneFix ? .route : .other
     }
 
     /// Deletions of trips that were confirmed, or became due again, since the
@@ -311,7 +331,7 @@ final class EventProducer {
         let queued = Set(queue.flatMap(\.ids))
         return policy.due(resendItems(among: store.tripDeletions().filter(isWaiting)), now: now())
             .filter { !queued.contains($0) }
-            .map { Request(ids: [$0], isRevision: false) }
+            .map { Request(ids: [$0], kind: .other) }
     }
 
     private static func canBatch(_ event: Event) -> Bool {

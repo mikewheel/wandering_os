@@ -111,8 +111,9 @@ lowercase form the server and its logs use.
 - Within a pass, the deletion of a trip goes first, then edits and deletions, then the location fixes the phone took, then the other
   captures. Among these, events whose file goes through an upload link come last, so a long upload does not hold back notes and photos. The
   routes of [Apple Watch workouts](#apple-watch-workouts) go at the very end, because one route can take 15 requests.
-- After a 5xx for an edit or a deletion, the others go to the end of the pass. Deleting a tracking session queues a deletion for each of its
-  fixes, and a server that fails all of them still gets the captures.
+- After a 5xx for an edit or a deletion, the captures go next, or one request of a route when no capture waits. The other edits and deletions
+  follow, ahead of the routes. Deleting a tracking session queues a deletion for each of its fixes, and a server that fails all of them still
+  gets the captures and the routes.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
   ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). Edits and deletions go out in batches of their own.
 - A batch succeeds or fails as a whole, and the events of a refused batch are then sent one at a time. An edit or a deletion that has failed
