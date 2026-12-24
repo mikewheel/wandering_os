@@ -191,6 +191,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Done recently
 
 - 2026-12-24 · A voice memo that was not sent is kept when you leave the Audio screen or iOS ends the app. The Capture tab says so, and the next visit offers it with the time, place and trip of its recording
+- 2026-12-24 · `just replay` stops before it changes anything when the archive bucket is empty, Kafka refuses the connection, or `--trip` or `--since` has no usable value. Before, `--reset` with a wrong bucket cleared the chain positions of every trip and reported success, and `--reset --trip` with an empty variable replayed everything
 - 2026-12-24 · The stream job's JAR leaves out an HTTP client that the job never used, and is 2.4 MB smaller
 - 2026-12-24 · `just replay --reset` during a trip keeps the links to an event that arrives while the archive is read, and a second run repairs a trip after one that stopped part way. Before, one link could go missing, one stretch count twice in the trip's distance, and a trip keep two first events for good
 - 2026-12-24 · The Lucid diagrams match their sources again: Node.js 26, Flink 2.3, the build in `flink-ci`, and the tests of the workout import

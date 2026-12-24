@@ -103,4 +103,16 @@ describe('replay of an archive with a deleted trip', () => {
       `send ${id(6)}`,
     ])
   })
+
+  it('records nothing when no archived event matches', async () => {
+    await expect(replay(['--trip', 'typo'])).rejects.toThrow('no archived event matches')
+
+    expect(calls).toEqual([])
+  })
+
+  it('records the tombstone when only later events of the deleted trip match', async () => {
+    await replay(['--trip', 'trip-gone', '--since', '2026-08-15'])
+
+    expect(calls).toEqual(['ledger TRIP#trip-gone tombstone'])
+  })
 })
