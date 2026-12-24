@@ -56,6 +56,7 @@ dependencies {
     implementation('software.amazon.awssdk:secretsmanager') {
         exclude group: 'software.amazon.awssdk', module: 'netty-nio-client'
         exclude group: 'software.amazon.awssdk', module: 'apache-client'
+        exclude group: 'software.amazon.awssdk', module: 'apache5-client'
     }
     implementation 'software.amazon.awssdk:url-connection-client'
 

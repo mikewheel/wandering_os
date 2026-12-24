@@ -1,9 +1,13 @@
 package dev.wanderingos.flink;
 
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.http.SdkHttpService;
+import software.amazon.awssdk.http.urlconnection.UrlConnectionSdkHttpService;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.ServiceLoader;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -91,6 +95,15 @@ class JobConfigTest {
                 Map.of(),
                 arn -> "{\"username\":\"pending-confluent-api-key\",\"password\":\"x\"}"));
         assertTrue(e.getMessage().contains("bootstrap-secrets"), "error must point at the fix");
+    }
+
+    /** The AWS SDK brings a second client with every service, and a new release may name it anew. */
+    @Test
+    void theJobBundlesOnlyTheHttpClientItUses() {
+        List<String> clients = ServiceLoader.load(SdkHttpService.class).stream()
+                .map(client -> client.type().getName())
+                .toList();
+        assertEquals(List.of(UrlConnectionSdkHttpService.class.getName()), clients);
     }
 
     @Test
