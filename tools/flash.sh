@@ -34,7 +34,7 @@ fi
 [ -n "${DEVELOPER_DIR:-}" ] && echo "→ toolchain: $(xcrun xcodebuild -version 2>/dev/null | head -1) ($DEVELOPER_DIR)"
 
 # A physical iPhone shows as "connected" or "available (paired)", depending on
-# the Xcode version, and its id looks like 00008150-001645483668C01C.
+# the Xcode version, and its id looks like 00001234-0123456789ABCDEF.
 # Simulators are excluded by their "simulated" fidelity column.
 DEVICE=${WOS_DEVICE:-$(xcrun devicectl list devices 2>/dev/null \
   | awk '/iPhone/ && !/simulated/ && !/unavailable/ && (/connected/ || /available/) {print; exit}' \
