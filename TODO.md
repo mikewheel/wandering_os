@@ -14,7 +14,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
 | Flink | Version 2.3, deployed and stopped. Start it for a trip with `just live-up`. |
 | Deploys from GitHub | Work. |
-| iPhone app | The phone has the build of 2026-12-23, 01:24. What has merged since then waits for `just flash`. |
+| iPhone app | The phone has the build of 2026-12-24, 02:40, with everything merged until then. Its signing profile lasts until 2027-12-24. |
 | Event archive (S3) | Intact. |
 | Tests | All pass: services, infra, tools, web, Flink, iOS. |
 | Dependencies | Up to date within their version ranges, with no known vulnerabilities. |
@@ -22,12 +22,9 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Trying it on a real trip
 
-1. **Install the new app and check it** · You. The build on the phone lacks what has merged since: tracking that goes on after the app was closed, less battery use, voice memos that outlast a locked phone, a call and a closed screen, and the import of Apple Watch workouts. At least a day before the trip, with everything in the Outbox sent:
-   - run `just flash` with the phone unlocked and connected by cable. Over Wi-Fi, name the phone: `WOS_DEVICE=<udid> just flash`, with the udid from `xcrun devicectl list devices`;
-   - stay at the Mac for this first build. Xcode registers the app with HealthKit in your Apple account and makes its signing profile. If that fails, the phone keeps the app it has;
-   - in the app, turn on Settings → Apple Watch workouts and "Include routes", and allow access to Health.
+1. **Check the new app on the phone** · You. The build of 2026-12-24 brings tracking that goes on after the app was closed, less battery use, voice memos that outlast a locked phone, a call and a closed screen, and the import of Apple Watch workouts. Turn on Settings → Apple Watch workouts and "Include routes", and allow access to Health.
 
-   Then go through the table from top to bottom with one trip named `test-…`. Finished when each row has been seen. The pull requests give the steps in full. Walk outside your privacy zones: inside a zone without a decoy the app records nothing.
+   At least a day before the trip, go through the table from top to bottom with one trip named `test-…`. Finished when each row has been seen. The pull requests give the steps in full. Walk outside your privacy zones: inside a zone without a decoy the app records nothing.
 
    | Try | You should see | Pull request |
    |---|---|---|
@@ -190,6 +187,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-24 · The new app is on the phone, the first build that may read Apple Watch workouts from Health
 - 2026-12-24 · A photo, video, voice memo or Bluetooth capture stays on its screen when the phone has no room for its file. Before, the event went out without the file, and the file was lost
 - 2026-12-24 · A voice memo that was not sent is kept when you leave the Audio screen or iOS ends the app. The Capture tab says so, and the next visit offers it with the time, place and trip of its recording
 - 2026-12-24 · `just replay` stops before it changes anything when the archive bucket is empty, Kafka refuses the connection, or `--trip` or `--since` has no usable value. Before, `--reset` with a wrong bucket cleared the chain positions of every trip and reported success, and `--reset --trip` with an empty variable replayed everything
