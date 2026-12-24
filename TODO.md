@@ -147,7 +147,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
-- 2026-12-23 · `just replay --reset` during a trip keeps the links to an event that arrives while the archive is read. Before, one link could go missing and one stretch count twice in the trip's distance
+- 2026-12-24 · `just replay --reset` during a trip keeps the links to an event that arrives while the archive is read, and a second run repairs a trip after one that stopped part way. Before, one link could go missing, one stretch count twice in the trip's distance, and a trip keep two first events for good
 - 2026-12-23 · The Lambda functions and the backend and web workflows run on Node.js 26, which AWS patches until April 30, 2029
 - 2026-12-23 · After an edit whose answer was lost, the page of an ended trip and the homepage load their file again and drop the failure once it has the edit. Before, the line stayed until a reload
 - 2026-12-23 · A backlog of location fixes that arrives late is stored in a few round trips, also when newer events are already in the graph. Before, each fix took about 0.4 s
