@@ -35,6 +35,8 @@ const archived: Envelope = {
 beforeEach(() => {
   vi.stubEnv('WOS_ARCHIVE_BUCKET', 'wos-archive')
   vi.stubEnv('WOS_KAFKA_BROKERS', 'broker.test:9092')
+  vi.stubEnv('WOS_KAFKA_API_KEY', '')
+  vi.stubEnv('WOS_KAFKA_API_SECRET', '')
   vi.spyOn(console, 'log').mockImplementation(() => {})
   s3Mock.reset()
   s3Mock.on(ListObjectsV2Command).resolves({
@@ -48,7 +50,9 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
+  producer.connect.mockReset()
   producer.send.mockClear()
+  producer.disconnect.mockClear()
 })
 
 describe('replay', () => {
@@ -64,7 +68,8 @@ describe('replay', () => {
         ],
       }),
     )
-    expect(producer.disconnect).toHaveBeenCalled()
+    // once after the check of the connection and once after the sending
+    expect(producer.disconnect).toHaveBeenCalledTimes(2)
   })
 
   it('sends each event of a listing with two pages once, in the order of seq', async () => {
@@ -106,6 +111,27 @@ describe('replay', () => {
     expect(s3Mock.commandCalls(ListObjectsV2Command)).toHaveLength(0)
     await replay(['--dry-run'])
     expect(s3Mock.commandCalls(ListObjectsV2Command)).toHaveLength(1)
+  })
+
+  it.each([
+    ['WOS_KAFKA_API_SECRET', 'WOS_KAFKA_API_KEY'],
+    ['WOS_KAFKA_API_KEY', 'WOS_KAFKA_API_SECRET'],
+  ])('needs %s when %s is set', async (missing, present) => {
+    vi.stubEnv(present, 'x')
+    await expect(replay([])).rejects.toThrow(`${missing} is not set`)
+    expect(producer.connect).not.toHaveBeenCalled()
+    expect(s3Mock.commandCalls(ListObjectsV2Command)).toHaveLength(0)
+  })
+
+  it('connects to Kafka before it reads the archive, and not in a dry run', async () => {
+    producer.connect.mockRejectedValue(new Error('SASL PLAIN authentication failed'))
+    await expect(replay([])).rejects.toThrow(/SASL PLAIN authentication failed\n.*WOS_KAFKA_BROKERS/)
+    expect(producer.disconnect).toHaveBeenCalledTimes(1)
+    expect(s3Mock.commandCalls(ListObjectsV2Command)).toHaveLength(0)
+
+    producer.connect.mockClear()
+    await replay(['--dry-run'])
+    expect(producer.connect).not.toHaveBeenCalled()
   })
 
   describe('with --reset', () => {
@@ -184,6 +210,12 @@ describe('replay', () => {
     ])('gives the bare error %s, because every position is still there', async (_, argv) => {
       failing = 'archive'
       await expect(replay(argv)).rejects.toThrow(/^no connection$/)
+      expect(steps).toEqual([])
+    })
+
+    it('changes nothing when Kafka cannot be reached', async () => {
+      producer.connect.mockRejectedValue(new Error('no connection'))
+      await expect(replay(['--reset'])).rejects.toThrow(/Nothing was changed/)
       expect(steps).toEqual([])
     })
 

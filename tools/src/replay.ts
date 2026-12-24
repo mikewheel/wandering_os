@@ -38,6 +38,8 @@ import {
   type TripTombstoneStore,
 } from '@wos/shared'
 
+type Kafka = ReturnType<typeof createKafka>
+
 export interface ReplayScope {
   trip?: string
   since?: string
@@ -234,6 +236,34 @@ async function* listArchivedEnvelopes(s3: S3Client, bucket: string): AsyncGenera
   } while (token)
 }
 
+const PRODUCER_CONFIG = { idempotent: true, maxInFlightRequests: 5 }
+
+/** Without both a key and a secret, `kafkaConfigFromEnv` connects without encryption and sign-in. */
+function kafkaFromEnv(): Kafka {
+  const { WOS_KAFKA_API_KEY: key, WOS_KAFKA_API_SECRET: secret } = process.env
+  if (!key !== !secret) {
+    throw new Error(
+      `${key ? 'WOS_KAFKA_API_SECRET' : 'WOS_KAFKA_API_KEY'} is not set (set both the key and the secret, or neither for a broker without sign-in)`,
+    )
+  }
+  return createKafka(kafkaConfigFromEnv())
+}
+
+/** Connects and signs in once, so that a wrong address or key stops the run before it changes anything. */
+async function checkKafka(kafka: Kafka): Promise<void> {
+  const producer = kafka.producer(PRODUCER_CONFIG)
+  try {
+    await producer.connect()
+  } catch (err) {
+    throw new Error(
+      `cannot connect to Kafka: ${(err as Error).message}\nNothing was changed. Check WOS_KAFKA_BROKERS, WOS_KAFKA_API_KEY and WOS_KAFKA_API_SECRET.`,
+      { cause: err },
+    )
+  } finally {
+    await producer.disconnect()
+  }
+}
+
 /**
  * `--reset` clears the chain positions before the archive is read, which takes
  * minutes. An event that arrives after that sets the position of its trip anew,
@@ -246,10 +276,11 @@ export async function replay(argv: string[]): Promise<void> {
   const bucket = process.env.WOS_ARCHIVE_BUCKET
   if (!bucket) throw new Error('WOS_ARCHIVE_BUCKET is not set')
   const table = process.env.WOS_LEDGER_TABLE
-  const kafka = args.dryRun ? undefined : createKafka(kafkaConfigFromEnv())
+  const kafka = args.dryRun ? undefined : kafkaFromEnv()
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
 
   const tripIds = await tripsToClear(ddb, table, args)
+  if (kafka) await checkKafka(kafka)
   try {
     for (const tripId of tripIds) await clearTripPositions(ddb, table!, tripId)
     if (tripIds.length > 0) console.log(`cleared the chain positions of ${tripIds.length} trips`)
@@ -269,7 +300,7 @@ async function sendArchive(
   ddb: DynamoDBDocumentClient,
   table: string | undefined,
   args: ReplayArgs,
-  kafka: ReturnType<typeof createKafka> | undefined,
+  kafka: Kafka | undefined,
 ): Promise<void> {
   const { scoped, tripDeletes } = await readArchive(new S3Client({}), bucket, args)
   const { send, leftOut } = withoutDeletedTrips(scoped, tripDeletes)
@@ -286,7 +317,7 @@ async function sendArchive(
 
   await prepareLedger(ddb, table, ordered, args, tripDeletes)
 
-  const producer = kafka.producer({ idempotent: true, maxInFlightRequests: 5 })
+  const producer = kafka.producer(PRODUCER_CONFIG)
   await producer.connect()
   try {
     const BATCH = 100
