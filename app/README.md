@@ -110,7 +110,8 @@ lowercase form the server and its logs use.
   Deleting an event also cancels the upload of its file.
 - Within a pass, the deletion of a trip goes first, then edits and deletions, then the location fixes the phone took, then the other
   captures. Among these, events whose file goes through an upload link come last, so a long upload does not hold back notes and photos. The
-  routes of [Apple Watch workouts](#apple-watch-workouts) go at the very end, because one route can take 15 requests.
+  routes of [Apple Watch workouts](#apple-watch-workouts) go at the very end, because one route can take 15 requests. An edit or a deletion
+  made while a pass runs goes out ahead of what is left of it.
 - After a 5xx for an edit or a deletion, the captures go next, or one request of a route when no capture waits. The other edits and deletions
   follow, ahead of the routes. Deleting a tracking session queues a deletion for each of its fixes, and a server that fails all of them still
   gets the captures and the routes.
