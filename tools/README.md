@@ -68,7 +68,7 @@ just replay --reset                    # reprocess everything
 | Flag | Effect |
 | --- | --- |
 | `--trip <id>` | Only events with this trip id |
-| `--since <iso>` | Only events created at or after this time |
+| `--since <iso>` | Only events created at or after this time: a date such as `2026-07-04`, which means midnight UTC, or a time with its offset, such as `2026-07-04T18:00:00Z` |
 | `--reset` | Clears the chain positions and counts of the trip in `--trip`, or of every trip in the ledger, reads the archive, then clears `graphedAt` of the events it sends. Without it, the graph-writer skips events it has already processed. With `--since`, the positions stay |
 | `--dry-run` | Prints and exits |
 
@@ -76,6 +76,8 @@ just replay --reset                    # reprocess everything
 - With `--reset`, notes that start with `@bot` go to the bot again. The reply keeps its id and does not appear twice, but each one costs a model call and counts toward the daily limit of 30.
 - Edits and deletes in the archive are written to the ledger before anything is sent, so deleted events stay hidden during a replay.
 - A trip with a `trip_delete` anywhere in the archive stays deleted. Before anything is sent, the tool writes the trip's tombstone to the ledger, also when the `trip_delete` lies outside `--trip` or `--since`. It sends the `trip_delete` events in scope and leaves out every other event of those trips, and says how many it left out. With a `trip_delete` in the archive the tool needs `WOS_LEDGER_TABLE`, as it does for `--reset`.
+- The tool connects to Kafka before it changes anything. `cannot connect to Kafka` means a wrong address or key. `WOS_KAFKA_API_KEY` and `WOS_KAFKA_API_SECRET` go together: set both, or neither for a local broker without sign-in.
+- `no archived event matches` means that the bucket is wrong or empty, or that no event has the trip id or is as recent as `--since`. A dry run reports it too.
 - An archived event that fails schema validation stops the run, and the error names its object. `just replay --dry-run` reads and checks the whole archive and changes nothing, so run it before `--reset`.
 - A run with `--reset` that stops part way leaves trips without their chain positions. Run it again until it ends with `replay complete`, or the next event of a trip is not linked to its earlier ones.
 

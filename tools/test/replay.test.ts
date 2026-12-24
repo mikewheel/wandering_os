@@ -50,6 +50,42 @@ describe('replay scope + ordering (PRD §6.3)', () => {
     })
     expect(() => parseArgs(['--nope'])).toThrow(/unknown argument/)
   })
+
+  it.each([
+    ['--trip', ['--reset', '--trip']],
+    ['--trip', ['--reset', '--trip', '']],
+    ['--trip', ['--trip', '--dry-run']],
+    ['--since', ['--since']],
+    ['--since', ['--since', ' ']],
+    ['--since', ['--since', '--reset']],
+  ])('refuses %s without a value: %j', (flag, argv) => {
+    expect(() => parseArgs(argv)).toThrow(`${flag} needs a value`)
+  })
+
+  it.each(['2026-07-04', '2026-07-04T18:00Z', '2026-07-04T18:00:00.000Z', '2026-07-04T18:00:00-04:00'])(
+    'takes --since %s',
+    (since) => {
+      expect(parseArgs(['--since', since]).since).toBe(since)
+    },
+  )
+
+  it.each(['yesterday', '7d', '2026', '07/04/2026', '2026-02-30', '2026-13-01', '2026-07-04T18:00:00', '2026-07-04T25:00:00Z'])(
+    'refuses --since %s and shows the two forms',
+    (since) => {
+      expect(() => parseArgs(['--since', since])).toThrow(/2026-07-04 .*2026-07-04T18:00:00Z/)
+    },
+  )
+
+  it('compares --since as an instant, and takes a date as midnight UTC', () => {
+    // 03:00 UTC on July 4
+    const evening = env({ createdAt: '2026-07-03T23:00:00.000-04:00' })
+    expect(inScope(evening, { since: '2026-07-04' })).toBe(true)
+    expect(inScope(evening, { since: '2026-07-04T02:00:00Z' })).toBe(true)
+    expect(inScope(evening, { since: '2026-07-04T04:00:00Z' })).toBe(false)
+    expect(inScope(env({ createdAt: '2026-07-04T00:00:00.000Z' }), { since: '2026-07-04' })).toBe(true)
+    // 22:00 UTC on July 3
+    expect(inScope(env({ createdAt: '2026-07-04T00:00:00.000+02:00' }), { since: '2026-07-04' })).toBe(false)
+  })
 })
 
 const ddbMock = mockClient(DynamoDBDocumentClient)
@@ -97,9 +133,9 @@ describe('ledger changes before a replay', () => {
   })
 
   it('writes nothing for a trip without a row or without positions', async () => {
-    await clearTripPositions(ddb, 'ledger', 'unknown')
+    expect(await clearTripPositions(ddb, 'ledger', 'unknown')).toBe(false)
     ddbMock.on(GetCommand).resolves({ Item: { pk: 'TRIP#t1', sk: 'STATE', name: 'Maine' } })
-    await clearTripPositions(ddb, 'ledger', 't1')
+    expect(await clearTripPositions(ddb, 'ledger', 't1')).toBe(true)
     expect(updates()).toEqual([])
   })
 
