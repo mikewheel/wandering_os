@@ -48,7 +48,7 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", the server's answer on a trip's name and on whether it was released or deleted (`TripStateService`, `TripStateClient`), and the trip that was under way when a capture screen opened (`OpenedTrip`) |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
-| `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs. `Outbox` holds the event's screen, the edit sheet and the server's answer on what became of an event (`EventStateService`, `EventStateClient`) |
+| `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs. `Outbox` holds what its list shows and when it is read (`OutboxListing`, `OutboxFeed`), the event's screen, the edit sheet and the server's answer on what became of an event (`EventStateService`, `EventStateClient`) |
 
 [Info.plist](Info.plist) holds the permission prompts and the two background modes, `location` and `bluetooth-central`.
 
@@ -529,6 +529,11 @@ server reports that the owner released it on the website.
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
 `Application Support/inbox.json`. Settings, trips, zones and whether tracking is on are in `UserDefaults`.
 
+The Outbox needs every event for its list, and tracking saves one every few seconds.
+[OutboxFeed.swift](BasicEventProducer/Features/Outbox/OutboxFeed.swift) reads them only while the Outbox is on screen, with a rest after each
+reading that lasts at least half a second. A `@Query` over all events reads them after every save, also behind another tab and while the phone is
+locked.
+
 When you add a property to `Event`, make it optional or give it a default, so existing stores still open. `EventType` raw values are stored with
 each event and must stay the same.
 
@@ -576,7 +581,7 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Location | `LocationServiceTests`, `LocationScreenTests` ("Capture location now" when no fix comes), `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, and what a launch does with it) |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
-| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxGroupingTests` (the rows of a tracking session), `OutboxScreenTests` (deleting an unsent event with a swipe, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
+| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxGroupingTests` (the rows of a tracking session), `OutboxFeedTests` (when the Outbox reads the events), `OutboxScreenTests` (deleting an unsent event with a swipe, the list after another tab was in front, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | Events edited or deleted on the website | `EventStateTests` (`EventStateClientTests`, `EventStateServiceTests`), `EventStateScreenTests` |
 | Trips released, renamed or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed), `InboxDeletionTests` (replies that leave with their trip or question) |

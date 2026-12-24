@@ -11,7 +11,8 @@ struct StreamSessionDetailView: View {
 
     /// Leaves out fixes deleted from their own detail screen since the Outbox built the session.
     init(session: StreamSessionGroup) {
-        self.session = StreamSessionGroup(id: session.id, events: session.events.filter(\.isStored))
+        self.session = StreamSessionGroup(id: session.id, events: session.events.filter(\.isStored),
+                                          aggregateStatus: session.aggregateStatus)
     }
 
     var body: some View {

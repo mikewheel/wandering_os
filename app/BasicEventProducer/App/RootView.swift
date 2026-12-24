@@ -16,7 +16,7 @@ struct RootView: View {
             CaptureHomeView()
                 .tabItem { Label("Capture", systemImage: "plus.circle") }
                 .tag(Tab.capture)
-            OutboxView()
+            OutboxView(isOnScreen: selection == .outbox && scenePhase != .background)
                 .tabItem { Label("Outbox", systemImage: "tray.full") }
                 .tag(Tab.outbox)
             InboxView()
