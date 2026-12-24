@@ -2,6 +2,9 @@
 /**
  * just replay [--trip <id>] [--since <iso>] [--reset] [--dry-run]
  *
+ * `--since` takes a date (2026-07-04, midnight UTC) or a time
+ * (2026-07-04T18:00:00Z).
+ *
  * Stream archived envelopes from S3 in seq order and re-produce them to
  * wos.events.v1 with the `wos-replay: true` header (PRD §6.3). The graph is a
  * disposable projection: replay is the disaster-recovery and
@@ -43,7 +46,7 @@ export interface ReplayScope {
 /** Scope filter — pure, unit-tested. */
 export function inScope(envelope: Envelope, scope: ReplayScope): boolean {
   if (scope.trip !== undefined && envelope.tripId !== scope.trip) return false
-  if (scope.since !== undefined && envelope.createdAt < scope.since) return false
+  if (scope.since !== undefined && Date.parse(envelope.createdAt) < Date.parse(scope.since)) return false
   return true
 }
 
@@ -73,15 +76,35 @@ export interface ReplayArgs extends ReplayScope {
   dryRun: boolean
 }
 
+const SINCE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/
+
+/** An ISO date, which means midnight UTC, or an ISO time with its offset. */
+function isIsoInstant(value: string): boolean {
+  if (!SINCE_RE.test(value) || Number.isNaN(Date.parse(value))) return false
+  // Date.parse reads February 30 as March 2
+  const day = value.slice(0, 10)
+  return new Date(day).toISOString().startsWith(day)
+}
+
 export function parseArgs(argv: string[]): ReplayArgs {
   const result: ReplayArgs = { reset: false, dryRun: false }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
-    if (arg === '--trip') result.trip = argv[++i]
-    else if (arg === '--since') result.since = argv[++i]
+    const value = () => {
+      const next = argv[++i]
+      if (!next?.trim() || next.startsWith('--')) throw new Error(`${arg} needs a value`)
+      return next
+    }
+    if (arg === '--trip') result.trip = value()
+    else if (arg === '--since') result.since = value()
     else if (arg === '--reset') result.reset = true
     else if (arg === '--dry-run') result.dryRun = true
     else throw new Error(`unknown argument: ${arg}`)
+  }
+  if (result.since !== undefined && !isIsoInstant(result.since)) {
+    throw new Error(
+      `--since takes a date such as 2026-07-04 (midnight UTC) or a time such as 2026-07-04T18:00:00Z, got: ${result.since}`,
+    )
   }
   return result
 }
