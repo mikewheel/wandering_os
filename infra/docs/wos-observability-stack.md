@@ -24,7 +24,7 @@ Open it at `https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-e
 | 3 | Lag and errors of the four Kafka consumers, with the lag alarm's threshold; the dead-letter queue; the graph-writer's p95 write time and delay, from its `processed` lines without replays |
 | 4 | Errors of the other nine functions; p95 duration of the consumers and the publisher; concurrent executions and throttles across the account |
 | 5 | The MCP function URL; requests the WAF allowed and blocked; CloudFront requests and 5xx rate |
-| 6 | Flink KPUs and full restarts, which are above zero only while a live trip runs; the ledger's read and write units; estimated AWS charges against the budget and the billing alarm |
+| 6 | Flink KPUs and restarts (`numRestarts`), which are above zero only while a live trip runs; the ledger's read and write units; estimated AWS charges against the budget and the billing alarm |
 | 7 | The 50 newest errors and warnings of all functions, with [the lines of failed runs](../../docs/OBSERVABILITY.md#lines-of-a-failed-run), which carry no level |
 
 - The labels are the component names of the log lines, such as `graph-writer`.

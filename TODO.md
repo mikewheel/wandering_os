@@ -17,7 +17,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | iPhone app | New version installed 2026-12-23, not yet tried on a trip. |
 | Event archive (S3) | Intact. |
 | Tests | All pass: services, infra, tools, web, Flink, iOS. |
-| Dependencies | Up to date within their version ranges, with no known vulnerabilities. Major upgrades are under Upkeep. |
+| Dependencies | Up to date within their version ranges, with no known vulnerabilities. |
 | AWS cost | About $9 a month while idle, plus $1 to $8 for Kafka. |
 
 ## Trying it on a real trip
@@ -91,7 +91,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Upkeep
 
-1. **Major upgrades** · Claude. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
+1. **Leftovers of the move to Flink 2.3** · Claude. The stream job's JAR carries the AWS SDK's Apache HTTP client (`apache5-client`), which the job never uses, because it reads Secrets Manager through `url-connection-client`; leave it out in `flink/build.gradle`. kafka-clients 4 deprecates `OffsetResetStrategy`, which `StreamIntelligenceJob` hands to the Kafka connector; change the call once a connector release accepts something else. The way back to 1.20 is in [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md), which can go after the first trip on 2.3.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 3. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
 
@@ -147,6 +147,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The stream job runs on Managed Flink 2.3 with Java 17, and `flink-ci` builds the JAR that `flink-deploy` ships
 - 2026-12-23 · The MCP server's description of the graph (`graph://schema`) names workouts, pause markers and every property an event can have
 - 2026-12-23 · The Lambda functions and the backend and web workflows run on Node.js 26, which AWS patches until April 30, 2029
 - 2026-12-23 · After an edit whose answer was lost, the page of an ended trip and the homepage load their file again and drop the failure once it has the edit. Before, the line stayed until a reload

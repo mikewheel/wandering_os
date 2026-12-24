@@ -191,7 +191,7 @@ export class CiStack extends Stack {
     )
     deployRole.addToPolicy(
       new iam.PolicyStatement({
-        // The smoke's crash-loop health check reads the app's fullRestarts.
+        // The smoke's crash-loop health check reads the app's numRestarts.
         // cloudwatch:GetMetricStatistics has no resource-level scoping, so it is
         // account read-only on CloudWatch metrics — no writes, no other services.
         sid: 'FlinkLiveSmokeMetrics',
