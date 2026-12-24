@@ -64,8 +64,9 @@ final class WorkoutScreenTests: XCTestCase {
 
     func testTheWorkoutStatusSaysThatItsRouteWaitsForTheServer() async throws {
         let workout = try XCTUnwrap(workout)
-        host.health.routes[ride.uuid] = [CLLocation(coordinate: .init(latitude: 35, longitude: 135), altitude: 30,
-                                                    horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: ride.start + 60)]
+        let point = CLLocation(coordinate: .init(latitude: 35, longitude: 135), altitude: 30, horizontalAccuracy: 5,
+                               verticalAccuracy: 5, timestamp: ride.start + 60)
+        host.health.routes[ride.uuid] = [point]
         await host.workouts.setRoutesEnabled(true)   // the server does not answer
 
         try await host.show(NavigationStack { List { WorkoutSettingsSection() } })
@@ -74,8 +75,8 @@ final class WorkoutScreenTests: XCTestCase {
         var saysWhy: Bool { host.spoken.contains { $0.label.contains(WorkoutSettingsSection.unansweredNotice) } }
         XCTAssertTrue(saysWhy)
 
-        host.events.answers = [.success(.found(OwnerEvent(eventId: workout.wireID, text: workout.text,
-                                                          createdAt: workout.createdAt, place: .nowhere, deleted: false)))]
+        host.events.answers = [.success(.found(OwnerEvent(
+            eventId: workout.wireID, text: workout.text, createdAt: workout.createdAt, place: .nowhere, deleted: false)))]
         try await host.press(row: IndexPath(item: 2, section: 0))   // Import now
         let isRead = await host.says("Added 1 route point")
         XCTAssertTrue(isRead)

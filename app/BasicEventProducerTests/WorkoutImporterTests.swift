@@ -160,12 +160,11 @@ final class WorkoutImporterTests: XCTestCase {
 
     /// What `GET /v1/events/{eventId}` says about an event.
     private func serverState(of id: UUID) throws -> EventServerState {
-        guard let sent = requests.first(where: { $0["eventId"] as? String == id.uuidString.lowercased() }) else {
-            return .unknown
-        }
+        let wireID = id.uuidString.lowercased()
+        guard let sent = requests.first(where: { $0["eventId"] as? String == wireID }) else { return .unknown }
+        let createdAt = try XCTUnwrap(Formatters.iso8601.date(from: XCTUnwrap(sent["createdAt"] as? String)))
         let isDeleted = deletedOnWebsite.contains(id)
-        return .found(OwnerEvent(eventId: id.uuidString.lowercased(), text: isDeleted ? nil : sent["text"] as? String,
-                                 createdAt: try XCTUnwrap(Formatters.iso8601.date(from: sent["createdAt"] as? String ?? "")),
+        return .found(OwnerEvent(eventId: wireID, text: isDeleted ? nil : sent["text"] as? String, createdAt: createdAt,
                                  place: .nowhere, deleted: isDeleted))
     }
 
@@ -1061,12 +1060,95 @@ final class WorkoutImporterTests: XCTestCase {
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
         store.deleteEverywhere(workoutEvents)
+        XCTAssertEqual(WorkoutRouteBacklog.load(from: fixture.defaults), WorkoutRouteBacklog(), "at once, also offline")
 
+        // The deletion still waits, so the server knows nothing of it.
         source.routes[run.uuid] = route(of: run)
         await importer.importNew()
 
         XCTAssertEqual(source.routeReads, [run.uuid], "not read once the workout is gone")
         XCTAssertTrue(routeFixes(of: run).isEmpty)
+    }
+
+    func testAWorkoutDeletedForGoodBeforeItWasSentTakesItsRouteWithIt() async {
+        settings.autoSend = false
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        store.delete(workoutEvents)
+        XCTAssertEqual(WorkoutRouteBacklog.load(from: fixture.defaults), WorkoutRouteBacklog())
+
+        source.routes[run.uuid] = route(of: run)
+        await importer.importNew()
+
+        XCTAssertTrue(fixture.allEvents.isEmpty)
+        XCTAssertTrue(website.asked.isEmpty)
+    }
+
+    /// As "Clear sent" and "Remove from this phone" do, which leave the
+    /// workout on the published page.
+    func testTheRouteOfAWorkoutClearedFromThePhoneStillJoinsItsTrip() async {
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        store.delete(workoutEvents)
+        XCTAssertTrue(workoutEvents.isEmpty)
+
+        // As long as the server cannot say that it still has the workout, the route waits.
+        now += WorkoutRouteBacklog.patience + 1
+        source.routes[run.uuid] = route(of: run)
+        website.answers = [.failure(URLError(.notConnectedToInternet))]
+        await importer.importNew()
+        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 route still to come")
+
+        await importer.importNew()
+        XCTAssertEqual(routeFixes(of: run).map(\.tripId), Array(repeating: trip.id, count: 5))
+        XCTAssertEqual(routeFixes(of: run).map(\.status), Array(repeating: .sent, count: 5))
+        XCTAssertTrue(workoutEvents.isEmpty, "the workout is not added again")
+    }
+
+    /// Removing it leaves it on the page if the server received it.
+    func testTheRouteOfAWorkoutRemovedBeforeItsSendWasConfirmedJoinsItsTripToo() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        queue([run])
+        losesAnswers = true
+        await importer.setEnabled(true)
+        store.delete(workoutEvents)
+        losesAnswers = false
+
+        await importer.setRoutesEnabled(true)
+
+        XCTAssertEqual(website.asked, [WorkoutIdentity.eventId(forWorkout: run.uuid)])
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+    }
+
+    func testAWorkoutClearedWhileItsRouteIsReadLeavesTheRoute() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        source.routes[run.uuid] = route(of: run)
+        source.duringRouteRead = { [unowned self] in store.delete(workoutEvents) }
+
+        await importer.importNew()
+
+        XCTAssertTrue(workoutEvents.isEmpty)
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+    }
+
+    func testAWorkoutClearedWhileTheServerIsAskedLeavesItsRouteForTheNextImport() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        source.routes[run.uuid] = route(of: run)
+        website.beforeAnswer = { [unowned self] in store.delete(workoutEvents) }
+
+        await importer.importNew()
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 route still to come")
+        await importer.importNew()
+        XCTAssertEqual(routeFixes(of: run).count, 5)
     }
 
     func testAFailedRouteReadIsTriedAgain() async {
@@ -1399,6 +1481,21 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(WorkoutRouteBacklog.load(from: fixture.defaults), WorkoutRouteBacklog())
     }
 
+    func testTheRouteOfAWorkoutClearedFromThePhoneAndDeletedOnTheWebsiteStaysInHealth() async throws {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        deletedOnWebsite = [try XCTUnwrap(workoutEvents.first).id]
+        store.delete(workoutEvents)
+
+        source.routes[run.uuid] = route(of: run)
+        await importer.importNew()
+
+        XCTAssertEqual(source.routeReads, [run.uuid], "once, before the workout was deleted")
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertEqual(WorkoutRouteBacklog.load(from: fixture.defaults), WorkoutRouteBacklog())
+    }
+
     func testAWorkoutWhoseSendHadNoAnswerCanHaveBeenDeletedOnTheWebsite() async throws {
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
@@ -1451,7 +1548,8 @@ final class WorkoutImporterTests: XCTestCase {
 
         now += WorkoutRouteBacklog.patience + 1
         source.routes[run.uuid] = route(of: run)
-        for error in [URLError(.notConnectedToInternet), EventStateError.http(500), EventStateError.notConfigured] as [Error] {
+        let failures: [Error] = [URLError(.notConnectedToInternet), EventStateError.http(500), EventStateError.notConfigured]
+        for error in failures {
             website.answers = [.failure(error)]
             await importer.importNew()
             XCTAssertEqual(source.routeReads, [run.uuid], "\(error)")

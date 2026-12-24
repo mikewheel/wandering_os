@@ -36,6 +36,11 @@ struct WorkoutRouteBacklog: Codable, Equatable {
         entries.removeAll { $0.sample.uuid == workout }
     }
 
+    /// Takes the workouts of these events off the list.
+    mutating func remove(eventIds: Set<UUID>) {
+        entries.removeAll { eventIds.contains($0.eventId) }
+    }
+
     mutating func removeAll() {
         entries.removeAll()
     }

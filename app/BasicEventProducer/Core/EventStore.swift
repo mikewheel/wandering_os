@@ -45,6 +45,10 @@ final class EventStore {
     /// Called with the id of an event once the app learns that the owner
     /// deleted it on the website. The Inbox drops the replies to it here.
     @ObservationIgnored var onDeletedOnWebsite: ((UUID) -> Void)?
+    /// Called with the ids of events that the owner deletes for good, before
+    /// that is saved: everywhere, or from this phone while no upload was tried.
+    /// The workout import drops their routes here.
+    @ObservationIgnored var onDeletedForGood: (([UUID]) -> Void)?
 
     init(context: ModelContext, settings: AppSettings, trips: TripManager, defaults: UserDefaults = .standard) {
         self.context = context
@@ -277,6 +281,7 @@ final class EventStore {
     func delete(_ events: [Event]) {
         let removed = events.filter { $0.isStored && $0.canBeRemoved }
         let edited = Set(removed.compactMap(EventEdit.init).map(\.targetID))
+        onDeletedForGood?(removed.filter { !$0.mayHaveReachedServer }.map(\.id))
         remove(removed)
         showServerValues(of: edited)
         save()
@@ -354,6 +359,7 @@ final class EventStore {
     func deleteEverywhere(_ events: [Event]) -> [Event] {
         let deleted = events.filter { $0.isStored && $0.type.canDelete }
         let queued = deleted.filter(serverMayHave).map { queueRevision(.eventDelete, of: $0, text: nil) }
+        onDeletedForGood?(deleted.map(\.id))
         remove(deleted)
         save()
         return queued

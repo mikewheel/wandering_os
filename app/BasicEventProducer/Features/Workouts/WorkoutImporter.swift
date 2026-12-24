@@ -21,12 +21,14 @@ import Observation
 ///   turns the workout import on, waits in `WorkoutRouteBacklog` until its
 ///   route is read. The first look for it after 24 hours is the last.
 ///   Turning either switch off drops the routes still to come.
-///   Routes are read while their own switch is on, and only for workouts
-///   still on the phone and not deleted (`canTakeRoute`). The server is asked
-///   before each read whether the owner deleted the workout on the website.
+///   Routes are read while their own switch is on (`canTakeRoute`).
 ///   `WorkoutRoutePlan` picks the points, with the privacy zones as they are
-///   at that moment. While zones may be missing on the phone, or the server
-///   does not answer, no route is read, and none is given up.
+///   at that moment. While zones may be missing on the phone no route is
+///   read, and none is given up.
+/// - The route of a deleted workout is not read. A deletion on the phone drops
+///   it at once. The server is asked about a deletion on the website before
+///   each read, and without its answer the route waits. A workout that was
+///   only removed from the phone keeps its route.
 /// - An import runs when the app becomes active, on "Import now", and when
 ///   Health reports a new workout, which can wake the app in the background.
 ///   Health hears back once the new workouts are stored, and the questions
@@ -73,6 +75,8 @@ final class WorkoutImporter {
         self.eventState = eventState
         self.defaults = defaults
         self.now = now
+        // The store calls this before it saves, so no route outlives its workout if the app stops in between.
+        store.onDeletedForGood = { [weak self] ids in self?.updateBacklog { $0.remove(eventIds: Set(ids)) } }
     }
 
     /// False on a device without Health data, where Settings disables the switch.
@@ -389,16 +393,17 @@ final class WorkoutImporter {
         return fixes
     }
 
-    /// Whether the route of a listed workout may be read and stored now:
-    /// routes are on, the phone has every privacy zone, and neither the
-    /// workout nor its trip is deleted. A workout that is gone from the phone
-    /// or was deleted on the website, or whose trip the server has deleted,
-    /// leaves the list. One whose trip's deletion still waits on the phone
-    /// stays listed, since that trip can come back.
+    /// Whether the route of a listed workout may be read and stored now, as
+    /// far as the phone knows: routes are on, every privacy zone is there, and
+    /// neither the workout nor its trip is deleted. A workout known to be
+    /// deleted on the website, or whose trip the server has deleted, leaves the
+    /// list. One whose trip's deletion still waits on the phone stays listed,
+    /// since that trip can come back, and so does one that has only left the
+    /// phone, which the published page still shows.
     private func canTakeRoute(of entry: WorkoutRouteBacklog.Entry) -> Bool {
         let workout = entry.sample.uuid
         let event = store.event(withId: entry.eventId)
-        if event?.deletedOnWebsite ?? true || trips.deletedMark(of: entry.tripId) == .confirmed {
+        if event?.deletedOnWebsite == true || trips.deletedMark(of: entry.tripId) == .confirmed {
             updateBacklog { $0.remove(workout) }
         }
         return settings.importWorkoutRoutes && zones.areKnown && !trips.isDeleted(entry.tripId)

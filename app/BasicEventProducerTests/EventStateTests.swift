@@ -594,8 +594,9 @@ final class EventStateServiceTests: XCTestCase {
         let note = sentNote(), removed = sentNote()
         let ids = [note.id, removed.id]
         store.delete(removed)
+        let failures: [Error] = [URLError(.notConnectedToInternet), EventStateError.http(500), EventStateError.notConfigured]
         for id in ids {
-            for error in [URLError(.notConnectedToInternet), EventStateError.http(500), EventStateError.notConfigured] as [Error] {
+            for error in failures {
                 server.answers = [.failure(error)]
                 let wasDeleted = await service.wasDeleted(id, ofTrip: trip.id)
                 XCTAssertNil(wasDeleted, "\(error)")
