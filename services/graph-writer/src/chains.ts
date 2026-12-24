@@ -43,7 +43,7 @@ export interface TripPointers {
  *
  * The last event itself, sent again, does not move `lastEventId`, and is
  * spliced in like a late one, because its links can be missing. On a replay
- * into a kept graph, an edit or a delete takes the pointers from the graph
+ * into a kept graph, a move or a delete takes the pointers from the graph
  * (revise.ts), and they can name an event that the replay has yet to send and
  * that is not linked to what has arrived meanwhile.
  */

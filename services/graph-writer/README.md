@@ -63,7 +63,7 @@ Events are ordered by `t`, the device's `createdAt` in epoch milliseconds, or th
 
 It does this for `NEXT`, then for `TRACK` among located events. Late location fixes that belong between the same two events can go in [as one stretch](#runs-of-location-fixes). `FIRST` moves when the new event is the earliest. [src/anchors.ts](src/anchors.ts) then anchors an event without coordinates to its nearest fix, or lets a new fix take over the anchors of nearby events it is nearer to. A moved event is linked again with the same steps. When an event is moved or deleted, the ones on either side of it by time are linked to each other.
 
-The trip's last event, sent again, is spliced as well, because its links can be missing. On a replay into a kept graph, an edit or a delete takes the ledger's pointers from the graph, and they can name a last event that the replay has yet to send. Events that arrived since the replay began are not linked to it yet.
+The trip's last event, sent again, is spliced as well, because its links can be missing. On a replay into a kept graph, a move or a delete takes the ledger's pointers from the graph, and they can name a last event that the replay has yet to send. Events that arrived since the replay began are not linked to it yet.
 
 **Days.** Every write files its event under its local day and puts that day between the trip's last day before it and first day after it. Nothing changes when the day is already there, so the writer does not have to know whether it is new.
 
