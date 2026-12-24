@@ -133,9 +133,9 @@ describe('ledger changes before a replay', () => {
   })
 
   it('writes nothing for a trip without a row or without positions', async () => {
-    await clearTripPositions(ddb, 'ledger', 'unknown')
+    expect(await clearTripPositions(ddb, 'ledger', 'unknown')).toBe(false)
     ddbMock.on(GetCommand).resolves({ Item: { pk: 'TRIP#t1', sk: 'STATE', name: 'Maine' } })
-    await clearTripPositions(ddb, 'ledger', 't1')
+    expect(await clearTripPositions(ddb, 'ledger', 't1')).toBe(true)
     expect(updates()).toEqual([])
   })
 

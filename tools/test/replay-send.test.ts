@@ -134,6 +134,20 @@ describe('replay', () => {
     expect(producer.connect).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['--trip trip-2', ['--trip', 'trip-2']],
+    ['--since 2027-01-01', ['--since', '2027-01-01']],
+    ['--trip trip-2 --since 2027-01-01', ['--trip', 'trip-2', '--since', '2027-01-01', '--dry-run']],
+  ])('ends with an error when no archived event matches %s', async (flags, argv) => {
+    await expect(replay(argv)).rejects.toThrow(`no archived event matches: check WOS_ARCHIVE_BUCKET (wos-archive) and ${flags}`)
+    expect(producer.send).not.toHaveBeenCalled()
+  })
+
+  it.each([[[]], [['--dry-run']]])('ends with an error when the archive is empty: %j', async (argv) => {
+    s3Mock.on(ListObjectsV2Command).resolves({})
+    await expect(replay(argv)).rejects.toThrow(/^no archived event matches: check WOS_ARCHIVE_BUCKET \(wos-archive\)$/)
+  })
+
   describe('with --reset', () => {
     let steps: string[]
     let failing: string | undefined
@@ -153,11 +167,10 @@ describe('replay', () => {
         if (name === failing) throw new Error('no connection')
         step(name)
       })
-      const page = { Contents: [{ Key: `events/2026/06/03/${archived.eventId}/event.json` }] }
-      s3Mock.on(ListObjectsV2Command).callsFake(() => {
+      s3Mock.on(GetObjectCommand).callsFake(() => {
         if (failing === 'archive') throw new Error('no connection')
         step('archive')
-        return page
+        return { Body: { transformToString: async () => JSON.stringify(archived) } }
       })
       producer.send.mockImplementation(async () => {
         if (failing === 'send') throw new Error('no connection')
@@ -211,6 +224,52 @@ describe('replay', () => {
       failing = 'archive'
       await expect(replay(argv)).rejects.toThrow(/^no connection$/)
       expect(steps).toEqual([])
+    })
+
+    it.each([
+      [['--reset']],
+      [['--reset', '--trip', 'trip-1']],
+      [['--reset', '--since', '2026-01-01']],
+    ])('changes nothing when the archive holds no event.json: %j', async (argv) => {
+      s3Mock.on(ListObjectsV2Command).resolves({ Contents: [{ Key: 'events/2026/06/03/x/photo.jpg' }] })
+      await expect(replay(argv)).rejects.toThrow(/^no archived event matches: check WOS_ARCHIVE_BUCKET.*$/)
+      expect(steps).toEqual([])
+    })
+
+    it('looks for an event.json on every page of the listing before the clearing', async () => {
+      const key = `events/2026/06/03/${archived.eventId}`
+      s3Mock.on(ListObjectsV2Command).callsFake(({ ContinuationToken }) =>
+        ContinuationToken
+          ? { Contents: [{ Key: `${key}/event.json` }] }
+          : { Contents: [{ Key: `${key}/attachment.jpg` }], NextContinuationToken: 'page-2' },
+      )
+      await replay(['--reset', '--trip', 'trip-1'])
+      expect(steps.at(-1)).toBe('send')
+    })
+
+    it('gives the bare error for a trip that neither the ledger nor the archive knows', async () => {
+      ddbMock.on(GetCommand).resolves({})
+      await expect(replay(['--reset', '--trip', 'typo'])).rejects.toThrow(/^no archived event matches: .* and --trip typo$/)
+      expect(steps).toEqual(['archive'])
+    })
+
+    it('says that the replay has to run again when it stops part way and the ledger was lost', async () => {
+      ddbMock.on(GetCommand).resolves({})
+      failing = 'send'
+      await expect(replay(['--reset', '--trip', 'trip-1'])).rejects.toThrow(/^no connection\n.*run the replay again/s)
+    })
+
+    it('says that the replay has to run again when the ledger knows the trip and the archive does not', async () => {
+      await expect(replay(['--reset', '--trip', 'trip-2'])).rejects.toThrow(
+        /^no archived event matches: .* and --trip trip-2\n.*run the replay again/s,
+      )
+      expect(steps).toEqual(['positions of TRIP#trip-2', 'archive'])
+    })
+
+    it('says so too when an earlier run has already cleared the positions of the trip', async () => {
+      ddbMock.on(GetCommand).callsFake(({ Key }) => ({ Item: { ...Key, tripId: 'trip-1' } }))
+      failing = 'send'
+      await expect(replay(['--reset', '--trip', 'trip-1'])).rejects.toThrow(/^no connection\n.*run the replay again/s)
     })
 
     it('changes nothing when Kafka cannot be reached', async () => {

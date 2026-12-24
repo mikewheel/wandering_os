@@ -111,16 +111,19 @@ export function parseArgs(argv: string[]): ReplayArgs {
   return result
 }
 
-/** Forget where the graph-writer left a trip's chains, and its counts, so that a replay builds them anew. */
+/**
+ * Forget where the graph-writer left a trip's chains, and its counts, so that a
+ * replay builds them anew. Returns whether the ledger has a row for the trip.
+ */
 export async function clearTripPositions(
   ddb: DynamoDBDocumentClient,
   table: string,
   tripId: string,
-): Promise<void> {
+): Promise<boolean> {
   const Key = { pk: `TRIP#${tripId}`, sk: 'STATE' }
   const { Item } = await ddb.send(new GetCommand({ TableName: table, Key, ConsistentRead: true }))
   const names = Object.keys(Item ?? {}).filter((name) => /^((first|last)(Event|Geo)|count_)/.test(name))
-  if (names.length === 0) return
+  if (names.length === 0) return Item !== undefined
   await ddb.send(
     new UpdateCommand({
       TableName: table,
@@ -129,6 +132,7 @@ export async function clearTripPositions(
       ExpressionAttributeNames: Object.fromEntries(names.map((name) => [`#${name}`, name])),
     }),
   )
+  return true
 }
 
 /**
@@ -222,18 +226,32 @@ function parseArchived(key: string, text: string): Envelope {
 }
 
 async function* listArchivedEnvelopes(s3: S3Client, bucket: string): AsyncGenerator<Envelope> {
+  for await (const key of listEventKeys(s3, bucket)) {
+    const body = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
+    yield parseArchived(key, await body.Body!.transformToString())
+  }
+}
+
+async function* listEventKeys(s3: S3Client, bucket: string): AsyncGenerator<string> {
   let token: string | undefined
   do {
     const page = await s3.send(
       new ListObjectsV2Command({ Bucket: bucket, Prefix: 'events/', ContinuationToken: token }),
     )
     for (const object of page.Contents ?? []) {
-      if (!object.Key?.endsWith('/event.json')) continue
-      const body = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: object.Key }))
-      yield parseArchived(object.Key, await body.Body!.transformToString())
+      if (object.Key?.endsWith('/event.json')) yield object.Key
     }
     token = page.NextContinuationToken
   } while (token)
+}
+
+class NoEventError extends Error {
+  constructor(bucket: string, { trip, since }: ReplayScope = {}) {
+    const flags = [trip && `--trip ${trip}`, since && `--since ${since}`].filter(Boolean)
+    super(
+      `no archived event matches: check WOS_ARCHIVE_BUCKET (${bucket})${flags.length > 0 ? ` and ${flags.join(' ')}` : ''}`,
+    )
+  }
 }
 
 const PRODUCER_CONFIG = { idempotent: true, maxInFlightRequests: 5 }
@@ -278,15 +296,19 @@ export async function replay(argv: string[]): Promise<void> {
   const table = process.env.WOS_LEDGER_TABLE
   const kafka = args.dryRun ? undefined : kafkaFromEnv()
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  const s3 = new S3Client({})
 
   const tripIds = await tripsToClear(ddb, table, args)
   if (kafka) await checkKafka(kafka)
+  if (tripIds.length > 0 && (await listEventKeys(s3, bucket).next()).done) throw new NoEventError(bucket)
+  let cleared = 0
   try {
-    for (const tripId of tripIds) await clearTripPositions(ddb, table!, tripId)
-    if (tripIds.length > 0) console.log(`cleared the chain positions of ${tripIds.length} trips`)
-    await sendArchive(bucket, ddb, table, args, kafka)
+    for (const tripId of tripIds) if (await clearTripPositions(ddb, table!, tripId)) cleared += 1
+    if (cleared > 0) console.log(`cleared the chain positions of ${cleared} trips`)
+    await sendArchive(s3, bucket, ddb, table, args, kafka)
   } catch (err) {
-    if (tripIds.length === 0) throw err
+    // a mistyped --trip: nothing was cleared, and another run would find no event either
+    if (tripIds.length === 0 || (cleared === 0 && err instanceof NoEventError)) throw err
     throw new Error(
       `${(err as Error).message}\nThe replay is not complete, and the chain positions of up to ${tripIds.length} trips are cleared: run the replay again, or the next event of a trip is not linked to its earlier ones. When an archived event is not valid, correct it or the schema first. A run with --dry-run reads the whole archive and changes nothing.`,
       { cause: err },
@@ -296,13 +318,15 @@ export async function replay(argv: string[]): Promise<void> {
 
 /** Read the archive, bring the ledger up to date and send the events in scope. Without Kafka it prints the first ones. */
 async function sendArchive(
+  s3: S3Client,
   bucket: string,
   ddb: DynamoDBDocumentClient,
   table: string | undefined,
   args: ReplayArgs,
   kafka: Kafka | undefined,
 ): Promise<void> {
-  const { scoped, tripDeletes } = await readArchive(new S3Client({}), bucket, args)
+  const { scoped, tripDeletes } = await readArchive(s3, bucket, args)
+  if (scoped.length === 0) throw new NoEventError(bucket, args)
   const { send, leftOut } = withoutDeletedTrips(scoped, tripDeletes)
   const ordered = sortForReplay(send)
   console.log(`replay scope: ${ordered.length} envelopes${args.trip ? ` (trip ${args.trip})` : ''}`)
