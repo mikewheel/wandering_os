@@ -624,9 +624,18 @@ final class FakeEventServer: EventStateFetching {
     private(set) var asked: [UUID] = []
     /// Runs before the next answer, then clears.
     var beforeAnswer: (() async -> Void)?
+    /// How long each answer takes.
+    var delay: Duration = .zero
+    /// The most questions that waited for an answer at the same time.
+    private(set) var mostAtOnce = 0
+    private var waiting = 0
 
     func state(of eventId: UUID) async throws -> EventServerState {
         asked.append(eventId)
+        waiting += 1
+        mostAtOnce = max(mostAtOnce, waiting)
+        defer { waiting -= 1 }
+        if delay > .zero { try await Task.sleep(for: delay) }
         let hook = beforeAnswer
         beforeAnswer = nil
         let answer = answers.isEmpty ? nil : answers.removeFirst()

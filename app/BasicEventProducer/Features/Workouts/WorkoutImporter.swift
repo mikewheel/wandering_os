@@ -303,6 +303,7 @@ final class WorkoutImporter {
         }
         routesWaiting = result.routesWaiting
         routesUnanswered = result.routesUnanswered
+        result.routePoints = fixes.count
         lastImportAt = now()
         lastSummary = result.summary
         return Stored(workoutIds: workouts.ids, hasFixes: !fixes.isEmpty)
@@ -370,40 +371,59 @@ final class WorkoutImporter {
     /// reads, and the routes left wait for the next import.
     private func importRoutes(into result: inout WorkoutImportResult) async -> [Event] {
         let waiting = WorkoutRouteBacklog.load(from: defaults).entries.filter(canTakeRoute)
-        // All at once, so that a server that does not answer costs the time of one question.
-        let questions = waiting.map { entry in
+        var fixes: [Event] = []
+        var serverAnswers = true
+        for start in stride(from: 0, to: waiting.count, by: Self.questionsAtOnce) {
+            let group = waiting[start...].prefix(Self.questionsAtOnce)
+            let answered = serverAnswers ? await removeDeleted(group) : []
+            serverAnswers = !answered.isEmpty
+            for entry in group {
+                // The owner can turn routes off, or delete the workout or its trip, during the questions.
+                guard canTakeRoute(of: entry) else { continue }
+                guard answered.contains(entry.sample.uuid) else {
+                    result.routesUnanswered += 1
+                    continue
+                }
+                let route: [CLLocation]?
+                do {
+                    route = try await source.route(ofWorkout: entry.sample.uuid)
+                } catch {
+                    result.routeError = Self.describe(error)
+                    // Any failure but `WorkoutSourceError` counts as this route's own.
+                    if error is WorkoutSourceError { return fixes }
+                    route = nil
+                }
+                // The same can happen during the read.
+                guard canTakeRoute(of: entry) else { continue }
+                if let route {
+                    fixes += save(route, of: entry)
+                    updateBacklog { $0.remove(entry.sample.uuid) }
+                } else {
+                    updateBacklog { $0.removeExpired(at: now(), only: entry.sample.uuid) }
+                }
+            }
+        }
+        return fixes
+    }
+
+    /// The server runs ten requests at a time, the phone's uploads among them.
+    /// Several at once, so that a server that does not answer costs an import
+    /// the time of one question: no other group is asked about after it.
+    private static let questionsAtOnce = 4
+
+    /// Asks the server which of these workouts were deleted, takes those off
+    /// the list, and returns the workouts it answered about.
+    private func removeDeleted(_ group: ArraySlice<WorkoutRouteBacklog.Entry>) async -> Set<UUID> {
+        let questions = group.map { entry in
             Task { await eventState.wasDeleted(entry.eventId, ofTrip: entry.tripId) }
         }
-        var fixes: [Event] = []
-        for (entry, question) in zip(waiting, questions) {
-            let wasDeleted = await question.value
-            if wasDeleted == true { updateBacklog { $0.remove(entry.sample.uuid) } }
-            // The owner can turn routes off, or delete the workout or its trip, during the question.
-            guard canTakeRoute(of: entry) else { continue }
-            guard wasDeleted != nil else {
-                result.routesUnanswered += 1
-                continue
-            }
-            let route: [CLLocation]?
-            do {
-                route = try await source.route(ofWorkout: entry.sample.uuid)
-            } catch {
-                result.routeError = Self.describe(error)
-                // Any failure but `WorkoutSourceError` counts as this route's own.
-                if error is WorkoutSourceError { break }
-                route = nil
-            }
-            // The same can happen during the read.
-            guard canTakeRoute(of: entry) else { continue }
-            if let route {
-                fixes += save(route, of: entry)
-                updateBacklog { $0.remove(entry.sample.uuid) }
-            } else {
-                updateBacklog { $0.removeExpired(at: now(), only: entry.sample.uuid) }
-            }
+        var answered: Set<UUID> = []
+        for (entry, question) in zip(group, questions) {
+            guard let wasDeleted = await question.value else { continue }
+            answered.insert(entry.sample.uuid)
+            if wasDeleted { updateBacklog { $0.remove(entry.sample.uuid) } }
         }
-        result.routePoints = fixes.count
-        return fixes
+        return answered
     }
 
     /// Whether the route of a listed workout may be read and stored now, as

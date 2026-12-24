@@ -1737,6 +1737,44 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertFalse(importer.routesWaitForServer)
     }
 
+    /// The server runs few requests at once, and the phone's uploads need some of them.
+    func testAtMostFourWorkoutsAreAskedAboutAtOnce() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let runs = (0..<10).map { workout(startingAgo: Double(7_000 - $0 * 600), lasting: 300) }
+        for run in runs { source.routes[run.uuid] = route(of: run) }
+        queue(runs)
+        await importer.setEnabled(true)
+        website.delay = .milliseconds(30)
+
+        await importer.setRoutesEnabled(true)
+
+        XCTAssertEqual(website.mostAtOnce, 4)
+        XCTAssertEqual(website.asked, runs.map { WorkoutIdentity.eventId(forWorkout: $0.uuid) })
+        XCTAssertEqual(runs.map { routeFixes(of: $0).count }, Array(repeating: 5, count: 10))
+    }
+
+    func testAServerThatDoesNotAnswerIsAskedAboutTheFirstFourWorkoutsOnly() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let runs = (0..<10).map { workout(startingAgo: Double(7_000 - $0 * 600), lasting: 300) }
+        for run in runs { source.routes[run.uuid] = route(of: run) }
+        queue(runs)
+        await importer.setEnabled(true)
+        isOffline = true
+
+        await importer.setRoutesEnabled(true)
+        XCTAssertEqual(website.asked.count, 4)
+        XCTAssertTrue(source.routeReads.isEmpty)
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 10 routes still to come")
+        XCTAssertTrue(importer.routesWaitForServer)
+
+        // One answer in a group is enough to go on.
+        isOffline = false
+        website.answers = Array(repeating: .failure(URLError(.timedOut)), count: 3)
+        await importer.importNew()
+        XCTAssertEqual(importer.lastSummary, "Added 35 route points · 3 routes still to come")
+        XCTAssertEqual(website.asked.count, 14)
+    }
+
     func testEachWorkoutIsAskedAboutOnceInAnImportAndAllAtOnce() async {
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let first = workout(startingAgo: 3_600), second = workout(startingAgo: 3_000)
