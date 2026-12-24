@@ -6,7 +6,7 @@ import * as cloudfront from 'aws-cdk-lib/aws-cloudfront'
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
-import { sharpLinuxBundling } from './bundling.js'
+import { NODE_RUNTIME, sharpLinuxBundling } from './bundling.js'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
@@ -263,7 +263,6 @@ export class WebStack extends Stack {
     // from a mac produce the same working bundle CI does — no Docker needed.
     const bundling: NodejsFunctionProps['bundling'] = sharpLinuxBundling({
       format: OutputFormat.ESM,
-      target: 'node22',
       sourceMap: true,
       mainFields: ['module', 'main'],
       banner:
@@ -289,7 +288,7 @@ export class WebStack extends Stack {
     this.publisherFn = new NodejsFunction(this, 'PublisherFn', {
       entry: join(servicesDir, 'publisher', 'src', 'handler.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.minutes(5), // a photo-heavy trip re-encodes everything
       memorySize: 1536, // sharp is CPU-bound; memory buys vCPU
       bundling,
@@ -338,7 +337,7 @@ export class WebStack extends Stack {
     this.livePublisherFn = new NodejsFunction(this, 'LivePublisherFn', {
       entry: join(servicesDir, 'live-publisher', 'src', 'handler.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       // the trip_end batch of a held trip (§9.3) encodes all of its photos
       timeout: Duration.minutes(5),
       memorySize: 1536,

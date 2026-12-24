@@ -12,7 +12,7 @@ Each workflow runs when a change touches its paths or its own file, and can also
 |---|---|---|---|
 | [app-ci.yml](../.github/workflows/app-ci.yml) | `app/**` | pull requests | Simulator build and unit tests on macOS |
 | [backend-ci.yml](../.github/workflows/backend-ci.yml) | `services/**`, `infra/**`, `tools/**`, `bootstrap/**`, `justfile`, `web/src/securityHeaders.ts`, `package.json`, `package-lock.json`, `tsconfig.base.json` | pull requests, `main` | Type check, all workspace tests with coverage thresholds, `cdk synth` |
-| [flink-ci.yml](../.github/workflows/flink-ci.yml) | `flink/**` | pull requests, `main` | Gradle tests on Java 17 |
+| [flink-ci.yml](../.github/workflows/flink-ci.yml) | `flink/**` | pull requests, `main` | Gradle tests and the JAR build on Java 17 |
 | [web-ci.yml](../.github/workflows/web-ci.yml) | `web/**`, `services/api/src/multipart.ts`, `package.json`, `package-lock.json`, `tsconfig.base.json` | pull requests, `main` | Unit tests, build, Playwright; the voice note and video tests also on macOS |
 
 A new push to a pull request cancels the run in progress. Runs on `main` always finish.
@@ -49,6 +49,8 @@ Builds the viewer, syncs `web/dist` to the site bucket and invalidates CloudFron
 2. Updates the Flink application to use it. The application must be stopped. If it is running, the job fails after the upload; run `just live-down` and dispatch again.
 
 The next `just live-up` runs the new code.
+
+A Flink version upgrade also changes the runtime in [flink-stack.ts](../infra/lib/flink-stack.ts), and the JAR has to match the runtime's Flink version. Once the upgrade is on `main`, the next `backend-deploy`, whatever it was dispatched for, changes the runtime, and CloudFormation applies that to a running application at once, with the JAR it already has. Dispatch that `backend-deploy` with the application stopped, follow it with `flink-deploy`, and start the application only after both.
 
 ### flink-live-smoke.yml
 
@@ -148,6 +150,29 @@ aws cloudformation wait stack-delete-complete --stack-name WosObservabilityStack
 ```
 
 The stack holds the dashboard and a saved query, and the next deploy of a version that has it creates it again.
+
+### Reverting a Flink version upgrade
+
+A Flink version upgrade changes the runtime in [flink-stack.ts](../infra/lib/flink-stack.ts) and the JAR. Managed Flink restores a snapshot only into the Flink version that wrote it or a newer one, and `just live-up` and the app's switch start from the newest snapshot. Once the application has run on the newer version, start it once by hand after the revert:
+
+1. Stop the application: `just live-down`, or, if the job is failing, `aws kinesisanalyticsv2 stop-application --application-name wos-stream-intelligence --region us-east-1 --force`.
+2. Merge the revert, then dispatch `backend-deploy` and then `flink-deploy`.
+3. List the snapshots, oldest first, with the runtime that wrote each:
+   ```bash
+   aws kinesisanalyticsv2 list-application-snapshots --application-name wos-stream-intelligence --region us-east-1 \
+     --query 'sort_by(SnapshotSummaries,&SnapshotCreationTimestamp)[].[SnapshotCreationTimestamp,SnapshotName,RuntimeEnvironment]' --output text
+   ```
+4. If `wos.events.v1` still holds every event since the newest snapshot of the older runtime, start from that snapshot. The job reads those events again and emits their stays again under the same ids. The topic keeps events for 7 days, Confluent's default, unless its `retention.ms` was changed.
+   ```bash
+   aws kinesisanalyticsv2 start-application --application-name wos-stream-intelligence --region us-east-1 \
+     --run-configuration '{"FlinkRunConfiguration":{"AllowNonRestoredState":true},"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"RESTORE_FROM_CUSTOM_SNAPSHOT","SnapshotName":"<name>"}}'
+   ```
+   Otherwise start without state. The job then resumes from the offsets it committed to Kafka, and a trip in progress starts over: its live statistics count from the restart, and a stay open across it loses its start.
+   ```bash
+   aws kinesisanalyticsv2 start-application --application-name wos-stream-intelligence --region us-east-1 \
+     --run-configuration '{"FlinkRunConfiguration":{"AllowNonRestoredState":true},"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"SKIP_RESTORE_FROM_SNAPSHOT"}}'
+   ```
+5. The next `just live-down` writes a snapshot of the older version, and `just live-up` and the switch start from it.
 
 ## 6. Deploying from a laptop
 

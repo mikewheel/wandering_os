@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, beforeAll } from 'vitest'
 import { Match, Template } from 'aws-cdk-lib/assertions'
 import { makeApp, type WosApp } from '../lib/app.js'
@@ -105,6 +106,20 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
       expect(tags.stack).toBe(stack.stackName)
       expect(tags.env).toBe('prod')
     }
+  })
+})
+
+describe('the Node.js runtime', () => {
+  it('every project function runs on nodejs26.x', () => {
+    let functions = 0
+    for (const [name, template] of Object.entries(templates)) {
+      for (const [id, fn] of Object.entries(template.findResources('AWS::Lambda::Function'))) {
+        if (id.startsWith('Custom')) continue // CDK's own handlers, whose runtime CDK picks
+        functions += 1
+        expect(fn.Properties.Runtime, `${name}/${id}`).toBe('nodejs26.x')
+      }
+    }
+    expect(functions).toBeGreaterThan(10)
   })
 })
 
@@ -254,6 +269,16 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
       // the name CloudFormation gave the ACL: the first part of its Ref, name|id|scope
       expect(metric.slice(2, 6)).toEqual(['Rule', 'ALL', 'WebACL', expect.stringMatching(/^<item 0 of <split <WosWebStack:ExportsOutputRefWebAcl/)])
     }
+  })
+
+  it('charts Flink restarts as numRestarts, which Flink 2 publishes in place of fullRestarts', () => {
+    const flink = dashboardBody()
+      .widgets.flatMap((widget) => widget.properties.metrics ?? [])
+      .filter((metric) => metric[0] === 'AWS/KinesisAnalytics')
+    expect(flink.map((metric) => metric.slice(1, 4))).toEqual([
+      ['KPUs', 'Application', 'wos-stream-intelligence'],
+      ['numRestarts', 'Application', 'wos-stream-intelligence'],
+    ])
   })
 
   it('saves the query just trace runs as WosTrace, over every function log group and the access log', () => {
@@ -1110,13 +1135,22 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     expect(behaviors[index]!.CachePolicyId).not.toEqual(behaviors[wildcard]!.CachePolicyId)
   })
 
-  it('MSF app is defined (FLINK-1_20, snapshots on) but never auto-started', () => {
+  it('MSF app is defined (FLINK-2_3, snapshots on) but never auto-started', () => {
     templates.flink!.hasResourceProperties('AWS::KinesisAnalyticsV2::Application', {
-      RuntimeEnvironment: 'FLINK-1_20',
+      RuntimeEnvironment: 'FLINK-2_3',
       ApplicationConfiguration: {
         ApplicationSnapshotConfiguration: { SnapshotsEnabled: true },
       },
     })
+  })
+
+  // flink-ci runs RuntimeVersionTest, the same check from the JAR's side.
+  it('MSF runtime runs the Flink version flink/build.gradle builds the JAR against', () => {
+    const gradle = readFileSync(new URL('../../flink/build.gradle', import.meta.url), 'utf8')
+    const version = /^def flinkVersion = '(\d+)\.(\d+)\.\d+'$/m.exec(gradle)
+    expect(version, 'flinkVersion in flink/build.gradle').not.toBeNull()
+    const [app] = Object.values(templates.flink!.findResources('AWS::KinesisAnalyticsV2::Application'))
+    expect(app!.Properties.RuntimeEnvironment).toBe(`FLINK-${version![1]}_${version![2]}`)
   })
 
   it('MSF property map carries the bus secret ARN, never SASL values (runtime resolution)', () => {

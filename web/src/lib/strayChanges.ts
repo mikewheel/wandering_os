@@ -4,7 +4,8 @@ import { leavesWith, OVERLAY_TTL_MS, recordChange, replaces, valueShown, type Ow
 /**
  * The owner's accepted edits and deletes of strays, shown on the homepage
  * before the atlas shows them. The atlas is rebuilt within about two minutes
- * of a change, and the homepage reads it again only while a trip is live.
+ * of a change, and the homepage reads it again only while a trip is live and
+ * for three minutes after a request whose answer was lost.
  * Each atlas the page reads drops the changes it shows, and those it has not
  * shown within `OVERLAY_TTL_MS`, as on a trip page. The page then shows what
  * the atlas has. An edit is done when that is another text than the atlas had

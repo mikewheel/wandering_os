@@ -1,6 +1,6 @@
 # Local stream stack for dev runs and retro batch replays (PRD §11.2):
-# Redpanda (Kafka API, PLAINTEXT) + Flink 1.20 jobmanager/taskmanager on
-# Java 11 — the same Flink line and JVM major as the MSF runtime.
+# Redpanda (Kafka API, PLAINTEXT) + Flink 2.3.0 jobmanager/taskmanager on
+# Java 17 — the same Flink version and JVM major as the MSF runtime.
 #
 #   cd flink && ./gradlew shadowJar
 #   docker compose -f dev/docker-compose.yml up -d
@@ -42,7 +42,7 @@ services:
         rpk topic create wos.derived.v1 --partitions 3 -X brokers=redpanda:9092 || true
 
   jobmanager:
-    image: flink:1.20-scala_2.12-java11
+    image: flink:2.3.0-scala_2.12-java17
     command: jobmanager
     ports:
       - "8081:8081" # Flink dashboard
@@ -55,7 +55,7 @@ services:
       - ../build/libs:/opt/wos:ro
 
   taskmanager:
-    image: flink:1.20-scala_2.12-java11
+    image: flink:2.3.0-scala_2.12-java17
     command: taskmanager
     depends_on:
       - jobmanager

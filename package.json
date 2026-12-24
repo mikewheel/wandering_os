@@ -5,7 +5,7 @@
   "description": "Field-data platform: iOS capture → Kafka → S3 + knowledge graph → MCP + bot + live trip pages",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": "^24.15.0 || >=26"
   },
   "workspaces": [
     "services/*",
