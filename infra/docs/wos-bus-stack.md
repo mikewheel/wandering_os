@@ -31,7 +31,7 @@ The archiver writes each event to the archive bucket and stamps `archivedAt` and
 
 | Piece | Settings |
 | --- | --- |
-| Lambda | Node.js 22, 60 s and 512 MB by default. It uses the AWS SDK of the Lambda runtime unless `bundleAwsSdk` is set |
+| Lambda | Node.js 26, 60 s and 512 MB by default. It uses the AWS SDK of the Lambda runtime unless `bundleAwsSdk` is set |
 | One event-source mapping per topic | Batch size 100 by default, 2 s batching window, starts at the earliest retained record |
 | `OffsetLagAlarm` | Lag above 1000 for 30 minutes. Emails through the `CostAlerts` topic |
 

@@ -9,7 +9,8 @@ struct LibraryCapturePlan: Equatable {
         case missing
         /// "Include Location" is off.
         case switchedOff
-        /// Inside a zone that drops coordinates.
+        /// Inside a zone that drops coordinates, or zones may be missing on
+        /// the phone.
         case privacyZone
     }
 

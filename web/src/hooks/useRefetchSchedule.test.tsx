@@ -13,11 +13,12 @@ const edit = (eventId: string, acceptedAt: number): OwnerChange => ({
   acceptedAt,
 })
 
-/** Renders the hook with a list of changes that a test can replace. */
-function schedule(initial: OwnerChange[]) {
+/** Renders the hook with a list of changes and one other time to start from, which a test can replace. */
+function schedule(initial: OwnerChange[], publishedAt: number | null = null) {
   const refetch = vi.fn<(scheduledAt: number) => void>()
-  const hook = renderHook(({ changes }) => useRefetchSchedule(changes, refetch), {
-    initialProps: { changes: initial },
+  const initialProps: { changes: OwnerChange[]; publishedAt?: number | null } = { changes: initial, publishedAt }
+  const hook = renderHook(({ changes, publishedAt }) => useRefetchSchedule(changes, [null, publishedAt ?? null], refetch), {
+    initialProps,
   })
   return { refetch, ...hook }
 }
@@ -77,6 +78,15 @@ describe('useRefetchSchedule', () => {
     ])
   })
 
+  it('starts over from a time after the newest change, such as that of a lost answer', () => {
+    const { refetch, rerender } = schedule([edit('photo', START)])
+    vi.advanceTimersByTime(30_000)
+    const calls = refetch.mock.calls.length
+    rerender({ changes: [edit('photo', START)], publishedAt: START + 30_000 })
+    vi.advanceTimersByTime(REFETCH_DELAYS_MS[0] ?? 0)
+    expect(refetch.mock.calls.slice(calls).map(([at]) => at)).toEqual([START + 30_000 + (REFETCH_DELAYS_MS[0] ?? 0)])
+  })
+
   it('starts over from a newer change', () => {
     const { refetch, rerender } = schedule([edit('photo', START)])
     vi.advanceTimersByTime(30_000)
@@ -87,11 +97,28 @@ describe('useRefetchSchedule', () => {
     expect(refetch.mock.calls.slice(calls).map(([at]) => at)).toEqual([START + 30_000 + (REFETCH_DELAYS_MS[0] ?? 0)])
   })
 
+  it('fetches after a Re-publish with no change waiting', () => {
+    const { refetch } = schedule([], START)
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(refetch.mock.calls.map(([at]) => at)).toEqual(REFETCH_DELAYS_MS.map((delay) => START + delay))
+  })
+
+  it('goes on after a Re-publish once a newer change is settled', () => {
+    const { refetch, rerender } = schedule([edit('photo', START + 1_000)], START)
+    vi.advanceTimersByTime(1_000 + (REFETCH_DELAYS_MS[0] ?? 0))
+    expect(refetch.mock.calls.map(([at]) => at)).toEqual([START + 1_000 + (REFETCH_DELAYS_MS[0] ?? 0)])
+    rerender({ changes: [], publishedAt: START })
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(refetch.mock.calls.slice(1).map(([at]) => at)).toEqual(
+      REFETCH_DELAYS_MS.slice(1).map((delay) => START + delay),
+    )
+  })
+
   it('uses the newest refetch callback without starting over', () => {
     const first = vi.fn<(scheduledAt: number) => void>()
     const second = vi.fn<(scheduledAt: number) => void>()
     const changes = [edit('photo', START)]
-    const { rerender } = renderHook(({ refetch }) => useRefetchSchedule(changes, refetch), {
+    const { rerender } = renderHook(({ refetch }) => useRefetchSchedule(changes, [], refetch), {
       initialProps: { refetch: first },
     })
     vi.advanceTimersByTime(1_000)

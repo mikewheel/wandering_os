@@ -7,6 +7,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda'
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import { applyStandardTags } from './tags.js'
+import { NODE_RUNTIME } from './bundling.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
 import type { WosConfig } from './config.js'
@@ -48,7 +49,6 @@ export class McpStack extends Stack {
 
     const bundling: NodejsFunctionProps['bundling'] = {
       format: OutputFormat.ESM,
-      target: 'node22',
       sourceMap: true,
       mainFields: ['module', 'main'],
       banner:
@@ -96,7 +96,7 @@ export class McpStack extends Stack {
     this.fn = new NodejsFunction(this, 'McpFn', {
       entry: join(servicesDir, 'mcp', 'src', 'handler.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(29), // tools cap graph queries at 10 s (§7.1)
       memorySize: 512,
       bundling,

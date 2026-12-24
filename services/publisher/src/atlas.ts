@@ -238,17 +238,22 @@ export interface AtlasStrayPorts {
  * an error here. When no atlas object exists yet the create seeds the trips
  * half from trips/index.json (seedTripsFromIndex) so a first stray never
  * publishes an empty-trips homepage over already-published trips.
+ * `fromFallback` is that of the strays it wrote, as in PublishResult.
  */
 export async function publishAtlasStrays(
   ports: AtlasStrayPorts,
-): Promise<{ strays: number; changed: boolean }> {
+): Promise<{ strays: number; changed: boolean; fromFallback: boolean }> {
   const zones = await ports.loadZones()
   const pageFiles = createPageFiles(ports.assets, ATLAS_ASSET_DIR, ports.log)
-  const { result: strays, revisions } = await buildWithRevisions(
+  const {
+    result: { strays, fromFallback },
+    revisions,
+  } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
     async (current) => {
       // read again on each attempt, for what arrived while the last one built
-      const rows = reviseStrays(await ports.strays.loadStrays(), current)
+      const loaded = await ports.strays.loadStrays()
+      const rows = reviseStrays(loaded.strays, current)
       // a reply's `meta.replyTo` can write the question's id in another case
       const listed = new Map(rows.map((row) => [row.id.toLowerCase(), row.id]))
       const built: AtlasStray[] = []
@@ -278,7 +283,7 @@ export async function publishAtlasStrays(
           ...(files ? { media: files.media } : {}),
         })
       }
-      return built
+      return { strays: built, fromFallback: loaded.fromFallback ?? false }
     },
     pageFiles.made,
   )
@@ -308,7 +313,7 @@ export async function publishAtlasStrays(
   const purge = deletedAssetKeys(ATLAS_ASSET_DIR, revisions)
   if (purge.length > 0) await ports.writer.deleteKeys(purge)
   ports.log?.info('atlas strays regenerated', { strays: strays.length, changed })
-  return { strays: strays.length, changed }
+  return { strays: strays.length, changed, fromFallback }
 }
 
 // ---------------------------------------------------------------------------

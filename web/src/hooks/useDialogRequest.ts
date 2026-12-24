@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { messageOf } from '../lib/owner'
+import { canHaveGoneThrough, messageOf } from '../lib/owner'
 import { useMounted } from './useMounted'
 
 /** A failure that has been on the screen for less than this counts as unread when the dialog is closed. */
@@ -18,6 +18,8 @@ export interface DialogHost {
   onLeave: () => void
   /** The request of a dialog that is off the screen failed. The caller says so. */
   onFail: (message: string) => void
+  /** The request failed, and it can have gone through. The caller looks whether the page's file has it. */
+  onUnanswered?: () => void
 }
 
 /**
@@ -27,10 +29,14 @@ export interface DialogHost {
  * the screen hands it to the page too. So does one that is closed just after
  * its request failed: that press was meant for the running request.
  *
+ * `arrived` says that the page shows what was last sent. A failed request
+ * whose answer was lost has gone through then, so a dialog off the screen is
+ * done. One on the screen stays for the owner to close.
+ *
  * A dialog that the page removes while its request runs reports nothing more,
  * and the work in `send` goes on.
  */
-export function useDialogRequest(host: DialogHost) {
+export function useDialogRequest(host: DialogHost, arrived = false) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const inFlight = useRef(false)
@@ -48,6 +54,11 @@ export function useDialogRequest(host: DialogHost) {
     if (!host.hidden) away.current = false
   }, [host.hidden])
 
+  const wentThrough = arrived && host.hidden && error !== null
+  useEffect(() => {
+    if (wentThrough) hostRef.current.onClose()
+  }, [wentThrough])
+
   const send = async (task: () => Promise<void>) => {
     if (inFlight.current) return
     inFlight.current = true
@@ -64,6 +75,7 @@ export function useDialogRequest(host: DialogHost) {
       setError(message)
       setBusy(false)
       if (away.current) hostRef.current.onFail(message)
+      if (canHaveGoneThrough(err)) hostRef.current.onUnanswered?.()
       return
     }
     inFlight.current = false

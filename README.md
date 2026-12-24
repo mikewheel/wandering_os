@@ -30,7 +30,7 @@ Open tasks are in [TODO.md](TODO.md).
 
 ### Work on the code
 
-Install Node 22, Java 17, Docker and [just](https://just.systems). `brew install exiftool` enables the photo-metadata tests.
+Install Node 26 (24.15 or later also works; 25 is not supported), Java 17, Docker and [just](https://just.systems). `brew install exiftool` enables the photo-metadata tests.
 
 ```bash
 npm ci                                      # run again after every pull

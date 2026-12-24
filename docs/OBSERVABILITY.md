@@ -36,13 +36,13 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
-| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed` |
+| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed`; `archived envelope unreadable`, a warning that an event with an edited text was answered without its place |
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
 | `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted, answers a deleted question or belongs to a deleted trip, and `runSize` for [location fixes stored together](../services/graph-writer/README.md#runs-of-location-fixes); `replies removed`, with the `replyIds`, when the delete of a question to `@bot` removes its replies; `trip_delete forwarded`, when it sends a `trip_delete` to the live-publisher before it writes the batch, and `trip removed`, with the number of graph nodes removed (`nodes`), once it has removed the trip; `revision forwarded`, after a `record failed`, when it sends an edit or delete of that batch to the live-publisher without having written it |
-| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `deleted`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
-| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `media refusal not recorded`, `video poster failed`, `stale media removed`; `media refused earlier` (info) for a voice note or video that an earlier publish refused; `conditional write lost a race`, with the `key`, when another writer changed `trips/index.json` or `atlas/data.json` first and the write is tried again; `hidden`, `held` or `deleted` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
+| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `deleted`, `waiting for trip_start`, `rebuild left pending`, `built from the archive, will be built again`, `flush failed`; `primary trip source lacks archived events — falling back to the S3 archive`, a warning that the graph answers again after an outage and lacks `missing` events of the trip, and `primary stray source lacks archived events — falling back to the S3 archive` for the homepage map. `trigger` is `kafka` for a rebuild started by a batch of events and `schedule` for one started by the one-minute schedule |
+| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `media refusal not recorded`, `video poster failed`, `stale media removed`; `media refused earlier` (info) for a voice note or video that an earlier publish refused; `conditional write lost a race`, with the `key`, when another writer changed `trips/index.json` or `atlas/data.json` first and the write is tried again; `primary trip source failed — falling back to the S3 archive`, a warning that the graph did not answer or does not have the trip, and `primary stray source failed — falling back to the S3 archive` for the homepage map; `hidden`, `held` or `deleted` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped`, `skipped_deleted` for a question deleted before its turn, or another `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected`; `no visible-trip list; every trip withheld`, a warning that a server for a friend or an anonymous caller has no list of the trips it may show |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
@@ -51,6 +51,8 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 Lambda logs and the access log are kept for 30 days, and Flink logs for 14.
 
 The archiver, graph-writer, responder and live-publisher also log `batch` before they work on a Kafka batch, and the first three log `record failed` before they rethrow. [Following one event](#following-one-event) lists their fields.
+
+The first request to Kafka in each container of `produce`, `graph-writer` and `dependencies` also logs a `TimeoutNegativeWarning`, which Lambda tags `ERROR`. It is harmless: kafkajs sets a timer with a negative delay, and Node runs it after 1 ms.
 
 ```bash
 # Follow one component (AWS CLI v2)
@@ -232,7 +234,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `Upload failed with HTTP <status> — will retry` | S3 answered the PUT with another status |
    | `Interrupted — will retry` | The app stopped while the event was sending, for example after a force quit, and the next launch marked the event failed. The next attempt sends it again, and a file upload that iOS kept going in the background turns it back to sending |
    | `Upload stopped — will retry` | iOS reported the upload cancelled while the event was sending, though the owner did not tap "Cancel upload". The next attempt starts the upload again from the first byte |
-   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again |
+   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again. A file of up to 4 MiB travels in the same request as its event, so the API may have accepted both before the cancel; `just trace <eventId>` shows whether it did |
    | A network error, such as `The Internet connection appears to be offline.` | The upload stopped on the phone's side and starts again after the backoff |
 
 2. Call `/v1/health` and read `dependencies`.
@@ -281,12 +283,14 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `held` | The trip started with "Publish while live" off and has not ended. The `trip_end` batch publishes it. When that batch fails, see [A held trip has no page after it ended](#a-held-trip-has-no-page-after-it-ended) |
    | `deleted` | A `trip_delete` removed the trip. Its page stays down, and `POST /v1/trips/<tripId>/publish` answers `410` |
    | `waiting for trip_start` | The trip has no page, and its `trip_start` has not reached the server. The `trip_start` batch builds the first page with every event before it. Look for the `trip_start` in the app's Outbox |
-   | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again within about two minutes |
+   | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again, usually within two minutes and at most about six |
+   | `built from the archive, will be built again` | The page comes from the archive and can lack recent events. The warning before the line gives the reason: `primary trip source failed …`, with the error of the graph in `err`, or `primary trip source lacks archived events …` when the graph and the archive each lack events of the other. The schedule builds the page again within about two minutes, or after `retryAt` if the line has one. While the graph fails, the attempts move apart, up to six hours. `/v1/health` shows whether the graph is reachable |
+   | `primary trip source lacks archived events — falling back to the S3 archive` | The graph answers again after an outage and lacks `missing` events of the trip. The page has them, from the archive. After an outage of up to about ten minutes the graph-writer still adds them. After a longer one, [replay the trip](GETTING_STARTED.md#185-fill-gaps-in-the-graph), because its next event rebuilds the page from the graph, without them |
    | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
    | [The lines of a failed run](#lines-of-a-failed-run) | For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
 
 2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it. Two kinds of record come sooner: a `trip_delete`, which the graph-writer sends before it writes the batch and logs as `trip_delete forwarded`, and an edit or delete whose batch it could not write, which it logs as `revision forwarded`.
-3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
+3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, `retryAt` is the earliest time of the next scheduled attempt, and `fromArchive` means that the page waits for the graph.
 4. Read the row `sk=STATE` of the same trip. `deletedAt` means a `trip_delete` removed the trip. `visibility: hidden` without it means the trip was unpublished. `publishWhileLive: false` with neither `endedAt` nor `holdReleasedAt` means it is held until it ends, and `POST /v1/trips/<tripId>/publish` releases it.
 5. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
 6. Rebuild the page with `just publish --trip <tripId>`.
@@ -326,6 +330,11 @@ A trip held until it ends gets its first page from the live-publisher's `trip_en
 2. Fix the cause. A trip with too many photos to encode in five minutes logs `Task timed out`. Publish it with `just publish --trip <tripId>`, which has no time limit.
 3. Press **Re-publish** again. Nothing but an edit or a delete rebuilds the page of an ended trip otherwise.
 
+A publish succeeds while the graph does not answer. It builds the page from the archive, which can lack recent events, and logs `primary trip source failed — falling back to the S3 archive`. Once `/v1/health` shows the graph as reachable:
+
+- After an outage of up to about ten minutes, press **Re-publish** again.
+- After a longer one, run `just replay --trip <tripId>` ([GETTING_STARTED §18.5](GETTING_STARTED.md#185-fill-gaps-in-the-graph)). The graph lacks the events that arrived meanwhile, so **Re-publish** would drop them from the page. The replay adds them to the graph and rebuilds the page.
+
 ### Scheduled rebuilds keep failing
 
 Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was. `RebuildFailureAlarm` fires when such lines, or [those of a failed run](#lines-of-a-failed-run), appear in 3 of 12 five-minute periods.
@@ -351,7 +360,7 @@ Every minute the schedule invokes the live-publisher, which rebuilds the pages m
 
 2. For a `flush failed` line, read the marker of its page: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
 3. Fix the cause. `/v1/health` shows whether the graph is reachable.
-4. Rebuild the page now with `just publish --trip <tripId>`, or `just publish --atlas` for the homepage map. The next scheduled attempt rewrites the same files and clears the mark.
+4. Rebuild the page now with `just publish --trip <tripId>`, or `just publish --atlas` for the homepage map. The next scheduled attempt rewrites the same files, and clears the mark if the graph answers.
 
 To have the schedule try again within a minute, remove `retryAt` from the marker. To give up on a page that cannot be rebuilt, remove the mark:
 

@@ -1,6 +1,6 @@
 # Live-publisher
 
-A Lambda function that keeps a trip's public page current while the trip is happening. Each batch of events triggers a rebuild of that trip's files, at most once per 45 seconds. A change that arrives inside those 45 seconds is marked pending, and a one-minute schedule rebuilds the page once they have passed. The function also keeps the homepage map current with events captured outside any trip.
+A Lambda function that keeps a trip's public page current while the trip is happening. Each batch of events triggers a rebuild of that trip's files, at most once per 45 seconds. A change that arrives inside those 45 seconds is marked pending, and a one-minute schedule rebuilds the page once they have passed. A page built from the S3 archive because the graph did not answer is marked pending too, and built again once the graph answers. The function also keeps the homepage map current with events captured outside any trip.
 
 ![The web stack: publishers, blog bucket, CloudFront, viewer](../../docs/diagrams/stack-web.svg)
 
@@ -58,13 +58,14 @@ The graph-writer forwards an `event_delete` also from a batch that it cannot wri
 
 ### Pending rebuilds
 
-Lambda commits a batch's offsets when the handler returns, so a skipped batch does not come back. These fields on the marker record that the page is behind, and a rebuild clears them:
+Lambda commits a batch's offsets when the handler returns, so a skipped batch does not come back. These fields on the marker record that the page is behind. The rebuild that makes the page current clears them:
 
 | Field | Meaning |
 |---|---|
-| `pendingSince` | When the page fell behind: the first skipped batch, or the start of a rebuild whose marker write was lost |
+| `pendingSince` | When the page fell behind: the first skipped batch, or the start of a rebuild whose marker write was lost or that read the archive because the graph did not answer. It keeps its first value while the page is pending |
 | `gsi1pk`, `gsi1sk` | `PUBLISH#PENDING` and the row's `pk`. They list the row in the ledger index `gsi1`, where one query finds every pending page |
 | `retryAt` | Earliest time of the next scheduled attempt, set by a tick |
+| `fromArchive` | The page [was built from the archive](#pages-built-from-the-archive) because the graph did not answer |
 
 A tick works through the pending pages:
 
@@ -72,7 +73,9 @@ A tick works through the pending pages:
 2. Read each marker with a consistent read, because the index can trail the table. Skip the page unless `pendingSince` is set, `lastPublishedAt` is at least 45 seconds old and `retryAt` is absent or past.
 3. Claim the page by setting `retryAt`. Other ticks leave the page alone until then.
 4. Rebuild through the same code as a Kafka batch, with the trip end and the statistics from the marker.
-5. Write the marker without the pending fields.
+5. Write the marker, without the pending fields when the page is current.
+
+A batch that brings nothing for the homepage takes steps 2 to 5 for the homepage.
 
 A skipped change reaches the page after the rest of the window plus one interval of the schedule: within about 1 minute 45 seconds. A rebuild by a tick starts a new window.
 
@@ -85,21 +88,49 @@ Every write to a marker adds one to its `rev` field. A tick's claim and the mark
 | Write | Condition | When the condition fails |
 |---|---|---|
 | The claim | `rev` is the value the tick read | Another writer changed the row first, and the tick skips the page |
-| The marker write that ends a rebuild, on a tick or a batch | `rev` is the value the rebuild started from | The page is marked pending again and the log says `rebuild left pending`. A tick gives up its claim in the same write, and the next tick after the window rebuilds the page |
+| The marker write that ends a rebuild, on a tick or a batch | `rev` is the value the rebuild started from | The page is marked pending again and the log says `rebuild left pending`. A tick gives up its claim in the same write. A batch shortens a tick's claim to the function's five-minute timeout: a tick that is still at work ends within that time, and the claim of one that has finished or failed can have hours left. The next tick after the claim and the window rebuilds the page |
 
 A batch rebuilds without claiming the page, so a tick that finds the page pending can run the same rebuild alongside it. This costs most at the `trip_end` of a held trip whose last fixes were debounced: the batch and the tick both encode every photo of the trip, one of their marker writes is lost, and the next tick rebuilds the trip a third time.
 
 ### Failed rebuilds
 
-A rebuild that throws on a tick is logged as `flush failed`, and the tick goes on to the next page. The page keeps its claim, so the next attempt waits until `retryAt`.
+A rebuild of a pending page that throws is logged as `flush failed`. A tick then goes on to the next page, and a batch ends as usual. The page keeps its claim, so the next attempt waits until `retryAt`.
 
-The claim lasts as long as the page has been pending, between one minute and six hours, and at least as long as the invocation can still run, which is up to the function's five-minute timeout. A page that cannot be rebuilt is attempted about 1, 6, 12, 24, 48 … minutes after the skip, with the wait doubling until it reaches six hours.
+The claim lasts as long as the page has been pending, between one minute and six hours, and at least for the function's five-minute timeout. A page that cannot be rebuilt is attempted about 1, 6, 12, 24, 48 … minutes after the skip, with the wait doubling until it reaches six hours.
 
-A Kafka batch ignores `retryAt`: the next event for the page rebuilds it and clears the mark.
+A Kafka batch with an event for the page ignores `retryAt` and rebuilds it.
+
+### Pages built from the archive
+
+`publishTrip` and `publishAtlasStrays` read the S3 archive when the graph does not answer. The archiver and the graph-writer read the bus separately, so the archive can lack events that the graph already has. This matters most at `trip_end`, after which no event rebuilds the page.
+
+The page from the archive is published, and one marker write records it as built, pending and `fromArchive`. New events debounce as usual, and ticks build the page again:
+
+| Built by | Next attempt |
+|---|---|
+| A batch | The first tick after the window |
+| A tick | At the end of its claim, which stays as after a failed rebuild. The waits double up to six hours, so a page costs about four rebuilds a day while the graph stays paused |
+
+A batch for the page shortens the wait. After the window it rebuilds the page at once. Inside the window its skip removes `retryAt`, so the first tick after the window rebuilds the page.
+
+The wait also ends when the trip is hidden or deleted, which takes the page down. A page is current at once where the archive is the only source, as in Neptune mode. The final-pass publisher and `just publish` leave the marker alone.
+
+### Once the graph answers again
+
+The graph-writer retries a batch for about ten minutes and [gives it up](../graph-writer/README.md#edits-and-deletes-while-the-graph-is-unreachable). After a longer outage the graph answers and lacks those events until `just replay` has run. A tick that builds a `fromArchive` page therefore reads the graph and the archive, lays the ledger's edits and deletes over both, and compares their events ([compare.ts](../publisher/src/compare.ts)):
+
+| The graph | The page is built from | Marker |
+|---|---|---|
+| Has every event of the archive | The graph | Current |
+| Lacks events of the archive | The archive. The log says `primary trip source lacks archived events — falling back to the S3 archive` with their number, or `primary stray source …` for the homepage | Current. The batches that bring these events into the graph, on a retry or from the replay, build the page from it |
+| Lacks events, and has some that the archiver has yet to store | The archive, with the same line | Pending. The next attempt comes at the end of the claim |
+| Has no such trip | The archive | Current |
+
+A batch with an event for the page reads the graph alone, which spares a read of the whole archive for every rebuild of a live trip. After a long outage its page lacks the events that the graph-writer gave up, until the replay. A trip whose `trip_end` is among them stays `archived`, because the marker keeps the end time that an archived page shows.
 
 ### Events outside a trip
 
-A note, photo, voice note, video or other event of a published type without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
+A note, photo, voice note, video or other event of a published type without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and [the first tick or batch](#pending-rebuilds) after the window rebuilds it. Edits and deletes are not held back.
 
 ### Live statistics
 
@@ -120,7 +151,7 @@ Invocations for different partitions can run at the same time, so the marker kee
 | A batch, the second time inside the window | Skipped and marked pending. A tick rewrites the same files once |
 | A batch, the second time after the window, or a batch that bypasses the debounce | Rewrites the same files |
 | A tick, or a tick that starts while a slow one is still running | Finds nothing pending, or finds the page claimed and skips it |
-| An `event_edit` or `event_delete` | Rebuilds the page with the same result, and CloudFront answers the invalidation of a deleted event's files with the one it made for the same reference. While the graph is unreachable, every retry of the graph-writer's batch forwards them again: up to eleven rebuilds, each of which reads the archive |
+| An `event_edit` or `event_delete` | Rebuilds the page with the same result, and CloudFront answers the invalidation of a deleted event's files with the one it made for the same reference. While the graph is unreachable, every retry of the graph-writer's batch forwards them again: up to eleven rebuilds from the archive. Each leaves the page pending, so a tick can add another |
 | A `trip_delete` | The takedown finds nothing left. CloudFront answers the invalidation with the one it made for the same reference. While the graph is unreachable, every retry of the graph-writer's batch forwards the `trip_delete` again, with the same result |
 
 Photos that are already in the blog bucket are skipped, and so are voice notes and videos that the current `MEDIA_PIPELINE_VERSION` wrote there, so a rebuild costs little. A file the cleaner refused, such as an HEVC video, is downloaded once: its original then carries the refusal in its tags, and later rebuilds read the tags in place of the file ([publisher README](../publisher/README.md#voice-notes-and-videos)). A rebuild that made a file loads the trip a second time, for the events that arrived meanwhile. One that found every file loads it once. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
@@ -160,11 +191,12 @@ npm test --workspace services/live-publisher
 | [test/schedule.test.ts](test/schedule.test.ts) | Ticks: duplicates, a tick and a batch on one page, failed rebuilds, unknown events |
 | [test/debounce.test.ts](test/debounce.test.ts) | The timing rules and the pending mark |
 | [test/conflict.test.ts](test/conflict.test.ts) | A marker that changes while its page is rebuilt |
+| [test/graph-outage.test.ts](test/graph-outage.test.ts) | Pages built from the archive while the graph is silent: duplicates, the build from the graph that follows, a graph that lacks events after a long outage, the waits over two days of silence, new events meanwhile, lost marker writes, the homepage and trips that are taken down |
 | [test/atlas.test.ts](test/atlas.test.ts) | Events outside a trip |
 | [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
 | [test/held.test.ts](test/held.test.ts) | Trips held until they end, and batches that arrive before `trip_start` |
 | [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes, `coordsFrom` when an edit gives an event a place or removes it, and the replies to a deleted question on a trip page and the atlas, with the delete delivered twice |
-| [test/revisions-graph-down.test.ts](test/revisions-graph-down.test.ts) | Edits and deletes that the graph-writer forwards from a batch the graph refuses, on every retry, for a trip page and for the homepage. The page is rebuilt from the archive with the changes and the stays it had, and every retry writes the same page and sends CloudFront the same requests |
+| [test/revisions-graph-down.test.ts](test/revisions-graph-down.test.ts) | Edits and deletes that the graph-writer forwards from a batch the graph refuses, on every retry, for a trip page and for the homepage. The page is rebuilt from the archive with the changes and the stays it had and stays pending, and every retry writes the same page and sends CloudFront the same requests |
 | [test/trip-delete.test.ts](test/trip-delete.test.ts) | Deleted trips: duplicates, the takedown inside the window with the trip's voice notes and videos, later records and a pending page on a tick |
 | [test/trip-delete-graph-down.test.ts](test/trip-delete-graph-down.test.ts) | A `trip_delete` that the graph-writer forwards from a batch the graph refuses, on every retry, takes the page down. Every takedown sends CloudFront the same request, which makes one invalidation |
 | [test/stays.test.ts](test/stays.test.ts) | Stays |

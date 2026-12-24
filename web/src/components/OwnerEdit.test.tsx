@@ -129,6 +129,7 @@ const time = () => screen.getByLabelText('Time') as HTMLInputElement
 const setTime = (value: string) => fireEvent.change(time(), { target: { value } })
 const latitude = () => screen.getByRole('textbox', { name: 'Latitude' }) as HTMLInputElement
 const longitude = () => screen.getByRole('textbox', { name: 'Longitude' }) as HTMLInputElement
+const setLatitude = (value: string) => fireEvent.change(latitude(), { target: { value } })
 /** The text of the elements that describe `element`. */
 const described = (element: Element) =>
   (element.getAttribute('aria-describedby') ?? '')
@@ -284,7 +285,8 @@ describe('EditEventDialog', () => {
   it('says so when the event leaves the page while the dialog is open', () => {
     const { rerender, onClose } = renderEdit()
     rerender({ gone: true })
-    expect(editDialog().textContent).toContain('This event is no longer on the page.')
+    // The owner may be typing. On the Close button the next space would drop the draft.
+    expect(document.activeElement).toBe(within(editDialog()).getByText('This event is no longer on the page.'))
     expect(screen.queryByRole('textbox')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -660,6 +662,18 @@ describe('EditEventDialog: time and place', () => {
     expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'time' }])
   })
 
+  it('sends the same event again when the owner has put the time back, which the field writes without its :00', async () => {
+    fetchMock.mockImplementationOnce(async () => new Response('<html>bad gateway</html>', { status: 502 }))
+    renderEdit()
+    type('Corrected caption')
+    await act(async () => fireEvent.click(save()))
+    setTime('2026-06-26T09:50')
+    setTime('2026-06-26T09:41')
+    await act(async () => fireEvent.click(save()))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(await sent(1)).toEqual(await sent(0))
+  })
+
   it('sends the same event again after a failure, also when the page has got a newer text meanwhile', async () => {
     fetchMock.mockImplementationOnce(async () => new Response('<html>bad gateway</html>', { status: 502 }))
     const { rerender } = renderEdit(PLACED)
@@ -670,6 +684,66 @@ describe('EditEventDialog: time and place', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect((await sent(0)).text).toBeNull()
     expect(await sent(1)).toEqual(await sent(0))
+  })
+
+  it.each([
+    ['time', () => setTime('2026-06-26T10:41:05'), () => setTime('2026-06-26T10:42:05')],
+    ['place', () => setLatitude('37.8024'), () => setLatitude('37.8025')],
+  ])('sends a new eventId for a different %s', async (_field, first, second) => {
+    fetchMock.mockImplementationOnce(async () => new Response('{"error":"nope"}', { status: 400 }))
+    renderEdit(PLACED)
+    first()
+    await act(async () => fireEvent.click(save()))
+    second()
+    await act(async () => fireEvent.click(save()))
+    const [before, after] = [await sent(0), await sent(1)]
+    expect(after.eventId).not.toBe(before.eventId)
+    expect(after.meta).not.toEqual(before.meta)
+  })
+
+  describe('an edit whose answer was lost', () => {
+    const EDITED: Ev = {
+      ...PLACED,
+      text: 'Corrected caption',
+      t: '2026-06-26T17:41:05.250Z',
+      coords: [PLACED.coords![0], 37.8024],
+    }
+    /** Changes the text, the time and the place, saves, and loses the answer. The page then has `now`. */
+    const loseAnswer = async (now: Ev) => {
+      fetchMock.mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')))
+      const { rerender, onAccepted } = renderEdit(PLACED)
+      type(EDITED.text!)
+      setTime('2026-06-26T10:41:05')
+      setLatitude('37.8024')
+      await act(async () => fireEvent.click(save()))
+      expect(screen.getByRole('alert').textContent).toMatch(/trying again is safe\.$/)
+      rerender({ now })
+      return onAccepted
+    }
+
+    it.each([
+      ['all of it', EDITED],
+      ['its text alone', { ...PLACED, text: EDITED.text }],
+    ])('goes out again as the same event once the page shows %s', async (_part, now) => {
+      const onAccepted = await loseAnswer(now)
+      expect(save().disabled).toBe(false)
+      await act(async () => fireEvent.click(save()))
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(await sent(1)).toEqual(await sent(0))
+      expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([
+        { kind: 'text', text: EDITED.text },
+        { kind: 'time', t: EDITED.t },
+        { kind: 'place', coords: EDITED.coords },
+      ])
+    })
+
+    it('goes out again only while the form holds what was sent', async () => {
+      await loseAnswer(EDITED)
+      type(PLACED.text!)
+      expect(save().disabled).toBe(true)
+      type(EDITED.text!)
+      expect(save().disabled).toBe(false)
+    })
   })
 
   it("shows the API's reason when it refuses a time", async () => {

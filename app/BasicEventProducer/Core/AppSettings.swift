@@ -72,10 +72,16 @@ final class AppSettings {
     /// produce request.
     var uploadsURL: URL? { produceURL.map { Self.sibling("uploads", of: $0) } }
 
-    /// `/v1/trips/<tripId>`, which tells the owner token whether a trip is
-    /// held, released or deleted.
+    /// `/v1/trips/<tripId>`, which tells the owner token a trip's name, and
+    /// whether the trip is held, released or deleted.
     func tripURL(for tripId: UUID) -> URL? {
         produceURL.map { Self.sibling("trips", of: $0).appendingPathComponent(tripId.uuidString.lowercased()) }
+    }
+
+    /// `/v1/events/<eventId>`, which tells the owner token the text, time and
+    /// place an event has now, and whether it was deleted.
+    func eventURL(for eventId: UUID) -> URL? {
+        produceURL.map { Self.sibling("events", of: $0).appendingPathComponent(eventId.uuidString.lowercased()) }
     }
 
     /// The produce URL with its last path component swapped for `name`. Any

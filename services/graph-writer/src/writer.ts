@@ -26,7 +26,7 @@ import {
   appendNode,
   findNeighbors,
   movedPointers,
-  spliceNode,
+  spliceNodes,
   takeFirst,
   wireDay,
   type ChainNode,
@@ -117,8 +117,8 @@ export const chainNodeOf = (env: Envelope): ChainNode => ({
 
 /**
  * Write one envelope into the graph (PRD §6.2): append fast path when the
- * event is at (or past) the head of the trip's temporal spine, splice
- * otherwise. Everything runs in one transaction (aura) / one sequential unit
+ * event becomes the last one of the trip's temporal spine, splice otherwise.
+ * Everything runs in one transaction (aura) / one sequential unit
  * (neptune); per-trip ordering is guaranteed by the partition key. Only the
  * splice waits for an answer inside it, so a write takes three round trips to
  * the graph with BEGIN and COMMIT, and a splice four.
@@ -228,7 +228,7 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     }
 
     if (neighbors) {
-      spliceNode(run, node, neighbors)
+      spliceNodes(run, [node], neighbors)
       // New-earliest event takes over FIRST (§6.2).
       if (moved.firstEventId !== undefined) takeFirst(run, tripId, env.eventId)
     } else {

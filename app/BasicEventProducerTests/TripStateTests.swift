@@ -52,26 +52,26 @@ final class TripStateClientTests: XCTestCase {
         reply = { (200, self.ownerTrip(withheld: nil, holdReleasedAt: "2026-12-21T10:15:30.250Z")) }
         let state = try await client.state(of: tripId)
         let released = Formatters.iso8601.date(from: "2026-12-21T10:15:30.250Z")
-        XCTAssertEqual(state, .found(OwnerTrip(tripId: wireId, withheld: nil, holdReleasedAt: released)))
+        XCTAssertEqual(state, .found(OwnerTrip(tripId: wireId, name: "Kyoto", withheld: nil, holdReleasedAt: released)))
     }
 
     func testATimeWithoutFractionalSecondsIsRead() async throws {
         reply = { (200, self.ownerTrip(withheld: nil, holdReleasedAt: "2026-12-21T10:15:30Z")) }
         let state = try await client.state(of: tripId)
-        XCTAssertEqual(state, .found(OwnerTrip(tripId: wireId, withheld: nil,
+        XCTAssertEqual(state, .found(OwnerTrip(tripId: wireId, name: "Kyoto", withheld: nil,
                                                holdReleasedAt: Date(timeIntervalSince1970: 1_797_848_130))))
     }
 
     func testAStillHeldTripHasNoRelease() async throws {
         reply = { (200, self.ownerTrip(withheld: "held", holdReleasedAt: nil)) }
         let state = try await client.state(of: tripId)
-        XCTAssertEqual(state, .found(OwnerTrip(tripId: wireId, withheld: "held", holdReleasedAt: nil)))
+        XCTAssertEqual(state, .found(OwnerTrip(tripId: wireId, name: "Kyoto", withheld: "held", holdReleasedAt: nil)))
     }
 
     func testAHiddenTripKeepsItsWithheldReason() async throws {
         reply = { (200, self.ownerTrip(withheld: "hidden", holdReleasedAt: nil)) }
         let state = try await client.state(of: tripId)
-        XCTAssertEqual(state, .found(OwnerTrip(tripId: wireId, withheld: "hidden", holdReleasedAt: nil)))
+        XCTAssertEqual(state, .found(OwnerTrip(tripId: wireId, name: "Kyoto", withheld: "hidden", holdReleasedAt: nil)))
     }
 
     func testUnknownAndDeletedTrips() async throws {
@@ -129,8 +129,9 @@ final class TripStateServiceTests: XCTestCase {
     private var server: FakeTripServer!
     private var tracking: FakeTripTracking!
     private var producer: EventProducer!
-    /// Event types of every request the producer sent.
+    /// Event types of every request the producer sent, and the status it got.
     private var sentTypes: [String] = []
+    private var produceStatus = 202
     private let now = Date(timeIntervalSince1970: 5_000)
     private let blog = URL(string: "https://blog.example.com")!
     private let releasedAt = Date(timeIntervalSince1970: 1_797_848_130)
@@ -148,13 +149,13 @@ final class TripStateServiceTests: XCTestCase {
                                  network: { NetworkStatus(isOnline: true, isExpensive: false) },
                                  transport: { [unowned self] _, body, _ in
                                      sentTypes += Self.types(in: body)
-                                     return (Data("{}".utf8), HTTPURLResponse.stub(202))
+                                     return (Data("{}".utf8), HTTPURLResponse.stub(produceStatus))
                                  })
         tracking.producer = producer
     }
 
     private func makeService() -> TripStateService {
-        TripStateService(trips: trips, client: server, tracking: tracking, producer: producer,
+        TripStateService(trips: trips, store: store, client: server, tracking: tracking, producer: producer,
                          defaults: fixture.defaults, now: { [unowned self] in now })
     }
 
@@ -168,8 +169,10 @@ final class TripStateServiceTests: XCTestCase {
         trips.startTrip(named: "Kyoto", publishWhileLive: false, at: Date(timeIntervalSince1970: 1_000))
     }
 
-    private func found(withheld: String?, holdReleasedAt: Date?, of trip: TripRecord) -> TripServerState {
-        .found(OwnerTrip(tripId: trip.id.uuidString.lowercased(), withheld: withheld, holdReleasedAt: holdReleasedAt))
+    private func found(withheld: String? = nil, holdReleasedAt: Date? = nil, named name: String? = nil,
+                       of trip: TripRecord) -> TripServerState {
+        .found(OwnerTrip(tripId: trip.id.uuidString.lowercased(), name: name, withheld: withheld,
+                         holdReleasedAt: holdReleasedAt))
     }
 
     private func blogTarget() -> String? {
@@ -238,6 +241,104 @@ final class TripStateServiceTests: XCTestCase {
         await makeService().checkActiveTrip()
         XCTAssertEqual(trips.activeTrip?.id, try XCTUnwrap(next).id)
         assertHeld(try XCTUnwrap(trips.activeTrip))
+    }
+
+    // MARK: Renamed
+
+    /// A trip whose `trip_start` the server has, under way or ended.
+    private func startedTrip(named name: String, isUnderWay: Bool) -> (trip: TripRecord, start: Event) {
+        let trip = trips.startTrip(named: name)
+        let start = fixture.attempted(.tripStart, text: name)
+        if !isUnderWay { trips.endTrip() }
+        return (trip, start)
+    }
+
+    /// Asks as the app does about a trip under way and a past one.
+    private func ask(about trip: TripRecord, with service: TripStateService) async {
+        if trips.activeTrip?.id == trip.id {
+            await service.checkActiveTrip()
+        } else {
+            await service.checkPastTrips([trip.id], for: .outbox)
+        }
+    }
+
+    func testATripRenamedOnTheWebsiteTakesItsNewName() async {
+        for isUnderWay in [true, false] {
+            let (trip, start) = startedTrip(named: "Kyto", isUnderWay: isUnderWay)
+            server.answers[trip.id] = .success(found(named: "Kyoto in autumn", of: trip))
+            await ask(about: trip, with: makeService())
+            XCTAssertEqual(trips.name(for: trip.id), "Kyoto in autumn")
+            XCTAssertEqual(start.text, "Kyoto in autumn")
+            XCTAssertEqual(start.metadata["name"], "Kyoto in autumn")
+            XCTAssertNil(start.serverValuesJSON)
+            XCTAssertEqual(TripManager(defaults: fixture.defaults).name(for: trip.id), "Kyoto in autumn")
+        }
+        XCTAssertEqual(fixture.allEvents.map(\.type), [.tripStart, .tripStart], "nothing is sent for it")
+    }
+
+    func testARenameOfThisPhoneStaysOnTopWhileItWaits() async throws {
+        for fate in ["accepted", "refused", "discarded"] {
+            let (trip, start) = startedTrip(named: "Kyto", isUnderWay: fate != "refused")
+            let rename = try XCTUnwrap(store.edit(start, text: "Kyoto by train"))
+            server.answers[trip.id] = .success(found(named: "Kyoto", of: trip))
+            await ask(about: trip, with: makeService())
+            XCTAssertEqual(trips.name(for: trip.id), "Kyoto by train", fate)
+
+            if fate == "discarded" {
+                store.delete(rename)
+            } else {
+                produceStatus = fate == "accepted" ? 202 : 400
+                await producer.send(rename)
+            }
+            XCTAssertEqual(trips.name(for: trip.id), fate == "accepted" ? "Kyoto by train" : "Kyoto", fate)
+            XCTAssertEqual(start.text, trips.name(for: trip.id), fate)
+        }
+    }
+
+    /// The server read the trip before it accepted the rename.
+    func testANameFromBeforeAnAcceptedRenameIsDropped() async throws {
+        let trip = heldTrip()
+        let start = fixture.attempted(.tripStart, text: "Kyto")
+        let rename = try XCTUnwrap(store.edit(start, text: "Kyoto"))
+        server.answers[trip.id] = .success(found(holdReleasedAt: releasedAt, named: "Kyto", of: trip))
+        server.beforeAnswer = { [producer] in await producer?.send(rename) }
+        await makeService().checkActiveTrip()
+        XCTAssertEqual(rename.status, .sent)
+        XCTAssertEqual(trips.name(for: trip.id), "Kyoto")
+        XCTAssertEqual(start.text, "Kyoto")
+        XCTAssertEqual(trips.activeTrip?.holdReleasedAt, releasedAt, "the rest of the answer counts")
+    }
+
+    /// "Clear sent" takes the trip's start off the phone, and a rename queued
+    /// before that can still wait.
+    func testATripWithoutItsStartIsRenamedUnlessARenameWaits() async throws {
+        for (status, isRefused) in [(202, false), (400, true)] {
+            let (trip, start) = startedTrip(named: "Kyto", isUnderWay: true)
+            let note = fixture.attempted(.note, text: "Tea house")
+            let rename = try XCTUnwrap(store.edit(start, text: "Kyoto by train"))
+            _ = try XCTUnwrap(store.edit(note, text: "Tea house by the river"))
+            store.delete(start)
+            server.answers[trip.id] = .success(found(named: "Kyoto", of: trip))
+            await makeService().checkActiveTrip()
+            XCTAssertEqual(trips.name(for: trip.id), "Kyoto by train")
+
+            produceStatus = status
+            await producer.send(rename)
+            XCTAssertEqual(rename.isRejected, isRefused)
+            await makeService().checkActiveTrip()
+            XCTAssertEqual(trips.name(for: trip.id), "Kyoto", "\(status): the caption that waits is no rename")
+        }
+    }
+
+    /// A trip's row on the server can lack a name, and its id stands in.
+    func testAnAnswerWithoutANameLeavesTheName() async {
+        let (trip, start) = startedTrip(named: "Kyoto", isUnderWay: true)
+        for name in [nil, "", "  ", trip.id.uuidString.lowercased()] {
+            server.answers[trip.id] = .success(found(named: name, of: trip))
+            await makeService().checkActiveTrip()
+            XCTAssertEqual(trips.name(for: trip.id), "Kyoto")
+            XCTAssertEqual(start.text, "Kyoto")
+        }
     }
 
     // MARK: Nothing changes
@@ -393,22 +494,22 @@ final class TripStateServiceTests: XCTestCase {
         server.answers[fromEventsOnly] = .success(.deleted)
         let service = makeService()
 
-        await service.checkPastTrips([kyoto.id, osaka.id, fromEventsOnly])
-        await service.checkPastTrips([kyoto.id, osaka.id, fromEventsOnly])
+        await service.checkPastTrips([kyoto.id, osaka.id, fromEventsOnly], for: .outbox)
+        await service.checkPastTrips([kyoto.id, osaka.id, fromEventsOnly], for: .outbox)
 
         XCTAssertEqual(server.asked.count, 3)
         XCTAssertEqual(Set(server.asked), [kyoto.id, osaka.id, fromEventsOnly])
         XCTAssertEqual(trips.deletedTripIDs, [kyoto.id, fromEventsOnly])
         XCTAssertEqual(service.unannouncedDeletions, [], "only the active trip's deletion is announced")
 
-        await makeService().checkPastTrips([kyoto.id, osaka.id])
+        await makeService().checkPastTrips([kyoto.id, osaka.id], for: .outbox)
         XCTAssertEqual(server.asked.suffix(1), [osaka.id], "the next launch asks again, except about deleted trips")
     }
 
     func testTheActiveTripIsLeftToItsOwnCheck() async {
         let trip = trips.startTrip(named: "Kyoto")
         server.answers[trip.id] = .success(.deleted)
-        await makeService().checkPastTrips([trip.id])
+        await makeService().checkPastTrips([trip.id], for: .outbox)
         XCTAssertTrue(server.asked.isEmpty)
         XCTAssertEqual(trips.activeTrip?.id, trip.id)
     }
@@ -420,16 +521,31 @@ final class TripStateServiceTests: XCTestCase {
         server.answers[kyoto.id] = .failure(URLError(.notConnectedToInternet))
         server.answers[osaka.id] = .success(.unknown)
         server.answers[nara.id] = .failure(TripStateError.http(401, "missing or invalid bearer token"))
-        await makeService().checkPastTrips([kyoto.id, osaka.id, nara.id])
+        await makeService().checkPastTrips([kyoto.id, osaka.id, nara.id], for: .outbox)
         XCTAssertEqual(server.asked.count, 3)
         XCTAssertEqual(trips.deletedTripIDs, [])
+    }
+
+    func testAPastTripIsAskedAboutUntilTheServerHasAnswered() async {
+        let trip = pastTrip(named: "Kyoto")
+        let service = makeService()
+        let failures: [Error] = [URLError(.notConnectedToInternet), TripStateError.notConfigured,
+                                 TripStateError.http(401, nil), TripStateError.http(503, nil)]
+        for (index, failure) in failures.enumerated() {
+            server.answers[trip.id] = .failure(failure)
+            await service.checkPastTrips([trip.id], for: .outbox)
+            XCTAssertEqual(server.asked.count, index + 1, "\(failure)")
+        }
+        server.answers[trip.id] = .success(.unknown)
+        for _ in 0..<2 { await service.checkPastTrips([trip.id], for: .outbox) }
+        XCTAssertEqual(server.asked.count, failures.count + 1)
     }
 
     func testADeletedPastTripsEventsAreNotSent() async {
         let trip = pastTrip(named: "Kyoto")
         let note = store.create(type: .note, text: "Lunch", trip: .fixed(trip.id))
         server.answers[trip.id] = .success(.deleted)
-        await makeService().checkPastTrips([trip.id])
+        await makeService().checkPastTrips([trip.id], for: .outbox)
         await producer.flushPending()
         XCTAssertEqual(sentTypes, [])
         XCTAssertEqual(note.status, .pending)
@@ -443,13 +559,13 @@ final class FakeTripServer: TripStateFetching {
     var answers: [UUID: Result<TripServerState, Error>] = [:]
     private(set) var asked: [UUID] = []
     /// Runs before the next answer, then clears.
-    var beforeAnswer: (() -> Void)?
+    var beforeAnswer: (() async -> Void)?
 
     func state(of tripId: UUID) async throws -> TripServerState {
         asked.append(tripId)
         let hook = beforeAnswer
         beforeAnswer = nil
-        hook?()
+        await hook?()
         return try (answers[tripId] ?? .failure(URLError(.notConnectedToInternet))).get()
     }
 }
@@ -457,7 +573,7 @@ final class FakeTripServer: TripStateFetching {
 /// Location tracking that hands its buffered fixes to the producer when it
 /// stops, as `LocationStreamEngine` does.
 @MainActor
-private final class FakeTripTracking: TripTracking {
+final class FakeTripTracking: TripTracking {
     var isStreaming = false
     var isHoldingPosition = false
     /// Fixes saved and waiting for the next batch.

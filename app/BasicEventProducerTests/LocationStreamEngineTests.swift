@@ -81,29 +81,58 @@ final class LocationStreamEngineTests: XCTestCase {
     private func assertNoTrackingWithoutTheZones(_ what: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertFalse(app.engine.isStreaming, what, file: file, line: line)
         XCTAssertEqual(app.location.streams, 0, what, file: file, line: line)
-        XCTAssertEqual(app.engine.lastError, LocationError.zonesUnreadable.errorDescription, what, file: file, line: line)
+        XCTAssertEqual(app.engine.lastError, LocationError.zonesUnknown.errorDescription, what, file: file, line: line)
     }
 
+    private let server = "https://example.test/v1/produce"
+
     func testTheSwitchWaitsForTheZones() async {
+        app.fixture.settings.produceURLString = server
+        await app.zones.sync()
         damageTheStoredZones()
         app = app.relaunched()
         app.engine.start()
         assertNoTrackingWithoutTheZones("the switch")
 
-        app.fixture.settings.produceURLString = "https://example.test/v1/produce"
         await app.zones.sync()
         app.engine.start()
         XCTAssertTrue(app.engine.isStreaming, "the zones have come from the server")
         XCTAssertNil(app.engine.lastError)
     }
 
-    func testResumeWaitsForTheZones() {
+    func testTheSwitchWaitsForTheOwnerWhenAZoneIsLost() async {
+        app.zones.add(zone(at: 35.0))   // and the server never had it
+        damageTheStoredZones()
+        app = app.relaunched()
+        app.fixture.settings.produceURLString = server
+        await app.zones.sync()
+        app.engine.start()
+        assertNoTrackingWithoutTheZones("after a sync")
+
+        app.zones.add(zone(at: 35.0))
+        app.zones.confirmList()
+        app.engine.start()
+        app.location.send(latitude: 35.0)
+        app.location.send(latitude: 35.1)
+        await waitUntil("the fix outside the zone is recorded") { app.engine.sessionFixCount == 1 }
+        XCTAssertEqual(app.engine.sessionDroppedCount, 1)
+    }
+
+    func testResumeWaitsForTheZones() async {
         app.engine.start()
         app.lifecycle.pause()
         damageTheStoredZones()
         app = app.relaunched()
-        app.lifecycle.resume()
+        app.fixInHand = CLLocation(latitude: 35.0, longitude: TrackingApp.longitude)
+        await app.lifecycle.resume()?.value
         assertNoTrackingWithoutTheZones("Resume")
+        XCTAssertEqual(app.lastMarker?.type, .tripResume)
+        XCTAssertNil(app.lastMarker?.latitude, "the phone may be inside a zone that is missing")
+
+        app.zones.confirmList()
+        await app.lifecycle.pause()?.value
+        XCTAssertEqual(app.lastMarker?.type, .tripPause)
+        XCTAssertEqual(app.lastMarker?.latitude, 35.0)
     }
 
     // MARK: A launch that starts tracking again
@@ -324,7 +353,11 @@ private final class TrackingApp {
     /// The question about the trip that the launch put to `server`.
     private(set) var questionAtLaunch: Task<Void, Never>?
 
+    /// The phone's position when a trip marker is made.
+    var fixInHand: CLLocation?
+
     var trips: TripManager { fixture.trips }
+    var lastMarker: Event? { fixture.allEvents.last { [.tripPause, .tripResume].contains($0.type) } }
 
     init(_ fixture: StoreFixture) {
         self.fixture = fixture
@@ -336,8 +369,8 @@ private final class TrackingApp {
         })
         engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
                                       zones: zones, defaults: fixture.defaults, host: location.host)
-        tripState = TripStateService(trips: fixture.trips, client: server, tracking: engine, producer: producer,
-                                     defaults: fixture.defaults)
+        tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: server, tracking: engine,
+                                     producer: producer, defaults: fixture.defaults)
     }
 
     /// The app after it was closed, or ended by iOS, and launched again.
@@ -351,7 +384,7 @@ private final class TrackingApp {
 
     var lifecycle: TripLifecycle {
         TripLifecycle(trips: trips, store: fixture.store, producer: producer, tracking: engine,
-                      latestFix: { nil }, requestFix: { nil }, filter: { [zones] in zones.filter })
+                      latestFix: { self.fixInHand }, requestFix: { nil }, filter: { [zones] in zones.filter })
     }
 }
 

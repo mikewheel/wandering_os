@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DialogHost } from '../hooks/useDialogRequest'
+import { OwnerRequestError } from '../lib/owner'
 import { waitToConfirm } from '../test-confirm'
 import { CONFIRM_DELAY_MS, ConfirmDialog } from './ConfirmDialog'
 
@@ -31,6 +32,7 @@ function renderConfirm(onConfirm: () => Promise<void> = async () => {}) {
   const onClose = vi.fn()
   const onLeave = vi.fn()
   const onFail = vi.fn<(message: string) => void>()
+  const onUnanswered = vi.fn()
   let setHidden!: (hidden: boolean) => void
   function Page() {
     const [hidden, set] = useState(false)
@@ -48,12 +50,13 @@ function renderConfirm(onConfirm: () => Promise<void> = async () => {}) {
           set(true)
         }}
         onFail={onFail}
+        onUnanswered={onUnanswered}
         onClose={onClose}
       />
     )
   }
   const utils = render(<Page />)
-  return { onClose, onLeave, onFail, showAgain: () => act(() => setHidden(false)), ...utils }
+  return { onClose, onLeave, onFail, onUnanswered, showAgain: () => act(() => setHidden(false)), ...utils }
 }
 
 const dialog = () => screen.getByRole('alertdialog', { name: 'Unpublish this trip?' })
@@ -414,6 +417,18 @@ describe('ConfirmDialog', () => {
       await act(async () => fireEvent.click(confirmButton()))
       expect(onConfirm).toHaveBeenCalledTimes(2)
     })
+  })
+
+  it.each([
+    ['tells the page when the answer was lost', new Error("Unpublish: couldn't reach the API"), 1],
+    ['tells the page when the server failed on the way', new OwnerRequestError('Unpublish failed: HTTP 500', 500), 1],
+    ['says nothing of a request that the API refused', new OwnerRequestError('Unpublish failed: no such trip', 404), 0],
+  ])('%s', async (_case, failure, times) => {
+    const { onUnanswered } = renderConfirm(() => Promise.reject(failure))
+    waitToConfirm()
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(screen.getByRole('alert').textContent).toBe(failure.message)
+    expect(onUnanswered).toHaveBeenCalledTimes(times)
   })
 
   it('leaves a failure to the page when the press meant for Close comes just after it', async () => {

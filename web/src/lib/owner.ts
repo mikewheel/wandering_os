@@ -95,7 +95,8 @@ export interface RevisionDraft {
   newId?: () => string
 }
 
-export interface EditDraft extends RevisionDraft {
+/** What an edit gives an event. */
+export interface EditFields {
   /** The new text, an empty string to clear it, or null to leave it as it is. */
   text: string | null
   /** The new time, an ISO-8601 instant. Absent leaves the time as it is. */
@@ -103,6 +104,8 @@ export interface EditDraft extends RevisionDraft {
   /** The new place as `[lon, lat]`, or null to remove the event's own place. Absent leaves the place as it is. */
   place?: LonLat | null
 }
+
+export interface EditDraft extends RevisionDraft, EditFields {}
 
 export interface EditEnvelope {
   schema: 1
@@ -255,6 +258,13 @@ export class OwnerRequestError extends Error {
 
 /** What a page shows of a failure. */
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/**
+ * Whether the API can have carried out a request that failed: its answer was
+ * lost, or the server failed on the way. A request that was never sent, as on a
+ * page without an API address, counts too.
+ */
+export const canHaveGoneThrough = (err: unknown): boolean => !(err instanceof OwnerRequestError) || err.status >= 500
 
 /** Whether the API refused a request because its trip was deleted. */
 export const saysTripDeleted = (err: unknown): boolean => err instanceof OwnerRequestError && err.status === 410
@@ -560,7 +570,7 @@ export async function requestTrip(opts: TripAdminOptions): Promise<OwnerTrip> {
 // One event: GET /v1/events/<id>
 // ---------------------------------------------------------------------------
 
-/** One event's current text, as services/api sends it. */
+/** What the editor of a stray reads of the event that services/api sends, which also has its time and place. */
 export interface OwnerEvent {
   eventId: string
   tripId: string | null
@@ -579,7 +589,7 @@ export interface RequestEventOptions {
   fetchImpl?: typeof fetch
 }
 
-/** The answer's six fields, or null when one is missing or of another type. */
+/** The answer's fields named above, or null when one is missing or of another type. */
 function ownerEventOf(body: Record<string, unknown>): OwnerEvent | null {
   const { eventId, tripId, type, text, edited, deleted } = body
   if (typeof eventId !== 'string' || typeof type !== 'string') return null

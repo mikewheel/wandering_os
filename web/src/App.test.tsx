@@ -5,10 +5,17 @@ import liveFile from '../public/fixtures/sf-live/data.json'
 import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
-import type { OwnerTrip } from './lib/owner'
-import { ELSEWHERE_STATUS, OVERLAY_TTL_MS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import type { InsertEnvelope, OwnerTrip } from './lib/owner'
+import {
+  ELSEWHERE_STATUS,
+  OVERLAY_TTL_MS,
+  REFETCH_DELAYS_MS,
+  ROUTE_PLACE_STATUS,
+  UP_TO_DATE_STATUS,
+} from './lib/ownerChanges'
 import { eventName } from './lib/ownerRules'
 import { REPUBLISH_LOOK_TIMES_MS } from './lib/republish'
+import { toLocalInputValue } from './lib/tripTime'
 import { waitToConfirm } from './test-confirm'
 import { sentEvent } from './test-produce'
 import type { Ev, LiveInfo, TripData } from './types'
@@ -160,6 +167,17 @@ afterEach(() => {
   vi.unstubAllGlobals()
   fetchMock.mockClear()
   window.history.replaceState(null, '', '/')
+})
+
+/** A trip that friends see, as the API has it. */
+const ownerTrip = ({ trip }: TripData): OwnerTrip => ({
+  tripId: trip.id,
+  name: trip.name,
+  startedAt: trip.startedAt,
+  endedAt: trip.endedAt,
+  status: trip.status,
+  withheld: null,
+  holdReleasedAt: null,
 })
 
 /** Moves the clock on and lets the loads it sets off answer. */
@@ -502,6 +520,8 @@ describe('Viewer: a dialog closed while its request runs', () => {
   /** The events that the API got. */
   const produced = () =>
     fetchMock.mock.calls.filter(([url]) => url.endsWith('/v1/produce')).map(([, init]) => sentEvent(init))
+  /** How often the page has loaded data.json. */
+  const dataLoads = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/data.json')).length
   /** Saves a new caption for the photo on the card, and closes the dialog while the request runs. */
   const saveAndLeave = async (text = CAPTION) => {
     press('Edit caption')
@@ -582,6 +602,110 @@ describe('Viewer: a dialog closed while its request runs', () => {
     expect(dialogs()).toEqual([])
     expect(ownerStatus()).toBe(SAVED)
     expect(cardText()).toContain(CAPTION)
+    expect(produced()).toHaveLength(2)
+    expect(produced()[1]).toEqual(produced()[0])
+  })
+
+  it('loads an ended trip again after a lost answer, and drops the failure once the file has the edit', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    await answer.drop()
+    const loads = dataLoads()
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(dataLoads()).toBe(loads + 1)
+    expect(ownerStatus()).toMatch(`Edit of ${eventName(PHOTO)}: couldn't reach the API`)
+
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(REFETCH_DELAYS_MS[1]! - REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(CAPTION)
+    expect(ownerStatus()).toBe('')
+    press('Edit caption')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('loads the file again when the answer to a retry is lost too', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    let answer = holdEvent()
+    await saveAndLeave()
+    await answer.drop()
+    await advance(OVERLAY_TTL_MS)
+    const loads = dataLoads()
+    answer = holdEvent()
+    press('Edit caption')
+    answerDialog('Save')
+    await advance(0)
+    await answer.drop()
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(dataLoads()).toBe(loads + 1)
+  })
+
+  it('loads the file again after a lost answer that follows a Re-publish', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    site.ownerTrip = ownerTrip(archived)
+    press('Owner mode (on)')
+    await advance(0)
+    press('Re-publish')
+    await advance(OVERLAY_TTL_MS)
+    const loads = dataLoads()
+    const answer = holdEvent()
+    await saveAndLeave()
+    await answer.drop()
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(dataLoads()).toBe(loads + 1)
+  })
+
+  it('loads nothing more after a lost answer once the trip is deleted', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    await answer.drop()
+    site.heldEvent = null
+    site.ownerTrip = ownerTrip(archived)
+    press('Owner mode (on)')
+    await advance(0)
+    press('Delete trip…')
+    waitToConfirm()
+    answerDialog('Delete trip')
+    await advance(0)
+    const loads = dataLoads()
+    await advance(OVERLAY_TTL_MS)
+    expect(dataLoads()).toBe(loads)
+  })
+
+  it('shows an edit whose answer was lost while its dialog was open, once the owner has closed the dialog', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    press('Edit caption')
+    fireEvent.change(caption(), { target: { value: CAPTION } })
+    answerDialog('Save')
+    await advance(0)
+    await answer.drop()
+    await advance(1_000)
+    answerDialog('Cancel')
+    expect(cardText()).toContain(PHOTO.text!)
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(CAPTION)
+  })
+
+  it('retries an edit from its open dialog after a lost answer, also once the page shows the edit', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    press('Edit caption')
+    fireEvent.change(caption(), { target: { value: CAPTION } })
+    answerDialog('Save')
+    await advance(0)
+    await answer.drop()
+    site.heldEvent = null
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(CAPTION)
+    expect(within(dialogs()[0]!).getByRole('alert').textContent).toMatch(/trying again is safe\.$/)
+    answerDialog('Save')
+    await advance(0)
+    expect(dialogs()).toEqual([])
+    expect(ownerStatus()).toBe(SAVED)
     expect(produced()).toHaveLength(2)
     expect(produced()[1]).toEqual(produced()[0])
   })
@@ -857,14 +981,14 @@ describe('Viewer: a dialog closed while its request runs', () => {
       },
     )
 
-    it('gives the card the focus once a closed edit goes through whose event a poll took off the page', async () => {
+    it('gives the card the focus when a poll takes the event of a closed edit off the page, and leaves it there', async () => {
       await openTrip(LIVE_PAGE)
       const answer = holdEvent()
       await saveAndLeave()
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit caption' }))
-      await takeHeadAway()
-      expect(document.activeElement).toBe(document.body)
       const focus = vi.spyOn(screen.getByTestId('event-card'), 'focus')
+      await takeHeadAway()
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
       await answer.accept()
       expect(document.activeElement).toBe(screen.getByTestId('event-card'))
       expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
@@ -989,6 +1113,73 @@ describe('Viewer: a dialog closed while its request runs', () => {
       expect(dialogs()).toEqual([])
       expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
       expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+    })
+
+    it('drops the failure of an insert whose answer was lost once the page shows the note', async () => {
+      await openTrip(`${LIVE_PAGE}#e=${live.events[0]!.id}`)
+      const answer = holdEvent()
+      await insertAndLeave()
+      await answer.drop()
+      expect(ownerStatus()).toMatch(/^Insert of the note at Jul 2 .+: couldn't reach the API/)
+      const { eventId: id, createdAt: t, text } = sentEvent<InsertEnvelope>(
+        fetchMock.mock.calls.find(([url]) => url.endsWith('/v1/produce'))![1],
+      )
+      const note: Ev = { id, type: 'note', t, text, coords: null, asset: null, replyTo: null }
+      site.published = { ...live, events: [live.events[0]!, note, ...live.events.slice(1)] }
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe('')
+      press('+ insert here (after this card)')
+      expect(backdated().value).toBe('')
+    })
+
+    /** The newest card of the live trip, a photo. */
+    const HEAD = live.events.at(-1)!
+    const PICK: [number, number] = [-122.41, 37.79]
+    const LATER = new Date(Date.parse(HEAD.t) - 60_000).toISOString()
+    const setField = (name: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(name), { target: { value } })
+    const fillPlace = () => enterPlace(PICK)(dialogs()[0]!)
+    const fillTime = () => setField('Time', toLocalInputValue(LATER, live.trip.tzOffsetMin ?? null))
+
+    it.each<[string, () => void, TripData, TripData]>([
+      ['caption', () => setField('Caption', CAPTION), withText(live, HEAD.id, CAPTION), withText(live, HEAD.id, 'Else.')],
+      ['time', fillTime, withTime(live, HEAD.id, LATER), withTime(live, HEAD.id, live.trip.startedAt)],
+      ['place', fillPlace, withCoords(live, HEAD.id, PICK), withCoords(live, HEAD.id, PICK, 'route')],
+      ['removed place', () => removePlace(), withCoords(live, HEAD.id, [1, 1], 'route'), withCoords(live, HEAD.id, [1, 1])],
+      [
+        'caption and place',
+        () => [setField('Caption', CAPTION), fillPlace()],
+        withText(withCoords(live, HEAD.id, PICK), HEAD.id, CAPTION),
+        withCoords(live, HEAD.id, PICK),
+      ],
+    ])('drops the failure of an edit whose answer was lost once the page shows the %s it sent', async (_, fill, shown, other) => {
+      await openTrip(LIVE_PAGE)
+      const answer = holdEvent()
+      press('Edit caption')
+      fill()
+      answerDialog('Save')
+      await advance(0)
+      answerDialog('Close')
+      await answer.drop()
+      expect(ownerStatus()).toMatch(/^Edit of .+: couldn't reach the API/)
+      site.published = other
+      await advance(POLL_MS)
+      expect(ownerStatus()).toMatch(/^Edit of .+: couldn't reach the API/)
+      site.published = shown
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe('')
+    })
+
+    it('keeps a failed edit that the owner has gone back to when the page shows what it sent', async () => {
+      await openTrip(LIVE_PAGE)
+      const answer = holdEvent()
+      await saveAndLeave()
+      await answer.drop()
+      press('Edit caption')
+      site.published = withText(live, HEAD.id, CAPTION)
+      await advance(POLL_MS)
+      expect(within(dialogs()[0]!).getByRole('alert').textContent).toMatch(/^Edit: couldn't reach the API/)
+      expect(caption().value).toBe(CAPTION)
     })
 
     it('drops the failure of an insert when no gap on the page has its time', async () => {
@@ -1240,18 +1431,60 @@ describe('Viewer: deleting the trip from the gear', () => {
   })
 })
 
+describe('App after Re-publish from the gear', () => {
+  const PHONE_TEXT = 'Changed on the phone.'
+  const loads = () => fetchMock.mock.calls.filter(([url]) => url === `${site.folder}/data.json`).length
+  /** Opens the gear and re-publishes the trip, which friends see. */
+  async function republish() {
+    site.ownerTrip = ownerTrip(archived)
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+    await advance(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    await advance(0)
+  }
+
+  it('loads the page of a trip that has ended again, until three minutes after', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await republish()
+    expect(screen.getByText('Publishing… the page refreshes shortly.')).toBeTruthy()
+    expect(loads()).toBe(1)
+
+    site.published = withText(archived, PHOTO.id, PHONE_TEXT)
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(PHONE_TEXT)
+    await advance(10 * 60_000)
+    expect(loads()).toBe(1 + REFETCH_DELAYS_MS.length)
+  })
+
+  it('counts a change as missing no longer once the page shows it', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+    await advance(OVERLAY_TTL_MS)
+    expect(ownerStatus()).toContain('The public page does not show 1 change yet.')
+
+    await republish()
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(CAPTION)
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+  })
+
+  it('loads nothing more when the trip is then deleted', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await republish()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
+    waitToConfirm()
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete trip' }))
+    await advance(0)
+    await advance(OVERLAY_TTL_MS)
+    expect(loads()).toBe(1)
+  })
+})
+
 describe("App on a hidden trip's page, while Re-publish looks for the trip", () => {
   const TRIP = 'test-sf'
   const PUBLISHED: TripData = { ...archived, trip: { ...archived.trip, id: TRIP } }
-  const HIDDEN: OwnerTrip = {
-    tripId: TRIP,
-    name: archived.trip.name,
-    startedAt: archived.trip.startedAt,
-    endedAt: archived.trip.endedAt,
-    status: 'archived',
-    withheld: 'hidden',
-    holdReleasedAt: null,
-  }
+  const HIDDEN: OwnerTrip = { ...ownerTrip(archived), tripId: TRIP, withheld: 'hidden' }
   const press = async (button: HTMLElement) => {
     fireEvent.click(button)
     await advance(0)
@@ -1469,6 +1702,40 @@ describe('Viewer on a live trip', () => {
       expect(cardText()).toContain(CAPTION)
       expect(ownerStatus()).toBe(NOT_SHOWN('1 change'))
     })
+  })
+
+  it('gives the card the focus when a poll brings another card without the button that had it', async () => {
+    await openTrip(LIVE_PAGE)
+    const edit = screen.getByRole('button', { name: 'Edit caption' })
+    edit.focus()
+    const card = screen.getByTestId('event-card')
+    const focus = vi.spyOn(card, 'focus')
+    site.published = { ...live, events: [...live.events, LATER] }
+    await advance(POLL_MS)
+    expect(edit.isConnected).toBe(false)
+    expect(document.activeElement).toBe(card)
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+  })
+
+  it('gives the card the focus when a poll says that the trip has ended, and "Jump to live" had it', async () => {
+    await openTrip(LIVE_PAGE)
+    fireEvent.click(navButton('Previous event'))
+    const jump = screen.getByTestId('jump-to-live')
+    jump.focus()
+    site.live = { ...site.live!, status: 'archived' }
+    await advance(POLL_MS)
+    expect(jump.isConnected).toBe(false)
+    expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+  })
+
+  it('leaves the focus on a button that stays when a poll brings another card', async () => {
+    await openTrip(LIVE_PAGE)
+    const previous = navButton('Previous event')
+    previous.focus()
+    site.published = { ...live, events: [...live.events, LATER] }
+    await advance(POLL_MS)
+    expect(counter()).toBe(`Event ${live.events.length + 1} / ${live.events.length + 1}`)
+    expect(document.activeElement).toBe(previous)
   })
 
   it('keeps the card an owner dialog is open for when a poll brings a newer event', async () => {

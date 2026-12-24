@@ -29,12 +29,22 @@ struct OvernightCampPrompt: Codable, Equatable {
 final class PrivacyZoneStore {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
 
+    /// What the phone may lack of the zones it was given.
+    enum Gap: Equatable {
+        /// It could not read every zone it had stored. A sync brings the
+        /// server's list.
+        case unread
+        /// No sync brings the rest back, so the owner has to check the list
+        /// (`confirmList`). Empty when nothing says what is missing.
+        case lost([ZoneSync.LostChange])
+    }
+
     private(set) var zones: [PrivacyZone]
-    /// False after the list stored on this phone could not be read, until a
-    /// sync has brought every zone from the server. Nothing starts tracking
-    /// meanwhile. This is stored too, because an edit made meanwhile stores a
-    /// readable list that lacks the lost zones.
-    @ObservationIgnored private(set) var areKnown: Bool
+    /// False after a zone stored on this phone could not be read, until a sync
+    /// has brought a list in which the app can read every zone. This is stored
+    /// too, because an edit made meanwhile stores a readable list that lacks
+    /// the others.
+    private var isListComplete: Bool
     /// Set by the stream engine after an overnight camp; drives the foreground alert.
     var pendingPrompt: OvernightCampPrompt?
     private(set) var lastSyncError: String?
@@ -58,13 +68,17 @@ final class PrivacyZoneStore {
         self.defaults = defaults
         self.transport = transport
         self.now = now
-        let stored = Self.decode([PrivacyZone].self, from: defaults, key: Key.zones)
-        zones = stored ?? []
-        areKnown = (stored != nil || defaults.data(forKey: Key.zones) == nil) && !defaults.bool(forKey: Key.incomplete)
+        let stored = defaults.data(forKey: Key.zones)
+        let list = stored.flatMap(Self.parseZoneList)
+        let readable = list?.zones ?? []
+        zones = readable
+        isListComplete = (stored == nil || list?.unreadable.isEmpty == true) && !defaults.bool(forKey: Key.incomplete)
         pendingPrompt = Self.decode(OvernightCampPrompt.self, from: defaults, key: Key.prompt)
         // Absent on a phone that last ran an older version, whose unsynced zones
         // the first merge then keeps.
-        pending = Self.decode(ZoneSync.self, from: defaults, key: Key.pending) ?? ZoneSync()
+        var pending = Self.decode(ZoneSync.self, from: defaults, key: Key.pending) ?? ZoneSync()
+        pending.recordLoss(ofChangesMissingFrom: readable, names: list?.unreadableNames ?? [:])
+        self.pending = pending
         Task { await sync() }
     }
 
@@ -72,9 +86,20 @@ final class PrivacyZoneStore {
     /// Zones added, changed or deleted here that the server has not confirmed.
     var pendingChangeCount: Int { pending.pendingCount }
 
+    /// Nil while the phone has every zone it was given.
+    var gap: Gap? {
+        if !isListComplete, zonesURL != nil { return .unread }
+        if !isListComplete || pending.lost != nil { return .lost(pending.lost ?? []) }
+        return nil
+    }
+
+    /// Until the phone has every zone, tracking stays off and `filter` drops
+    /// every position.
+    var areKnown: Bool { gap == nil }
+
     /// The capture filter: the zones, and those among them that drop
     /// positions even with a decoy.
-    var filter: ZoneFilter { ZoneFilter(zones: zones, unconfirmed: unconfirmedIDs) }
+    var filter: ZoneFilter { ZoneFilter(zones: zones, unconfirmed: unconfirmedIDs, isComplete: areKnown) }
 
     private var unconfirmedIDs: Set<String> {
         // What `pending` knows is about the server it last merged with. Before
@@ -127,6 +152,15 @@ final class PrivacyZoneStore {
         zones.removeAll { $0.id == zone.id }
         persist()
         Task { await sync() }
+    }
+
+    /// The owner has checked the list, and it has every zone. Until a sync has
+    /// brought the server's list there is nothing to check.
+    func confirmList() {
+        guard case .lost = gap else { return }
+        isListComplete = true
+        pending.forgetLosses()
+        persist()
     }
 
     /// "I'm staying here" / overnight-prompt helper: a lodging zone at a fix.
@@ -197,8 +231,9 @@ final class PrivacyZoneStore {
         for _ in 0..<Self.maxRounds {
             let server = try await fetch(from: url)
             zones = pending.merge(server: server.zones, unreadable: server.unreadableIDs,
-                                  version: server.version, from: url.absoluteString, into: zones, now: now())
-            if server.unreadable.isEmpty { areKnown = true }
+                                  version: server.version, from: url.absoluteString, into: zones,
+                                  isComplete: isListComplete, now: now())
+            if server.unreadable.isEmpty { isListComplete = true }
             persist()
             if pending.pendingCount > 0 { try await push(to: url, keeping: server.unreadable) }
             // Still pending after a conflict, or after an edit made during the upload.
@@ -274,9 +309,10 @@ final class PrivacyZoneStore {
         return request
     }
 
-    /// A parsed server zone list: the zones this app version understands, the
-    /// rest as raw JSON so an upload can return them untouched, and the list
-    /// version (nil from pre-version servers).
+    /// A parsed zone list, from the server or from this phone: the zones this
+    /// app version understands, the rest as raw JSON so an upload can return
+    /// them untouched, and the server's list version (nil from pre-version
+    /// servers).
     struct ParsedZoneList: Equatable {
         let zones: [PrivacyZone]
         let version: Int?
@@ -284,10 +320,18 @@ final class PrivacyZoneStore {
 
         var skipped: Int { unreadable.count }
         var unreadableIDs: Set<String> { Set(unreadable.compactMap(Self.id(of:))) }
+        /// The names of the zones in `unreadable` by id, where both can be read.
+        var unreadableNames: [String: String] {
+            unreadable.reduce(into: [:]) { names, raw in
+                if let id = Self.id(of: raw) { names[id] = Self.string("name", of: raw) }
+            }
+        }
 
-        static func id(of raw: JSONValue) -> String? {
-            guard case .object(let fields) = raw, case .string(let id)? = fields["id"] else { return nil }
-            return id
+        static func id(of raw: JSONValue) -> String? { string("id", of: raw) }
+
+        private static func string(_ key: String, of raw: JSONValue) -> String? {
+            guard case .object(let fields) = raw, case .string(let value)? = fields[key] else { return nil }
+            return value
         }
     }
 
@@ -307,7 +351,7 @@ final class PrivacyZoneStore {
     }
 
     /// Accept `{"zones": […], "version": n}` (current server), or a bare
-    /// array (pre-version servers).
+    /// array (pre-version servers, and the list this phone stores).
     nonisolated static func parseZoneList(_ data: Data) -> ParsedZoneList? {
         struct Wrapped: Decodable {
             let zones: [FailableZone]
@@ -350,7 +394,7 @@ final class PrivacyZoneStore {
     // MARK: Persistence
 
     private func persist() {
-        defaults.set(!areKnown, forKey: Key.incomplete)
+        defaults.set(!isListComplete, forKey: Key.incomplete)
         // Pending changes first: a zone whose change went unrecorded could be
         // dropped by the next merge.
         Self.encode(pending, to: defaults, key: Key.pending)

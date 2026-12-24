@@ -14,6 +14,7 @@ import {
 import { createGraphWriterHandler } from '../../graph-writer/src/handler.js'
 import { createMemoryWriterLedger } from '../../graph-writer/src/ledger.js'
 import { createLivePublisherHandler } from '../src/live.js'
+import { ATLAS_MARKER } from '../src/markers.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope } from './helpers.js'
 
 /**
@@ -148,6 +149,9 @@ describe('edits and deletes while the graph is unreachable', () => {
       reference: `delete-${id}`,
     }))
     expect(world.invalidations).toEqual(Array(11).fill(requests).flat())
+
+    // the page waits for the graph, and a tick builds it again
+    expect(await world.markers.listPending()).toEqual([{ tripId: TRIP }])
   })
 
   it('reach the homepage strays the same way', async () => {
@@ -173,5 +177,6 @@ describe('edits and deletes while the graph is unreachable', () => {
     expect(world.invalidations).toEqual(
       Array(11).fill({ path: `/atlas/assets/${eid(21)}*`, reference: `delete-${eid(21)}` }),
     )
+    expect(await world.markers.listPending()).toEqual([ATLAS_MARKER])
   })
 })

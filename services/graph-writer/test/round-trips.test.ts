@@ -53,17 +53,21 @@ describe('round trips to a distant graph', () => {
     expect(await taken(() => writeEnvelope(env, ports))).toBeLessThanOrEqual(most)
   })
 
-  it.each<[string, Envelope[], number]>([
-    ['25 fixes', Array.from({ length: 25 }, (_, i) => fix(20 + i, 6 + i)), 3],
-    ['25 fixes over midnight', Array.from({ length: 25 }, (_, i) => fix(20 + i, MIDNIGHT - 12 + i)), 3],
-    [
-      '24 fixes with a note in the middle',
-      Array.from({ length: 25 }, (_, i) => (i === 12 ? event(20 + i, 'note', 6 + i) : fix(20 + i, 6 + i))),
-      9,
-    ],
-  ])('a batch of %s', async (_, batch, most) => {
+  const tripBefore = [event(1, 'trip_start', 0), fix(2, 1)]
+  /** 25 fixes, one every two minutes from minute 6 to minute 54. */
+  const drive = Array.from({ length: 25 }, (_, i) => fix(20 + i, 6 + 2 * i))
+
+  it.each<[string, Envelope[], Envelope[], number]>([
+    ['25 fixes', tripBefore, drive, 3],
+    ['25 fixes over midnight', tripBefore, Array.from({ length: 25 }, (_, i) => fix(20 + i, MIDNIGHT - 12 + i)), 3],
+    ['24 fixes with a note in the middle', tripBefore, drive.map((env, i) => (i === 12 ? event(20 + i, 'note', 6 + 2 * i) : env)), 9],
+    ['25 late fixes in one gap', [...tripBefore, event(3, 'note', 99)], drive, 4],
+    ['25 late fixes in one gap, the last one first', [...tripBefore, event(3, 'note', 99)], [...drive].reverse(), 4],
+    ['25 late fixes in two gaps', [...tripBefore, event(3, 'note', 31), event(4, 'note', 99)], drive, 8],
+    ['12 late fixes, then 13 at the end of the trip', [...tripBefore, event(3, 'note', 29)], drive, 7],
+  ])('a batch of %s', async (_, earlier, batch, most) => {
     const { ports, taken } = start()
-    for (const earlier of [event(1, 'trip_start', 0), fix(2, 1)]) await writeEnvelope(earlier, ports)
+    for (const env of earlier) await writeEnvelope(env, ports)
     const handler = createGraphWriterHandler({ ports, forward: async () => {} })
     expect(await taken(() => handler(kafkaBatch(batch)))).toBeLessThanOrEqual(most)
   })

@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MAP_STYLE_KEY, type ViewerConfig } from '../config'
 import { useOwnerDialogs } from '../hooks/useOwnerDialogs'
+import { useRefetchSchedule } from '../hooks/useRefetchSchedule'
 import {
   anyLive,
   atlasAssetBase,
@@ -18,7 +19,7 @@ import {
 } from '../lib/atlas'
 import { OSM_RASTER_STYLE, basemapNameOf, flattenBuildings, styleOf } from '../lib/basemap'
 import { typeColor, typeLabel } from '../lib/colors'
-import { nothingHasFocus } from '../lib/focusTrap'
+import { focusHolder, nothingHasFocus } from '../lib/focusTrap'
 import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
 import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
 import type { OwnerChange } from '../lib/ownerChanges'
@@ -32,6 +33,7 @@ import {
   strayCatchUpStatus,
   type StraySettlement,
 } from '../lib/strayChanges'
+import { scrollIntoSight } from '../lib/viewport'
 import type { Media } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
 import { MediaPlayer } from './MediaPlayer'
@@ -52,7 +54,8 @@ const POLL_MS = 30_000
  * shows at once, and stays on the page until an atlas the page reads shows
  * it or, unshown, for `OVERLAY_TTL_MS`. A line under "Stray captures" then
  * says how many changes the public homepage lacks, until an atlas shows
- * them. The page reads the atlas again only while a trip is live.
+ * them. The page reads the atlas again while a trip is live, and for three
+ * minutes after an edit or a delete whose answer was lost.
  */
 
 /** Opens a stray's popup. When it closes, the focus goes back to `opener`, the row or the marker that was pressed. */
@@ -398,24 +401,32 @@ function AtlasMap({
       const owner = root.querySelector<HTMLElement>('.atlas-popup-owner')!
 
       let height = 0
+      // What the reader has done to the map since it last eased to the popup. A move is a drag, a zoom or an arrow key.
+      let dragged = false
       let movedByHand = false
       const ease = () => {
+        dragged = false
         movedByHand = false
         easeToPopup(map, coords, height)
       }
-      // The popup has a new size, as when its thumbnail loads or the owner's buttons arrive.
+      // The popup has a new size, as when its thumbnail loads or the owner's buttons arrive. The map stays where the
+      // reader has dragged it.
       const fit = () => {
         const before = height
         height = sizePopup(map, shown)
-        if (height !== before) ease()
+        if (height !== before && !dragged) ease()
       }
-      // The map has a new size, as when a phone is turned. It stays where the reader has moved it since.
+      // The map has a new size, as when a phone is turned. It stays where the reader has moved it.
       const fitMap = () => {
         height = sizePopup(map, shown)
         if (!movedByHand) ease()
       }
       const noteMove = (e: { originalEvent?: unknown }) => {
         if (e.originalEvent) movedByHand = true
+      }
+      // MapLibre also reports a pinch as a drag, once the middle between the fingers moves.
+      const noteDrag = ({ originalEvent: e }: { originalEvent?: MouseEvent | TouchEvent }) => {
+        if (!(e && 'touches' in e && e.touches.length > 1)) dragged = true
       }
       popupShownRef.current = { stray, root, fit }
       onPopupRef.current({ eventId: stray.eventId, slot: owner })
@@ -434,6 +445,7 @@ function AtlasMap({
       const picture = root.querySelector('.atlas-popup-thumb')
       picture?.addEventListener('load', fit)
       map.on('resize', fitMap)
+      map.on('dragstart', noteDrag)
       map.on('movestart', noteMove)
       // A zoom with a mouse wheel can start its move without the reader's event.
       map.on('wheel', noteMove)
@@ -441,6 +453,7 @@ function AtlasMap({
         sizes.disconnect()
         picture?.removeEventListener('load', fit)
         map.off('resize', fitMap)
+        map.off('dragstart', noteDrag)
         map.off('movestart', noteMove)
         map.off('wheel', noteMove)
         // The focus was in the popup, which has left the page.
@@ -562,12 +575,26 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   // What became of the owner's last change, where its row does not say it. It
   // replaces the line about expired changes until one more expires.
   const [strayOutcome, setStrayOutcome] = useState('')
-  // Set when the buttons that had the focus can have left with their stray. The heading takes the focus
-  // when no control has it. A page that the owner has scrolled on since they closed the dialog stays
-  // where it is.
-  const [headingFocus, setHeadingFocus] = useState<{ scroll: boolean } | null>(null)
+  // Set when a trip or a stray leaves, or can have left, with the control that had the focus. The heading of its
+  // list takes the focus when no control has it. The page scrolls there only from a dialog, as the owner can have
+  // scrolled on after they closed one.
+  const [headingFocus, setHeadingFocus] = useState<{ of: 'trips' | 'strays'; scroll: boolean } | null>(null)
   const [popup, setPopup] = useState<OpenPopup | null>(null)
+  const mapCellRef = useRef<HTMLElement>(null)
+  const tripHeadingRef = useRef<HTMLHeadingElement>(null)
   const strayHeadingRef = useRef<HTMLHeadingElement>(null)
+  const strayStatusRef = useRef<HTMLParagraphElement>(null)
+  // The strays on the page now, for a request that ends after its stray has left.
+  const straysRef = useRef<readonly AtlasStrayEntry[]>([])
+  /** Called before an update that can take the control with the focus off the page. The map has the markers and the popup of the strays. */
+  const keepFocus = () => {
+    const holds = (part: Element | null | undefined) => focusHolder(part) === 'part'
+    if (holds(tripHeadingRef.current?.parentElement) || holds(mapCellRef.current?.querySelector('.atlas-trip-card'))) {
+      setHeadingFocus({ of: 'trips', scroll: false })
+    } else if (holds(strayHeadingRef.current?.parentElement) || holds(mapCellRef.current)) {
+      setHeadingFocus({ of: 'strays', scroll: false })
+    }
+  }
   const strayIds = useId()
 
   useEffect(() => {
@@ -587,27 +614,37 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     }
   }, [])
 
-  // Live somewhere → poll the atlas every 30 s (§9.3 pattern); otherwise once.
-  // A failed poll returns null and we keep the last-good atlas on screen —
-  // fixtures never replace real data mid-session.
-  const live = loaded !== null && anyLive(loaded.atlas)
   const polls = useRef({ started: 0, applied: 0 })
+  /**
+   * Loads the atlas again. A failed load returns null and we keep the
+   * last-good atlas on screen — fixtures never replace real data mid-session.
+   */
+  const poll = async () => {
+    const seq = ++polls.current.started
+    const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
+    // An older poll that answers late must not undo a newer one.
+    if (!result || seq < polls.current.applied) return
+    polls.current.applied = seq
+    keepFocus()
+    setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
+    const { pending, expired } = strayChangesRef.current
+    const unshown = settleStrayChanges(result.atlas.strays, [...expired, ...pending], Date.now())
+    commitStrayChanges(unshown)
+    if (unshown.expired.some((change) => !expired.includes(change))) setStrayOutcome('')
+  }
+  const pollRef = useRef(poll)
+  pollRef.current = poll
+
+  // Live somewhere → poll the atlas every 30 s (§9.3 pattern); otherwise once,
+  // and for three minutes after a request whose answer was lost, as the atlas
+  // may show its change.
+  const live = loaded !== null && anyLive(loaded.atlas)
   useEffect(() => {
     if (!live) return
-    const id = setInterval(async () => {
-      const seq = ++polls.current.started
-      const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
-      // An older poll that answers late must not undo a newer one.
-      if (!result || seq < polls.current.applied) return
-      polls.current.applied = seq
-      setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
-      const { pending, expired } = strayChangesRef.current
-      const unshown = settleStrayChanges(result.atlas.strays, [...expired, ...pending], Date.now())
-      commitStrayChanges(unshown)
-      if (unshown.expired.some((change) => !expired.includes(change))) setStrayOutcome('')
-    }, POLL_MS)
+    const id = setInterval(() => void pollRef.current(), POLL_MS)
     return () => clearInterval(id)
   }, [live])
+  useRefetchSchedule([], [dialogs.unansweredAt], () => void pollRef.current())
 
   const activeTripId = selectedTripId ?? hoverTripId
   const activeTrip = useMemo(
@@ -622,7 +659,11 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const straysNewestFirst = useMemo(() => (shownAtlas ? [...shownAtlas.strays].reverse() : []), [shownAtlas])
 
   useEffect(() => {
-    if (headingFocus && nothingHasFocus()) strayHeadingRef.current?.focus({ preventScroll: !headingFocus.scroll })
+    if (!headingFocus || !nothingHasFocus()) return
+    const heading = (headingFocus.of === 'trips' ? tripHeadingRef : strayHeadingRef).current
+    heading?.focus({ preventScroll: true })
+    // On a phone the line about the change can lie below the screen when the heading above it is in view.
+    if (headingFocus.scroll) scrollIntoSight([heading, strayStatusRef.current])
   }, [headingFocus])
 
   if (error) {
@@ -648,23 +689,25 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
 
   const { source } = loaded
   const atlas = shownAtlas ?? loaded.atlas
+  straysRef.current = atlas.strays
   const assetBase = atlasAssetBase(source, import.meta.env.BASE_URL)
   const colorOf = (tripId: string) =>
     tripStrokeColor(atlas.trips.findIndex((t) => t.id === tripId))
   const owner = ownerToken && config.apiBase ? { token: ownerToken, apiBase: config.apiBase } : null
-  // The row says that an edit is saved. The line under the heading speaks for a delete, whose row
-  // leaves, and for an edit whose dialog was closed, as it said that the edit was being saved.
+  // The row says that an edit is saved. The line under the heading speaks for a change whose row has
+  // left, and for an edit whose dialog was closed, as it said that the edit was being saved.
   const onStrayAccepted = (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => {
-    const hadFocus = !nothingHasFocus()
+    keepFocus()
     commitStrayChanges(recordStrayChange(strayChangesRef.current, change))
     if (change.kind !== 'delete') {
-      setStrayOutcome(onScreen ? '' : straySavedStatus(stray))
+      const listed = straysRef.current.some((s) => s.eventId === stray.eventId)
+      setStrayOutcome(onScreen && listed ? '' : straySavedStatus(stray))
       // The button that opened the edit is gone when an atlas had left the stray out for a while.
-      if (onScreen) setHeadingFocus({ scroll: false })
+      if (onScreen) setHeadingFocus({ of: 'strays', scroll: !listed })
       return
     }
     setStrayOutcome(strayDeletedStatus(stray))
-    if (onScreen || hadFocus) setHeadingFocus({ scroll: onScreen })
+    if (onScreen) setHeadingFocus({ of: 'strays', scroll: true })
   }
   const strayLines = [
     ...dialogs.linesOf((action) => atlas.strays.some((s) => s.eventId === action.stray.eventId)),
@@ -698,7 +741,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
         </p>
       </header>
       <main className="atlas-stage">
-        <section className="atlas-map-cell" aria-label="World map">
+        <section ref={mapCellRef} className="atlas-map-cell" aria-label="World map">
           <AtlasMap
             atlas={atlas}
             source={source}
@@ -747,7 +790,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
         ) : null}
         <aside className="atlas-panel">
           <section className="atlas-panel-section" aria-label="Trips">
-            <h2 className="atlas-panel-heading">Trips</h2>
+            <h2 ref={tripHeadingRef} tabIndex={-1} className="atlas-panel-heading">
+              Trips
+            </h2>
             {atlas.trips.length === 0 && <p className="atlas-panel-empty">No trips published yet.</p>}
             <ul className="atlas-list">
               {atlas.trips.map((trip) => (
@@ -788,7 +833,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             </h2>
             <p className="atlas-panel-hint">Moments logged between trips.</p>
             {owner && (
-              <p className="atlas-stray-status" role="status">
+              <p ref={strayStatusRef} className="atlas-stray-status" role="status">
                 {strayLines.filter(Boolean).join('\n')}
               </p>
             )}
@@ -865,7 +910,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
           apiBase={owner.apiBase}
           token={owner.token}
           onAccepted={onStrayAccepted}
-          onDone={(show) => setHeadingFocus({ scroll: show })}
+          onDone={(show) => setHeadingFocus({ of: 'strays', scroll: show })}
         />
       )}
     </div>

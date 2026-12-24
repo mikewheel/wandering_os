@@ -41,7 +41,7 @@ struct LibraryCaptureSection: View {
             return locality ?? String(format: "%.4f, %.4f", place.latitude, place.longitude)
         case .missing: return "None in the file"
         case .switchedOff: return "Not included"
-        case .privacyZone: return "Left out (privacy zone)"
+        case .privacyZone: return "Left out (privacy zones)"
         }
     }
 }

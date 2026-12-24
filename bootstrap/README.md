@@ -12,7 +12,7 @@ Each script has a `just` recipe in the [justfile](../justfile) and prints the ne
 
 ## Before you start
 
-- Node 22 or later, `npm ci` run at the repo root, the AWS CLI, the GitHub CLI (`gh`), `just`.
+- Node 26, or 24.15 or later (25 is not supported), `npm ci` run at the repo root, the AWS CLI, the GitHub CLI (`gh`), `just`.
 - Administrator credentials for AWS account `458443189947`, by default in a profile named `wandering_os`.
 - `gh auth login` done, with write access to this repo.
 

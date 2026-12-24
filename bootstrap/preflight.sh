@@ -13,12 +13,18 @@ bad()  { printf '  \xe2\x9c\x97 %s\n' "$1"; fail=1; }      # ballot X
 
 echo "Preflight — wandering_os go-live (account $WOS_ACCOUNT_ID, region $AWS_REGION)"
 
-# Node 22+
+# Node: the "engines" range in package.json
+need_node="need 24.15 or later on the 24 line, or 26 or later; 25 is not supported"
 if command -v node >/dev/null 2>&1; then
-  major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-  if [[ "$major" -ge 22 ]]; then ok "node $(node -v)"; else bad "node $(node -v) — need 22+"; fi
+  version="$(node -v || echo v0)" # v26.7.0
+  IFS=. read -r major minor _ <<<"${version#v}"
+  if (( major >= 26 || (major == 24 && minor >= 15) )); then
+    ok "node $version"
+  else
+    bad "node $version — $need_node"
+  fi
 else
-  bad "node not found — need 22+"
+  bad "node not found — $need_node"
 fi
 
 if command -v npm >/dev/null 2>&1; then ok "npm $(npm -v)"; else bad "npm not found"; fi

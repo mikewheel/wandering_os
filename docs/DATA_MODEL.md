@@ -146,6 +146,8 @@ before:  (fix 17)──────────NEXT {dtSec: 31.0}─────
 after:   (fix 17)─NEXT {12.2}→(late fix)─NEXT {18.8}→(fix 18)
 ```
 
+Late fixes that arrive together and belong between the same two events are spliced in together, in the order of their times.
+
 The viewer polls `live.json` every 30 seconds, so the route grows about a minute behind the walk.
 
 ### 10:12 A photo
@@ -320,6 +322,9 @@ Captures stay editable, in the app and on the trip page in owner mode. Edits and
 3. The live-publisher rebuilds the page at once from the graph and those rows. The photo has its new caption, time and place, and its entry in `data.json` loses `coordsFrom`, whether or not the graph has the edits. A deleted photo, voice note or video also leaves the blog bucket and the CloudFront cache. The deleted note is the question to `@bot` from 10:14, so its reply leaves the page with it. While the graph is unreachable, the graph-writer forwards the three events although it cannot write them, and the page is rebuilt from the archive and those rows.
 4. The graph-writer changes the caption on the photo's node. It moves the node to 10:09:30 local time and gives it the new coordinates: the photo becomes `:Geo`, joins the route at its new time, and stops borrowing its place through `AT`. It removes the note's reply, then the note, each time linking the neighbours to each other. A reply that reaches it after the delete is not written.
 5. The archiver stores the three events. The original note, its reply and the photo stay in the private archive, and a replay ends with the same result.
+6. The phone that sent the delete takes the reply out of its Inbox once the API has accepted it.
+
+The phone shows an edit made on it at once, and stores the server's text, time and place beside the event until the server has answered. If the API refuses the edit, or the owner discards it, the event on the phone goes back to them. An edit or a delete made on the website reaches the phone when the event's screen opens there and asks `GET /v1/events/{eventId}`. [app/README.md](../app/README.md#an-edited-event-on-the-phone) has the rules.
 
 Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The API stores the fix's capture time with the delete, as `fixT` on its `REV#` row. It comes from the fix's `EV#` row, which keeps the time and whether the event came with coordinates as captured. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers and the MCP server apply the same check. Moving an event leaves the stays as Flink computed them.
 
@@ -337,7 +342,7 @@ One event removes a trip and everything in it. The app and the website's owner m
 3. The live-publisher takes the page down without waiting for its debounce, removes the trip from `trips/index.json` and `atlas/data.json`, and clears `/trips/9c2f4a71-…/*` from CloudFront. It reads only the tombstone, so this also happens while the graph is unreachable; in that case the trip leaves the graph when a replay sends the event again.
 4. The archiver stores the event. The archive keeps the trip's events, and the assets bucket keeps its photos, voice notes and videos. A replay writes `deletedAt` again from the archived `trip_delete` and sends none of the trip's other events, so the trip stays deleted.
 
-The phone that sent the `trip_delete` removes its own copies of the trip's events once the API has accepted it. A phone that did not send it learns of the deletion when `GET /v1/trips/{tripId}` answers `410`: it stops recording the trip, keeps the trip's unsent events and sends none of them. An event that it sends before then goes to the archive and is ignored everywhere else.
+The phone that sent the `trip_delete` removes its own copies of the trip's events once the API has accepted it. A phone that did not send it learns of the deletion when `GET /v1/trips/{tripId}` answers `410`: it stops recording the trip, keeps the trip's unsent events and sends none of them. An event that it sends before then goes to the archive and is ignored everywhere else. On both phones the replies to the trip's questions leave the Inbox.
 
 ## Reference
 
@@ -408,7 +413,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 |---|---|
 | `EV#<eventId>` / `META` | One event's progress, with its capture time and whether it came with coordinates |
 | `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label. `publishWhileLive: false` from a `trip_start` sent with the switch off, `holdReleasedAt` once the owner released that hold, and `deletedAt` for a deleted trip |
-| `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
+| `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once the trip has one, and the pending mark |
 | `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `newCreatedAt` and `place`, each with the `createdAt` and `seq` of the edit that set it (`editedAt`/`editSeq`, `timeEditedAt`/`timeEditSeq`, `placeEditedAt`/`placeEditSeq`); `deletedAt`; and with a delete [the capture time of the event](../services/shared/README.md#stays-and-deleted-location-points), `fixT` or `captureT`. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
 | `ATLAS` / `PUBLISH` | The live-publisher's marker for the homepage map: last update and the pending mark |
@@ -436,10 +441,11 @@ The live-publisher writes the two `PUBLISH` rows:
 | Field | Meaning |
 |---|---|
 | `lastPublishedAt` | Start of the last rebuild. The next 45 seconds are the debounce window |
-| `headEventId`, `stats`, `endedAt` | Trip marker only: newest event on the page, latest Flink statistics, and the end time once `trip_end` was seen |
-| `pendingSince` | When the page fell behind: the first batch the debounce skipped, or the start of a rebuild that found `rev` changed when it wrote the row. Present while a rebuild is due |
+| `headEventId`, `stats`, `endedAt` | Trip marker only: newest event on the page, latest Flink statistics, and the end time once a `trip_end` arrived or a page was built that has it |
+| `pendingSince` | When the page fell behind: the first batch the debounce skipped, or the start of a rebuild that found `rev` changed when it wrote the row, or that read the archive because the graph did not answer. Present while a rebuild is due |
 | `gsi1pk`, `gsi1sk` | `PUBLISH#PENDING` and the row's `pk`. Present together with `pendingSince` |
-| `retryAt` | Earliest time of the next rebuild attempt by the schedule. Set before each attempt and removed by a rebuild |
+| `retryAt` | Earliest time of the next rebuild attempt by the schedule. Set before each attempt, and kept when the attempt fails or the graph does not answer |
+| `fromArchive` | True on a pending page whose last rebuild read the archive because the graph did not answer. The next attempt compares the graph with the archive and builds the page from the graph if that has every archived event |
 | `rev` | Counter that every write to the row raises. A rebuild records its page as current only if `rev` is unchanged since it read the row |
 
 The index `gsi1` has two uses:
@@ -464,7 +470,7 @@ The index `gsi1` has two uses:
 
 - Coordinates are `[longitude, latitude]`, rounded to six decimals.
 - An event in `data.json` has `coordsFrom: "route"` when its coordinates are those of the nearest fix. An event with its own coordinates, or with none, has no such key.
-- A bot reply in `atlas/data.json` has `replyTo`, its question's `eventId`, when the file lists the question too.
+- A bot reply has `replyTo`, its question's `eventId`, when the same file lists the question. Otherwise `replyTo` is `null` in `data.json`, and `atlas/data.json` leaves the key out.
 - A trip that never ended keeps the status `live`. The viewer stops showing it as live six hours after `lastEventAt`.
 - The [schemas](../services/publisher/src/schema.ts) reject unknown keys, so a new envelope field cannot reach a page by accident.
 
