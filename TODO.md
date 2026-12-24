@@ -116,7 +116,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Upkeep
 
-1. **Leftovers of the move to Flink 2.3** · Claude. The stream job's JAR carries the AWS SDK's Apache HTTP client (`apache5-client`), which the job never uses, because it reads Secrets Manager through `url-connection-client`; leave it out in `flink/build.gradle`. kafka-clients 4 deprecates `OffsetResetStrategy`, which `StreamIntelligenceJob` hands to the Kafka connector; change the call once a connector release accepts something else. The way back to 1.20 is in [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md), which can go after the first trip on 2.3.
+1. **Leftovers of the move to Flink 2.3** · Claude. kafka-clients 4 deprecates `OffsetResetStrategy`, which `StreamIntelligenceJob` hands to the Kafka connector; change the call once a connector release accepts something else. The way back to 1.20 is in [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md), which can go after the first trip on 2.3.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 3. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
 
@@ -172,6 +172,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-24 · The stream job's JAR leaves out an HTTP client that the job never used, and is 2.4 MB smaller
 - 2026-12-24 · `just replay --reset` during a trip keeps the links to an event that arrives while the archive is read, and a second run repairs a trip after one that stopped part way. Before, one link could go missing, one stretch count twice in the trip's distance, and a trip keep two first events for good
 - 2026-12-24 · The Lucid diagrams match their sources again: Node.js 26, Flink 2.3, the build in `flink-ci`, and the tests of the workout import
 - 2026-12-24 · The app imports the workouts that an Apple Watch records during a trip, each as a card. With routes on, the GPS route joins the trip's line where the phone has no fixes of its own
