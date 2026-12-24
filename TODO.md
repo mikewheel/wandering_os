@@ -83,6 +83,7 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: a gap lasts until you happen to open the app.
 
    Recommended: option 1, because a swipe is easy to make and a missed part of the line cannot be recorded later.
+5. **Keep a voice memo that was not sent** · Claude. A finished recording lives on the Audio screen until Send. It is lost when you leave the screen, or when iOS ends the app, for example during the call that interrupted the recording. Finished when the app stores the recording at Stop or at the interruption, offers it when the Audio screen opens again, and removes it after Send or when you discard it.
 
 ## Backfill past places
 
@@ -148,7 +149,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Done recently
 
 - 2026-12-23 · Tracking stays cheap after a look at the Outbox. Before, the app read every event on the phone after each fix, which took 64 % of a processor core with 5,000 events in a simulator and takes 1 % now
-- 2026-12-23 · A voice memo goes on while the phone is locked, is kept when a call or an alarm interrupts it, and can no longer be lost by leaving the Audio screen during the recording
+- 2026-12-23 · A voice memo goes on while the phone is locked and is kept when a call or an alarm interrupts it. A tap on the Capture tab or on Record no longer throws it away
 - 2026-12-23 · In the Outbox, each row of a tracking session that a note or photo splits shows its own fixes, and a swipe deletes only those
 - 2026-12-23 · A backlog of location fixes that arrives late is stored in a few round trips, also when newer events are already in the graph. Before, each fix took about 0.4 s
 - 2026-12-23 · A page built while the graph did not answer is built again once it does, and keeps the captures that the graph missed. Before, the page of a trip that ended at such a moment could lack its last captures until somebody published it again
