@@ -212,6 +212,13 @@ final class WorkoutImporterTests: XCTestCase {
         await importer.setRoutesEnabled(true)
     }
 
+    /// Waits until `condition` holds, for five seconds at most. The work it
+    /// waits for can leave the main actor, so this counts time, unlike `waitUntil`.
+    private func wait(_ condition: () -> Bool) async {
+        let end = Date() + 5
+        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
     private func queue(_ samples: [WorkoutSample], anchor: String? = nil) {
         source.batches.append(.success(WorkoutBatch(samples: samples, anchor: anchor.map { Data($0.utf8) })))
     }
@@ -773,6 +780,63 @@ final class WorkoutImporterTests: XCTestCase {
         hasHeardBack = true
         for task in backgroundWork { await task.work.value }
         XCTAssertEqual(hadHeardBack, true)
+    }
+
+    func testHealthHearsBackWhileAnEarlierImportWaitsForTheServer() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600), walk = workout(startingAgo: 1_800)
+        await importWithRoutes([run])
+        source.routes = [run.uuid: route(of: run), walk.uuid: route(of: walk)]
+        var hasHeardBack = false, hadHeardBack: Bool?, isServerAsked = false
+        website.beforeAnswer = { [unowned self] in
+            isServerAsked = true
+            await wait { hasHeardBack }
+            hadHeardBack = hasHeardBack
+        }
+        // The later import's route takes until the earlier import has ended.
+        var hasEnded = false
+        source.duringRouteRead = { [unowned self] in
+            if source.routeReads.last == walk.uuid { await wait { hasEnded } }
+        }
+        async let earlier: Void = importer.importNew()
+        await wait { isServerAsked }
+
+        queue([walk])
+        await source.workoutSaved()
+        hasHeardBack = true
+        XCTAssertEqual(Set(workoutEvents.map(\.id)),
+                       Set([run, walk].map { WorkoutIdentity.eventId(forWorkout: $0.uuid) }))
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+
+        await earlier
+        XCTAssertEqual(hadHeardBack, true)
+        XCTAssertTrue(importer.isImporting, "the later import still has a route to read")
+        hasEnded = true
+        for task in backgroundWork { await task.work.value }
+        XCTAssertEqual([run, walk].map { routeFixes(of: $0).count }, [5, 5])
+        XCTAssertFalse(importer.isImporting)
+    }
+
+    func testTheReasonOfAFailedReadOutlastsTheEndOfAnEarlierImport() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        await importWithRoutes([workout(startingAgo: 3_600)])
+        var hasFailed = false, isServerAsked = false
+        website.beforeAnswer = { [unowned self] in
+            isServerAsked = true
+            await wait { hasFailed }
+        }
+        async let earlier: Void = importer.importNew()
+        await wait { isServerAsked }
+
+        source.batches = [.failure(WorkoutSourceError.accessUnavailable("Not authorized"))]
+        await source.workoutSaved()
+        hasFailed = true
+        await earlier
+        for task in backgroundWork { await task.work.value }
+
+        XCTAssertFalse(settings.importWorkouts)
+        XCTAssertEqual(importer.lastSummary, "Health access is unavailable. Not authorized")
+        XCTAssertFalse(importer.isImporting)
     }
 
     func testObservingRunsWhileTheSwitchIsOn() async {

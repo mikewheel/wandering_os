@@ -35,8 +35,9 @@ import Observation
 ///   to the server, the routes and the sends go on under background time of
 ///   their own: HealthKit stops waking an app that fails to answer three
 ///   times.
-/// - Imports read and store one at a time, in the order they were asked
-///   for, and each then sends what it stored.
+/// - Imports store their workouts one at a time, in the order they were asked
+///   for, and their routes likewise, so no workout waits for the routes of an
+///   earlier import. Each import then sends what it stored.
 @MainActor
 @Observable
 final class WorkoutImporter {
@@ -178,8 +179,8 @@ final class WorkoutImporter {
 
     /// Reads the workouts Health gained since the last read and stores those
     /// recorded during a trip, then the routes still to come. Does nothing
-    /// while the switch is off. A call made during an import waits for it and
-    /// then reads again, so a workout saved meanwhile is not missed.
+    /// while the switch is off. A call made during an import reads again, so a
+    /// workout saved meanwhile is not missed.
     func importNew() async {
         await importNew(listingEveryRoute: false)
     }
@@ -192,7 +193,7 @@ final class WorkoutImporter {
     /// still to come.
     private struct Import {
         /// Ends once the workouts are stored.
-        let workouts: Task<NewWorkouts?, Never>
+        let workouts: Task<Result<NewWorkouts, Error>?, Never>
         /// Ends once the routes are stored too.
         let all: Task<Stored, Never>
     }
@@ -210,16 +211,22 @@ final class WorkoutImporter {
         var hasFixes = false
     }
 
-    /// Reads and stores, after the imports asked for earlier.
-    /// `listingEveryRoute` lists the outdoor workouts added for their routes
-    /// with routes off too.
+    /// Reads and stores, each part after the same part of the imports asked
+    /// for earlier. `listingEveryRoute` lists the outdoor workouts added for
+    /// their routes with routes off too.
     private func startImport(listingEveryRoute: Bool) -> Import {
         let previous = lastImport
         let workouts = Task {
-            _ = await previous?.all.value
+            _ = await previous?.workouts.value
             return await importWorkouts(listingEveryRoute: listingEveryRoute)
         }
-        let new = Import(workouts: workouts, all: Task { await finishImport(of: workouts.value) })
+        let all = Task {
+            _ = await previous?.all.value
+            let stored = await finishImport(of: workouts.value)
+            if lastImport?.workouts == workouts { isImporting = false }
+            return stored
+        }
+        let new = Import(workouts: workouts, all: all)
         lastImport = new
         return new
     }
@@ -231,9 +238,8 @@ final class WorkoutImporter {
         if stored.hasFixes { await producer.resendDue() }
     }
 
-    /// The first part of an import. Nil when nothing could be read, and the
-    /// import is over.
-    private func importWorkouts(listingEveryRoute: Bool) async -> NewWorkouts? {
+    /// The first part of an import. Nil while the import is off.
+    private func importWorkouts(listingEveryRoute: Bool) async -> Result<NewWorkouts, Error>? {
         guard settings.importWorkouts, source.isAvailable else { return nil }
         isImporting = true
 
@@ -242,8 +248,7 @@ final class WorkoutImporter {
         do {
             batch = try await source.workouts(since: since, anchor: defaults.data(forKey: Key.anchor))
         } catch {
-            report(error)
-            return nil
+            return .failure(error)
         }
         // The owner can turn the import off during the read.
         guard settings.importWorkouts else { return nil }
@@ -270,13 +275,20 @@ final class WorkoutImporter {
         // After the events, so a read cut short is read again.
         if let anchor = batch.anchor { defaults.set(anchor, forKey: Key.anchor) }
         new.result.added = new.ids.count
-        return new
+        return .success(new)
     }
 
-    /// The second part of an import: the routes still to come, then the summary.
-    private func finishImport(of workouts: NewWorkouts?) async -> Stored {
-        defer { isImporting = false }
-        guard let workouts else { return Stored() }
+    /// The second part of an import: the routes still to come, then the
+    /// summary, or the reason when the workouts could not be read.
+    private func finishImport(of read: Result<NewWorkouts, Error>?) async -> Stored {
+        let workouts: NewWorkouts
+        switch read {
+        case .success(let new)?: workouts = new
+        case .failure(let error)?:
+            report(error)
+            return Stored()
+        case nil: return Stored()
+        }
         var result = workouts.result
         var fixes: [Event] = []
         if settings.importWorkoutRoutes {
