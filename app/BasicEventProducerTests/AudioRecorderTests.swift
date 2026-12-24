@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 import SwiftUI
 import XCTest
 @testable import BasicEventProducer
@@ -180,24 +181,96 @@ final class AudioRecorderTests: XCTestCase {
 
     // MARK: The screen
 
-    /// The recording is lost with its screen.
-    func testTheWayBackOpensOnceTheRecordingIsStopped() async throws {
+    private let recordButton = IndexPath(item: 0, section: 0)
+
+    /// The Audio screen as the owner opens it from the Capture tab.
+    private func open() async throws -> ScreenHost {
         let host = try ScreenHost()
-        defer { host.close() }
         let recorder = try XCTUnwrap(recorder)
-        try await host.show(NavigationStack(path: .constant([0])) {
-            Color.clear.navigationDestination(for: Int.self) { _ in AudioCaptureView(recorder: recorder) }
+        try await host.show(TabView {
+            NavigationStack(path: .constant([0])) {
+                Color.clear.navigationDestination(for: Int.self) { _ in AudioCaptureView(recorder: recorder) }
+            }
+            .tabItem { Label("Capture", systemImage: "plus.circle") }
+            Color.clear.tabItem { Label("Outbox", systemImage: "tray.full") }
         })
-        await host.settle(10) { host.hasWayBack }
+        await host.settle(10) { host.hasWayBack && host.hasTabBar }
         XCTAssertTrue(host.hasWayBack)
+        XCTAssertTrue(host.hasTabBar)
+        return host
+    }
 
-        _ = try await record()
-        await host.settle(10) { !host.hasWayBack }
+    /// Presses Record or Stop and waits for what it does.
+    private func press(on host: ScreenHost, until done: () -> Bool) async throws {
+        try await host.press(row: recordButton)
+        await host.settle(10, until: done)
+        XCTAssertTrue(done())
+    }
+
+    /// The recording is lost with its screen. A tap on the tab in front closes
+    /// the screen as the back button does.
+    func testTheWaysOutOpenOnceTheRecordingIsStopped() async throws {
+        let host = try await open()
+        defer { host.close() }
+
+        try await press(on: host) { recorder.isRecording }
+        await host.settle(10) { !host.hasWayBack && !host.hasTabBar }
         XCTAssertFalse(host.hasWayBack)
+        XCTAssertFalse(host.hasTabBar)
 
-        recorder.stop()
-        await host.settle(10) { host.hasWayBack }
+        try await press(on: host) { !recorder.isRecording }
+        await host.settle(10) { host.hasWayBack && host.hasTabBar }
         XCTAssertTrue(host.hasWayBack)
+        XCTAssertTrue(host.hasTabBar)
+        XCTAssertEqual(silence.recorders.count, 1)
+    }
+
+    /// A call can end the recording just before the owner reaches for Stop,
+    /// and that button says "Record" by then.
+    func testANewRecordingAsksBeforeItReplacesTheLast() async throws {
+        let host = try await open()
+        defer { host.close() }
+        try await press(on: host) { recorder.isRecording }
+        let first = try XCTUnwrap(silence.recorders.first)
+        first.currentTime = 612
+        post(.began)
+        XCTAssertFalse(recorder.isRecording)
+
+        try await host.press(row: recordButton)
+        try await host.dialog("Replace the memo of 10:12?")
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertEqual(recorder.recordedURL, first.url)
+
+        try await host.answer("Replace the memo of 10:12?", with: "Record a new one")
+        await host.settle(10) { recorder.isRecording }
+        XCTAssertTrue(recorder.isRecording)
+        XCTAssertEqual(silence.recorders.count, 2)
+    }
+
+    /// The screen closes once the memo is sent, which can wait for the place.
+    func testNothingIsRecordedWhileAMemoIsSent() async throws {
+        let host = try await open()
+        defer { host.close() }
+        try await press(on: host) { recorder.isRecording }
+        try await press(on: host) { !recorder.isRecording }
+        let url = try XCTUnwrap(recorder.recordedURL)
+        try Data("audio".utf8).write(to: url)
+
+        try await host.pressBarButton("Send")
+        await host.settle(10) { host.location.hasPendingOneShot }
+        XCTAssertTrue(host.location.hasPendingOneShot)
+        await host.settle(10) { !host.hasEnabledBarButton }
+        XCTAssertFalse(host.hasEnabledBarButton, "a second tap would send it twice")
+        try await host.press(row: recordButton)
+        await host.settle { false }
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertFalse(host.isAsking, "it would offer to record")
+
+        host.location.locationManager(CLLocationManager(),
+                                      didUpdateLocations: [CLLocation(latitude: 35, longitude: 135)])
+        await host.settle(10) { !host.fixture.allEvents.isEmpty }
+        XCTAssertEqual(host.fixture.allEvents.map(\.type), [.audio])
+        host.fixture.store.delete(host.fixture.allEvents)   // and their files
     }
 
     /// Waits up to five seconds.
