@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBDocumentClient, GetCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
-import { REPLAY_HEADER, type Envelope } from '@wos/shared'
+import { REPLAY_HEADER, newSeq, type Envelope } from '@wos/shared'
 import { replay } from '../src/replay.js'
 
 // replay() runs as `just replay` does; the archive bucket and the Kafka producer are replaced.
@@ -65,6 +65,31 @@ describe('replay', () => {
       }),
     )
     expect(producer.disconnect).toHaveBeenCalled()
+  })
+
+  it('sends each event of a listing with two pages once, in the order of seq', async () => {
+    const events = Array.from({ length: 250 }, (_, n): Envelope => ({
+      ...archived,
+      eventId: `0197d2a6-0000-4000-8000-${String(n).padStart(12, '0')}`,
+      seq: newSeq(Date.UTC(2026, 5, 3) + n * 1000),
+    }))
+    const keyOf = (env: Envelope) => `events/2026/06/03/${env.eventId}/event.json`
+    // 97 and 250 have no common factor, so this visits every event once
+    const shuffled = events.map((_, n) => events[(n * 97) % events.length]!)
+    s3Mock.on(ListObjectsV2Command).callsFake(({ ContinuationToken }) => ({
+      Contents: (ContinuationToken === 'page-2' ? shuffled.slice(130) : shuffled.slice(0, 130)).map((env) => ({ Key: keyOf(env) })),
+      NextContinuationToken: ContinuationToken === 'page-2' ? undefined : 'page-2',
+    }))
+    s3Mock.on(GetObjectCommand).callsFake(({ Key }) => ({
+      Body: { transformToString: async () => JSON.stringify(events.find((env) => keyOf(env) === Key)) },
+    }))
+
+    await replay([])
+
+    const sent = producer.send.mock.calls.flatMap(([record]) =>
+      (record as { messages: { value: string }[] }).messages.map(({ value }) => (JSON.parse(value) as Envelope).eventId),
+    )
+    expect(sent).toEqual(events.map((env) => env.eventId))
   })
 
   it('names the archived event that fails validation', async () => {
