@@ -21,13 +21,16 @@ final class AudioRecorderTests: XCTestCase {
     }
 
     /// The screen drops its recorder when it closes, also during a recording.
-    func testTheClockStopsWithItsRecorder() throws {
+    func testTheClockStopsWithItsRecorder() async throws {
         var recorder: AudioRecorder? = AudioRecorder()
         recorder?.startTimer()
         let clock = try XCTUnwrap(recorder?.timer)
-        XCTAssertTrue(clock.isValid)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(clock.isValid, "it runs as long as its recorder is there")
 
         recorder = nil
+        let end = Date() + 5
+        while clock.isValid, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertFalse(clock.isValid, "it goes on for as long as the app runs")
     }
 
