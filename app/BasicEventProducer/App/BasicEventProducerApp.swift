@@ -58,7 +58,8 @@ struct BasicEventProducerApp: App {
         }
         let eventState = EventStateService(store: store, client: EventStateClient(settings: settings), tripState: tripState)
         let workouts = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
-                                       source: HealthKitWorkoutSource(), zones: zones, eventState: eventState)
+                                       source: HealthKitWorkoutSource(), filter: { zones.filter },
+                                       eventState: eventState)
 
         self.container = container
         self.connectivity = connectivity

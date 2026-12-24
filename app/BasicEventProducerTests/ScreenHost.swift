@@ -58,7 +58,7 @@ final class ScreenHost {
                                      tracking: engine, producer: producer, defaults: fixture.defaults)
         eventState = EventStateService(store: fixture.store, client: events, tripState: tripState)
         workouts = WorkoutImporter(settings: fixture.settings, trips: fixture.trips, store: fixture.store,
-                                   producer: producer, source: health, zones: zones, eventState: eventState,
+                                   producer: producer, source: health, filter: { zones.filter }, eventState: eventState,
                                    defaults: fixture.defaults)
         self.fixture = fixture
         self.server = server

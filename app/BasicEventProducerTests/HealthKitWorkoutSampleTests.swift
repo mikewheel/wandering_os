@@ -43,6 +43,23 @@ final class HealthKitWorkoutSampleTests: XCTestCase {
         XCTAssertNil(sample.timeZoneIdentifier)
     }
 
+    /// HealthKit notes the device as it saves a workout. Its own setter, which
+    /// KVC finds, does so here, with a source that needs no health store.
+    @available(*, deprecated)
+    func testASampleNamesTheDeviceThatRecordedTheWorkout() throws {
+        let start = Date(timeIntervalSince1970: 1_783_173_000)
+        let ride = HKWorkout(activityType: .cycling, start: start, end: start.addingTimeInterval(3_600))
+        XCTAssertNil(WorkoutSample(ride).sourceProductType)
+
+        let anySource = NSSelectorFromString("_blePeripheralSource")
+        XCTAssertTrue(HKSource.responds(to: anySource))
+        let source = try XCTUnwrap(HKSource.perform(anySource)?.takeUnretainedValue() as? HKSource)
+        let system = OperatingSystemVersion(majorVersion: 26, minorVersion: 5, patchVersion: 0)
+        ride.setValue(HKSourceRevision(source: source, version: "26.5", productType: "Watch7,1",
+                                       operatingSystemVersion: system), forKey: "sourceRevision")
+        XCTAssertEqual(WorkoutSample(ride).sourceProductType, "Watch7,1")
+    }
+
     func testAnAnchorSurvivesArchiving() throws {
         let data = try XCTUnwrap(HealthKitWorkoutSource.archive(HKQueryAnchor(fromValue: 42)))
         let anchor = try XCTUnwrap(HealthKitWorkoutSource.unarchive(data))

@@ -440,7 +440,7 @@ private final class TrackingApp {
         tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: server, tracking: engine,
                                      producer: producer, defaults: fixture.defaults)
         workouts = WorkoutImporter(settings: fixture.settings, trips: fixture.trips, store: fixture.store,
-                                   producer: producer, source: health, zones: zones,
+                                   producer: producer, source: health, filter: { [zones] in zones.filter },
                                    eventState: EventStateService(store: fixture.store, client: FakeEventServer(),
                                                                  tripState: tripState),
                                    defaults: fixture.defaults)

@@ -96,6 +96,8 @@ final class WorkoutImporterTests: XCTestCase {
     private var backgroundWork: [(name: String, work: Task<Void, Never>)] = []
     /// The zone list the server returns. Nil while it cannot be reached, so no zone is ever confirmed.
     private var serverZones: String?
+    /// While true a privacy zone may be missing on the phone.
+    private var zonesAreMissing = false
 
     private var store: EventStore { fixture.store }
     private var trips: TripManager { fixture.trips }
@@ -124,9 +126,13 @@ final class WorkoutImporterTests: XCTestCase {
         let tripState = TripStateService(trips: trips, store: store, client: FakeTripServer(),
                                          tracking: FakeTripTracking(), producer: producer, defaults: fixture.defaults)
         importer = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
-                                   source: source, zones: zones,
+                                   source: source, filter: { [unowned self] in filter },
                                    eventState: EventStateService(store: store, client: website, tripState: tripState),
                                    defaults: fixture.defaults, now: { [unowned self] in now })
+    }
+
+    private var filter: ZoneFilter {
+        zonesAreMissing ? ZoneFilter(zones: zones.zones, unconfirmed: [], isComplete: false) : zones.filter
     }
 
     override func tearDown() async throws {
@@ -487,6 +493,19 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(workoutEvents.first?.status, .sent)
     }
 
+    func testAWorkoutAndItsRouteWaitWhileAutoSendIsOff() async {
+        settings.autoSend = false
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(workoutEvents.map(\.status), [.pending])
+        XCTAssertEqual(routeFixes(of: run).map(\.status), Array(repeating: .pending, count: 5))
+        XCTAssertTrue(requests.isEmpty)
+    }
+
     func testReadingTheSameWorkoutAgainChangesNothing() async throws {
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
@@ -784,6 +803,14 @@ final class WorkoutImporterTests: XCTestCase {
         await importer.setEnabled(false)
         await importer.setEnabled(true)
         XCTAssertEqual(source.accessRequests, [false, true, true])
+    }
+
+    func testBothSwitchesStayOnAtTheNextLaunch() async {
+        await importer.setEnabled(true)
+        await importer.setRoutesEnabled(true)
+        let next = AppSettings(defaults: fixture.defaults)
+        XCTAssertTrue(next.importWorkouts)
+        XCTAssertTrue(next.importWorkoutRoutes)
     }
 
     func testRoutesNeedTheWorkoutImportOn() async {
@@ -1305,6 +1332,12 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(zones.gap, .unread)
     }
 
+    /// The server's list after the owner added a hotel at `place` on another device.
+    private func zoneList(withAHotelAt place: CLLocation) -> String {
+        let center = #"{"lat":\#(place.coordinate.latitude),"lon":\#(place.coordinate.longitude)}"#
+        return #"{"zones":[{"id":"hotel","name":"Hotel","center":\#(center),"radiusM":150,"kind":"lodging"}],"version":2}"#
+    }
+
     func testWithoutThePrivacyZonesAWorkoutIsSentAndItsRouteIsNotRead() async {
         await launchWithoutTheZones()
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
@@ -1344,10 +1377,7 @@ final class WorkoutImporterTests: XCTestCase {
         await importer.importNew()
         XCTAssertTrue(source.routeReads.isEmpty)
 
-        // A hotel at the start of the run.
-        let hotel = points[0].coordinate
-        serverZones = #"{"zones":[{"id":"hotel","name":"Hotel","center":{"lat":\#(hotel.latitude),"lon":\#(hotel.longitude)},"#
-            + #""radiusM":150,"kind":"lodging"}],"version":2}"#
+        serverZones = zoneList(withAHotelAt: points[0])
         await zones.sync()
         XCTAssertEqual(zones.zones.map(\.name), ["Hotel"])
         XCTAssertFalse(importer.routesWaitForZones)
@@ -1375,6 +1405,43 @@ final class WorkoutImporterTests: XCTestCase {
         await importer.setRoutesEnabled(true)
 
         XCTAssertEqual(routeFixes(of: run).count, 5)
+    }
+
+    func testARouteBeingReadWhenAPrivacyZoneGoesMissingWaitsForIt() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        source.duringRouteRead = { [unowned self] in zonesAreMissing = true }
+        await importWithRoutes([run])
+        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertTrue(importer.routesWaitForZones)
+
+        zonesAreMissing = false
+        source.duringRouteRead = nil
+        await importer.importNew()
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+    }
+
+    func testAZoneThatArrivesWhileARouteIsReadAppliesToIt() async {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: now.addingTimeInterval(-7_200))
+        await zones.sync()
+        serverZones = #"{"zones":[],"version":1}"#
+        await zones.sync()
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run)
+        source.routes[run.uuid] = points
+        source.duringRouteRead = { [unowned self] in
+            serverZones = zoneList(withAHotelAt: points[0])
+            await zones.sync()
+        }
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(zones.zones.map(\.name), ["Hotel"])
+        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), points[2...].map(\.timestamp),
+                       "without the two points in the hotel's zone")
     }
 
     // MARK: Deleted trips and workouts

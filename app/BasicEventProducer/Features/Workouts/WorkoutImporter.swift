@@ -57,21 +57,22 @@ final class WorkoutImporter {
     @ObservationIgnored private let store: EventStore
     @ObservationIgnored private let producer: EventProducer
     @ObservationIgnored private let source: any WorkoutSource
-    @ObservationIgnored private let zones: PrivacyZoneStore
+    /// The privacy zones as they are when it is called.
+    @ObservationIgnored private let filter: () -> ZoneFilter
     @ObservationIgnored private let eventState: EventStateService
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var lastImport: Import?
 
     init(settings: AppSettings, trips: TripManager, store: EventStore, producer: EventProducer,
-         source: any WorkoutSource, zones: PrivacyZoneStore, eventState: EventStateService,
+         source: any WorkoutSource, filter: @escaping () -> ZoneFilter, eventState: EventStateService,
          defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.settings = settings
         self.trips = trips
         self.store = store
         self.producer = producer
         self.source = source
-        self.zones = zones
+        self.filter = filter
         self.eventState = eventState
         self.defaults = defaults
         self.now = now
@@ -84,7 +85,7 @@ final class WorkoutImporter {
 
     /// Whether a route is still to come that no import reads for now, because
     /// privacy zones may be missing on the phone.
-    var routesWaitForZones: Bool { settings.importWorkoutRoutes && routesWaiting > 0 && !zones.areKnown }
+    var routesWaitForZones: Bool { settings.importWorkoutRoutes && routesWaiting > 0 && !filter().isComplete }
 
     /// Whether the last import left a route to come because the server could
     /// not be asked about its workout.
@@ -280,7 +281,7 @@ final class WorkoutImporter {
         var fixes: [Event] = []
         if settings.importWorkoutRoutes {
             fixes = await importRoutes(into: &result)
-        } else if zones.areKnown {
+        } else if filter().isComplete {
             updateBacklog { $0.removeExpired(at: now()) }
         }
         // Asked again, as the owner can turn routes off during the reads.
@@ -406,7 +407,7 @@ final class WorkoutImporter {
         if event?.deletedOnWebsite == true || trips.deletedMark(of: entry.tripId) == .confirmed {
             updateBacklog { $0.remove(workout) }
         }
-        return settings.importWorkoutRoutes && zones.areKnown && !trips.isDeleted(entry.tripId)
+        return settings.importWorkoutRoutes && filter().isComplete && !trips.isDeleted(entry.tripId)
             && WorkoutRouteBacklog.load(from: defaults).contains(workout)
     }
 
@@ -424,7 +425,7 @@ final class WorkoutImporter {
         guard let first = times.min(), let last = times.max() else { return [] }
         let window = WorkoutRoutePlan.overlapWindow
         let plan = WorkoutRoutePlan(route: route, of: entry.sample, tripId: entry.tripId, trips: trips,
-                                    zones: zones.filter,
+                                    zones: filter(),
                                     phoneFixTimes: store.phoneFixTimes(from: first - window, to: last + window),
                                     markedPauses: store.markedPauses(ofTrip: entry.tripId),
                                     removedPhoneTrack: store.removedPhoneTrack(from: first - window,
