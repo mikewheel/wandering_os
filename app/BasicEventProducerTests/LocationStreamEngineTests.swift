@@ -376,18 +376,24 @@ final class LocationStreamEngineTests: XCTestCase {
 
     // MARK: Who calls it
 
-    func testTheAppDelegateRunsTheLaunchWorkOnce() {
+    func testTheAppDelegateWatchesHealthAndStartsTracking() async {
+        await app.workouts.setEnabled(true)
+        app.engine.start()
+        app = app.closed()
         let delegate = AppDelegate()
-        var launches = 0
-        delegate.onLaunch = { launches += 1 }
+        delegate.launchWork = app.launchWork
+        XCTAssertFalse(app.health.isObserving)
+
         XCTAssertTrue(delegate.application(.shared, didFinishLaunchingWithOptions: nil))
-        XCTAssertEqual(launches, 1)
+        XCTAssertTrue(app.health.isObserving)
+        XCTAssertTrue(app.engine.isStreaming)
+        XCTAssertEqual(app.location.backgroundSessions, 1)
     }
 
-    /// The suite runs inside the app, whose delegate `BasicEventProducerApp`
-    /// connects to `LaunchWork`. Without a trip, a launch clears the stored
+    /// The suite runs inside the app, whose delegate has its `LaunchWork` from
+    /// `BasicEventProducerApp`. Without a trip, a launch clears the stored
     /// switch, which no other code does while tracking is off.
-    func testTheAppConnectsItsLaunchToTheEngine() throws {
+    func testTheAppGivesItsDelegateTheLaunchWork() throws {
         let stored = UserDefaults.standard
         try XCTSkipIf(stored.data(forKey: "trips.active") != nil, "the app on this simulator has a trip under way")
         addTeardownBlock { stored.removeObject(forKey: "locationStream.isOn") }
@@ -440,13 +446,18 @@ private final class TrackingApp {
                                    defaults: fixture.defaults)
     }
 
-    /// The app after it was closed, or ended by iOS, and launched again.
-    /// `change` is what differs at this launch.
+    var launchWork: LaunchWork { LaunchWork(workouts: workouts, tracking: engine, trips: trips, tripState: tripState) }
+
+    /// The app after it was closed, or ended by iOS, before its next launch
+    /// has begun its work.
+    func closed() -> TrackingApp { TrackingApp(StoreFixture(relaunching: fixture)) }
+
+    /// The app after it was closed and launched again. `change` is what
+    /// differs at this launch.
     func relaunched(_ change: (TrackingApp) -> Void = { _ in }) -> TrackingApp {
-        let app = TrackingApp(StoreFixture(relaunching: fixture))
+        let app = closed()
         change(app)
-        app.questionAtLaunch = LaunchWork.begin(workouts: app.workouts, tracking: app.engine,
-                                                trips: app.trips, tripState: app.tripState)
+        app.questionAtLaunch = app.launchWork.begin()
         return app
     }
 

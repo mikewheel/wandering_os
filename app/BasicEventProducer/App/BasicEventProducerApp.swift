@@ -75,9 +75,8 @@ struct BasicEventProducerApp: App {
         _eventState = State(initialValue: eventState)
         _workouts = State(initialValue: workouts)
 
-        appDelegate.onLaunch = {
-            LaunchWork.begin(workouts: workouts, tracking: streamEngine, trips: trips, tripState: tripState)
-        }
+        appDelegate.launchWork = LaunchWork(workouts: workouts, tracking: streamEngine, trips: trips,
+                                            tripState: tripState)
     }
 
     var body: some Scene {
