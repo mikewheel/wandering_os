@@ -26,7 +26,7 @@ struct EditEventSheet: View {
     }
 
     var body: some View {
-        WhileStored([event]) { sheet }
+        WhileStored(event) { sheet }
     }
 
     private var sheet: some View {
