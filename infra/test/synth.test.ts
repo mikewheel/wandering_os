@@ -108,6 +108,20 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
   })
 })
 
+describe('the Node.js runtime', () => {
+  it('every project function runs on nodejs26.x', () => {
+    let functions = 0
+    for (const [name, template] of Object.entries(templates)) {
+      for (const [id, fn] of Object.entries(template.findResources('AWS::Lambda::Function'))) {
+        if (id.startsWith('Custom')) continue // CDK's own handlers, whose runtime CDK picks
+        functions += 1
+        expect(fn.Properties.Runtime, `${name}/${id}`).toBe('nodejs26.x')
+      }
+    }
+    expect(functions).toBeGreaterThan(10)
+  })
+})
+
 describe('alarms reach a person', () => {
   it('every alarm notifies the alert topic', () => {
     let alarms = 0

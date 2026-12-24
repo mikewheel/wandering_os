@@ -882,7 +882,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
-        with: { node-version: 22, cache: npm }
+        with: { node-version: 26, cache: npm }
       - run: npm ci && npm test --workspaces -- --coverage
       - run: npx cdk synth --quiet
         working-directory: infra

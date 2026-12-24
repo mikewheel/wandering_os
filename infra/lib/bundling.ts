@@ -1,4 +1,11 @@
+import * as lambda from 'aws-cdk-lib/aws-lambda'
 import type { BundlingOptions } from 'aws-cdk-lib/aws-lambda-nodejs'
+
+/**
+ * The Node.js runtime of every function of the project. CDK compiles each
+ * bundle for the runtime of its function, so no stack sets an esbuild target.
+ */
+export const NODE_RUNTIME = lambda.Runtime.NODEJS_26_X
 
 /**
  * Pins the staged sharp install to the Lambda target (linux/x64/glibc) on any

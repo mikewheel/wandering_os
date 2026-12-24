@@ -191,6 +191,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 - `project`, `stack` and `env` tags on every resource
 - the site's security headers, the ones `vite preview` sends, on every CloudFront path except `/mcp`
 - limited log retention
+- the same Node.js runtime on every function of the project
 - secret ARNs, and no secret values, in Lambda environment variables
 - the permissions of each role
 
@@ -203,7 +204,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down, and a second build for what arrived while photos and recordings were processed |
 | `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, pages built from the archive during a graph outage, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, STS and DynamoDB are mocked, and the trip's last events are read from a Neo4j container |
-| `tools` | Replay, publish, trace, token management, photo import, smoke test, diagram renders |
+| `tools` | Replay, publish, trace, token management, photo import, smoke test, diagram renders, the Node versions that `bootstrap/preflight.sh` accepts |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, the owner's list of hidden and held trips, the question before publishing one of them, deleting a trip, edits and deletes of strays from their whole text, dialog focus, the owner's edit, move and delete rules against `services/shared`, the form owner mode posts, read by the API's own parser, trip time at the trip's UTC offset, the place picker, owner changes shown before the public page has them |
