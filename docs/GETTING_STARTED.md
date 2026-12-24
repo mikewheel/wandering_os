@@ -421,7 +421,7 @@ After adding a zone, re-publish trips that pass through it so their pages are sc
 
 ## 12. First trip end to end
 
-1. `just live-up` (optional) to detect stays and show live statistics.
+1. `just live-up` (optional) to detect stays.
 2. On the phone, tap "Start Trip", name it, and start location tracking with a profile.
 3. Take a photo and caption it `@bot what am I looking at?`. The reply appears in the Inbox tab.
 4. The trip page updates while you travel. It is at `https://travel.michaelwheeler.ai/trips/<tripId>/` and in the app's Blog tab.
@@ -442,7 +442,7 @@ just live-up      # start from the latest snapshot
 just live-down    # take a snapshot and stop
 ```
 
-The Flink application detects stays and computes live statistics. It costs about $5.30 a day while running, and nothing stops it automatically. The "Live mode" switch in the app's Settings does the same from the phone.
+The Flink application detects stays, which appear on the trip page, and writes live statistics to the trip's `live.json`. It costs about $5.30 a day while running, and nothing stops it automatically. The "Live mode" switch in the app's Settings does the same from the phone.
 
 `live-up` refuses to start without real Confluent credentials:
 
