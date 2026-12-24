@@ -148,6 +148,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Done recently
 
 - 2026-12-23 · The stream job runs on Managed Flink 2.3 with Java 17, and `flink-ci` builds the JAR that `flink-deploy` ships
+- 2026-12-23 · The MCP server's description of the graph (`graph://schema`) names workouts, pause markers and every property an event can have
 - 2026-12-23 · The Lambda functions and the backend and web workflows run on Node.js 26, which AWS patches until April 30, 2029
 - 2026-12-23 · After an edit whose answer was lost, the page of an ended trip and the homepage load their file again and drop the failure once it has the edit. Before, the line stayed until a reload
 - 2026-12-23 · A backlog of location fixes that arrives late is stored in a few round trips, also when newer events are already in the graph. Before, each fix took about 0.4 s
