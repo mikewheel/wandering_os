@@ -560,7 +560,8 @@ own, because HealthKit stops waking an app that fails to answer three times.
 - A workout can be edited, moved and deleted like a note, here and on the website. An edit can give it a place of its own. Reading the workout
   again from Health leaves the event as it is, and its route keeps the times and positions the watch recorded.
 - "Delete everywhere" on a workout, and deleting one that was never sent, drop its route at once if it is still to come. "Clear sent" and
-  "Remove from this phone" leave the workout on the published page, and its route still joins it there.
+  "Remove from this phone" leave the workout on the published page, and its route still joins it there. A route already read stays when its
+  workout is deleted, here or on the website. Deleting its session in the Outbox takes it off the trip's line.
 - A workout whose trip is [marked deleted](#a-trip-marked-deleted) counts as outside a trip, and stays out if a deletion that waited is
   discarded or refused later. Once the server has deleted a trip, the routes still to come to it are dropped. While the deletion waits on
   the phone they wait too, however long, because the trip can come back.
