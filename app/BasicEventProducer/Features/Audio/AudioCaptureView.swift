@@ -85,6 +85,8 @@ struct AudioCaptureView: View {
         }
         .navigationTitle("Audio")
         .navigationBarTitleDisplayMode(.inline)
+        // A recording is lost with its screen, so it is stopped first.
+        .navigationBarBackButtonHidden(recorder.isRecording)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: { Task { await send() } }) {

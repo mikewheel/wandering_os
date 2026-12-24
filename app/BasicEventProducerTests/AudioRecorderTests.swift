@@ -1,17 +1,37 @@
 import AVFoundation
+import SwiftUI
 import XCTest
 @testable import BasicEventProducer
 
 /// Voice notes stop by themselves at 30 minutes, about 14 MB at the measured
-/// 62 kbit/s, and the recorder shows the limit beside its clock.
+/// 62 kbit/s, and the recorder shows the limit beside its clock. Until then
+/// nothing that was said is lost.
 @MainActor
 final class AudioRecorderTests: XCTestCase {
-    func testVoiceNotesStopAtThirtyMinutes() throws {
+    private var recorder: AudioRecorder!
+
+    override func setUp() async throws { recorder = AudioRecorder() }
+
+    override func tearDown() async throws { recorder = nil }
+
+    /// Starts a recording that records nothing.
+    private func record() throws -> RecorderSpy {
         let url = URL.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let recorder = try RecorderSpy(url: url, settings: [AVFormatIDKey: Int(kAudioFormatMPEG4AAC)])
-        XCTAssertTrue(AudioRecorder.begin(recorder))
-        XCTAssertEqual(recorder.requestedDuration, 30 * 60)
+        let spy = try RecorderSpy(url: url, settings: [AVFormatIDKey: Int(kAudioFormatMPEG4AAC)])
+        XCTAssertTrue(recorder.begin(spy))
+        return spy
+    }
+
+    private func post(_ type: AVAudioSession.InterruptionType) {
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification,
+                                        object: AVAudioSession.sharedInstance(),
+                                        userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+    }
+
+    // MARK: The limit
+
+    func testVoiceNotesStopAtThirtyMinutes() throws {
+        XCTAssertEqual(try record().requestedDuration, 30 * 60)
     }
 
     func testTheClockShowsTheLimit() {
@@ -20,26 +40,116 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertEqual(AudioRecorder.clockWithLimit(1_800), "30:00 / 30:00")
     }
 
-    /// The screen drops its recorder when it closes, also during a recording.
-    func testTheClockStopsWithItsRecorder() async throws {
-        var recorder: AudioRecorder? = AudioRecorder()
-        recorder?.startTimer()
-        let clock = try XCTUnwrap(recorder?.timer)
-        try await Task.sleep(for: .milliseconds(500))
-        XCTAssertTrue(clock.isValid, "it runs as long as its recorder is there")
-
-        recorder = nil
-        let end = Date() + 5
-        while clock.isValid, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertFalse(clock.isValid, "it goes on for as long as the app runs")
-    }
-
     func testARecordingThatRanToTheLimitSaysSo() {
-        let recorder = AudioRecorder()
         recorder.recordedDuration = 1_799.8
         XCTAssertTrue(recorder.reachedLimit)
         recorder.recordedDuration = 600
         XCTAssertFalse(recorder.reachedLimit)
+    }
+
+    // MARK: The end of a recording
+
+    /// Without this mode iOS ends the recording when the screen locks.
+    func testTheAppMayRecordWhileThePhoneIsLocked() {
+        let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
+        XCTAssertTrue(modes.contains("audio"), "\(modes)")
+    }
+
+    func testAStoppedRecordingCanBeSentAtOnce() throws {
+        let spy = try record()
+        spy.currentTime = 42.6
+        recorder.stop()
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertEqual(recorder.recordedURL, spy.url)
+        XCTAssertEqual(recorder.recordedDuration, 42.6)
+        XCTAssertNil(recorder.timer)
+    }
+
+    /// A phone call or an alarm. The recorder has paused by then, and its
+    /// delegate hears nothing.
+    func testAnInterruptedRecordingIsKept() throws {
+        let spy = try record()
+        post(.ended)
+        XCTAssertTrue(recorder.isRecording, "an interruption that is over")
+
+        recorder.elapsed = 42.4
+        spy.isRunning = false
+        post(.began)
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertTrue(spy.isClosed)
+        XCTAssertEqual(recorder.recordedURL, spy.url)
+        XCTAssertEqual(recorder.recordedDuration, 42.4)
+    }
+
+    func testARecordingThatEndsByItselfIsKept() async throws {
+        let spy = try record()
+        recorder.elapsed = 1_799.9
+        spy.isRunning = false
+        recorder.audioRecorderDidFinishRecording(spy, successfully: true)
+        try await wait { !recorder.isRecording }
+        XCTAssertEqual(recorder.recordedURL, spy.url)
+        XCTAssertTrue(recorder.reachedLimit)
+    }
+
+    func testAFileThatCouldNotBeClosedIsNotOffered() async throws {
+        let spy = try record()
+        recorder.stop()
+        recorder.audioRecorderDidFinishRecording(spy, successfully: false)
+        try await wait { recorder.lastError != nil }
+        XCTAssertNotNil(recorder.lastError)
+        XCTAssertNil(recorder.recordedURL)
+    }
+
+    func testAReportAboutTheLastRecordingLeavesTheNextAlone() async throws {
+        let first = try record()
+        recorder.stop()
+        _ = try record()
+        recorder.audioRecorderDidFinishRecording(first, successfully: true)
+        recorder.audioRecorderDidFinishRecording(first, successfully: false)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(recorder.isRecording)
+        XCTAssertNil(recorder.recordedURL)
+        XCTAssertNil(recorder.lastError)
+    }
+
+    // MARK: The screen
+
+    /// The recording is lost with its screen.
+    func testTheWayBackOpensOnceTheRecordingIsStopped() async throws {
+        let host = try ScreenHost()
+        defer { host.close() }
+        let recorder = try XCTUnwrap(recorder)
+        try await host.show(NavigationStack(path: .constant([0])) {
+            Color.clear.navigationDestination(for: Int.self) { _ in AudioCaptureView(recorder: recorder) }
+        })
+        await host.settle(10) { host.hasWayBack }
+        XCTAssertTrue(host.hasWayBack)
+
+        _ = try record()
+        await host.settle(10) { !host.hasWayBack }
+        XCTAssertFalse(host.hasWayBack)
+
+        recorder.stop()
+        await host.settle(10) { host.hasWayBack }
+        XCTAssertTrue(host.hasWayBack)
+    }
+
+    /// Its clock runs on the main run loop, which keeps it.
+    func testTheClockStopsWithItsRecorder() async throws {
+        recorder.startTimer()
+        let clock = try XCTUnwrap(recorder.timer)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(clock.isValid, "it runs as long as its recorder is there")
+
+        recorder = nil
+        try await wait { !clock.isValid }
+        XCTAssertFalse(clock.isValid, "it goes on for as long as the app runs")
+    }
+
+    /// Waits up to five seconds.
+    private func wait(until done: () -> Bool) async throws {
+        let end = Date() + 5
+        while !done(), Date() < end { try await Task.sleep(for: .milliseconds(20)) }
     }
 }
 
@@ -47,14 +157,31 @@ final class AudioRecorderTests: XCTestCase {
 private final class RecorderSpy: AVAudioRecorder, @unchecked Sendable {
     /// Infinite for a recording without a limit.
     private(set) var requestedDuration: TimeInterval?
+    private(set) var isClosed = false
+    var isRunning = false
+    private var time: TimeInterval = 0
+
+    override var isRecording: Bool { isRunning }
+
+    override var currentTime: TimeInterval {
+        get { time }
+        set { time = newValue }
+    }
 
     override func record() -> Bool {
         requestedDuration = .infinity
+        isRunning = true
         return true
     }
 
     override func record(forDuration duration: TimeInterval) -> Bool {
         requestedDuration = duration
+        isRunning = true
         return true
+    }
+
+    override func stop() {
+        isRunning = false
+        isClosed = true
     }
 }

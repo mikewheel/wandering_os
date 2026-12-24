@@ -65,6 +65,7 @@
 	<array>
 		<string>location</string>
 		<string>bluetooth-central</string>
+		<string>audio</string>
 	</array>
 
 	<!-- ===== App Transport Security =====

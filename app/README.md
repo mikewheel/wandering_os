@@ -50,7 +50,8 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
 | `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs. `Outbox` holds what its list shows and when it is read (`OutboxListing`, `OutboxFeed`), the event's screen, the edit sheet and the server's answer on what became of an event (`EventStateService`, `EventStateClient`) |
 
-[Info.plist](Info.plist) holds the permission prompts and the two background modes, `location` and `bluetooth-central`.
+[Info.plist](Info.plist) holds the permission prompts and the three background modes: `location` for tracking, `bluetooth-central` for Bluetooth
+captures and `audio` for voice memos.
 
 ## From capture to upload
 
@@ -390,7 +391,8 @@ Settings → Media quality decides what a photo or video becomes before it is st
   not. A refused clip shows on its page as a text card with its caption.
 - Clips run up to a minute ([VideoLength.swift](BasicEventProducer/Features/Media/VideoLength.swift)). The camera stops recording at 60 s.
 - Videos recorded in the app are not saved to Photos, so with Optimized the 720p upload is the only copy.
-- Voice notes stop at 30 minutes, about 14 MB at 62 kbit/s, and the recorder shows the limit beside its clock.
+- Voice notes stop at 30 minutes, about 14 MB at 62 kbit/s, and the recorder shows the limit beside its clock. A recording goes on while the phone
+  is locked. A phone call or an alarm ends it, and what was recorded until then can be sent.
 
 ### HTTP calls
 
