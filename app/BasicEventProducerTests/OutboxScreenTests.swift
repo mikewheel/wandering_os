@@ -149,6 +149,68 @@ final class OutboxScreenTests: XCTestCase {
         XCTAssertEqual(host.screenDepth, 2)
     }
 
+    @Observable fileprivate final class Phase { var now = ScenePhase.active }
+
+    /// All tabs, as `RootView` tells the Outbox whether it is on screen.
+    private struct Tabs: View {
+        let phase: Phase
+
+        var body: some View { RootView().environment(\.scenePhase, phase.now) }
+    }
+
+    func testTheOutboxFollowsWhileItsTabIsInFrontOfTheOwner() async throws {
+        let phase = Phase()
+        let inbox = InboxService(settings: fixture.settings, trips: fixture.trips, store: store, producer: host.producer,
+                                 defaults: fixture.defaults,
+                                 file: URL.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+        store.create(type: .note, createdAt: Date(timeIntervalSinceNow: -60), text: "Before")
+        try await host.show(Tabs(phase: phase).environment(inbox).environment(LiveModeService(settings: fixture.settings)))
+        try await host.openTab(1)
+        await host.settle(10) { host.rowCounts == [1, 1] }
+        XCTAssertEqual(host.rowCounts, [1, 1])
+
+        store.create(type: .note, text: "In front")
+        await host.settle(10) { host.rowCounts == [1, 2] }
+        XCTAssertEqual(host.rowCounts, [1, 2])
+
+        phase.now = .inactive
+        await host.settle(1) { false }
+        store.create(type: .note, text: "Under Control Center")
+        await host.settle(10) { host.rowCounts == [1, 3] }
+        XCTAssertEqual(host.rowCounts, [1, 3])
+
+        phase.now = .background
+        await host.settle(1) { false }
+        store.create(type: .note, text: "In the background")
+        await host.settle(2) { host.rowCounts != [1, 3] }
+        XCTAssertEqual(host.rowCounts, [1, 3])
+
+        phase.now = .active
+        await host.settle(10) { host.rowCounts == [1, 4] }
+        XCTAssertEqual(host.rowCounts, [1, 4])
+    }
+
+    /// Nothing is saved when a trip is marked as deleted on another device.
+    func testATripDeletedElsewhereMovesItsRowsOnScreen() async throws {
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        store.create(type: .note, text: "Tea house")
+        fixture.trips.endTrip()
+        try await host.show(OutboxView())
+        await host.settle(10) { host.rowCounts == [1, 1] }
+
+        host.tripState.tripDeleted(trip.id)
+        await host.settle(10) { host.rowCounts == [1, 0] }
+        XCTAssertEqual(host.rowCounts, [1, 0], "it goes to the closed section of the deleted trip")
+    }
+
+    func testADeletionThatWaitsAloneIsListed() async throws {
+        let note = fixture.attempted(.note, text: "Tea house", status: .sent)
+        store.deleteEverywhere([note])
+        try await host.show(OutboxView())
+        await host.settle(10) { host.rowCounts == [1, 1] }
+        XCTAssertEqual(host.rowCounts, [1, 1])
+    }
+
     // MARK: The count of waiting events
 
     /// At the default text size and the two above it.

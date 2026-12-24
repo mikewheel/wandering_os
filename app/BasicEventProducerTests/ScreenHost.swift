@@ -116,6 +116,19 @@ final class ScreenHost {
     /// Draws the screen at a text size of the phone's settings.
     func setTextSize(_ size: UIContentSizeCategory) { window?.traitOverrides.preferredContentSizeCategory = size }
 
+    /// Taps a tab at the bottom, the leftmost being 0.
+    func openTab(_ index: Int) async throws {
+        func search(_ controller: UIViewController) -> UITabBarController? {
+            (controller as? UITabBarController) ?? controller.children.lazy.compactMap(search).first
+        }
+        let tabs = try XCTUnwrap(window?.rootViewController.flatMap(search), "no tabs")
+        let controller = try XCTUnwrap(tabs.viewControllers?[index])
+        guard tabs.delegate?.tabBarController?(tabs, shouldSelect: controller) ?? true else { return }
+        tabs.selectedIndex = index
+        tabs.delegate?.tabBarController?(tabs, didSelect: controller)
+        await settle(1) { false }
+    }
+
     // MARK: What the screen says
 
     /// The labels VoiceOver reads on screen, and whether each control can be

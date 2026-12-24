@@ -69,6 +69,10 @@ final class OutboxFeedTests: XCTestCase {
         feed.follow(store, isOnScreen: false)
         store.delete(notes[0])
         XCTAssertEqual(texts(feed), ["Newest"], "while another tab is in front")
+
+        let readings = feed.readings
+        for _ in 1...20 { store.create(type: .locationStream) }
+        XCTAssertEqual(feed.readings, readings, "the saves after it wait again")
     }
 
     func testTheSavesDuringARestAreReadTogether() async throws {
@@ -85,6 +89,32 @@ final class OutboxFeedTests: XCTestCase {
         store.create(type: .note, text: "Later")
         XCTAssertEqual(feed.readings, 3)
         XCTAssertEqual(feed.listing?.pendingCount, 51)
+    }
+
+    func testSavesShortlyAfterOneAnotherShareAReading() async throws {
+        let feed = OutboxFeed(shortestRest: .milliseconds(400))
+        feed.follow(store, isOnScreen: true)
+        for index in 1...10 {
+            store.create(type: .note, text: "Note \(index)")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertLessThanOrEqual(feed.readings, 2)
+    }
+
+    /// A phone with many events stays usable while they are read.
+    func testTheRestGrowsWithTheReading() async throws {
+        for _ in 1...3_000 {
+            _ = store.insert(type: .locationStream, createdAt: Date(), text: nil, metadata: nil, trip: .active)
+        }
+        store.save()
+        let feed = OutboxFeed(shortestRest: .milliseconds(1))
+        let start = ContinuousClock.now
+        feed.follow(store, isOnScreen: true)
+        let reading = ContinuousClock.now - start
+
+        store.create(type: .note)
+        try await wait("the save is read") { feed.readings == 2 }
+        XCTAssertGreaterThan(ContinuousClock.now - start, reading * 4)
     }
 
     func testTheRestEndsWithoutAReadingOnceTheOutboxIsOffScreen() async throws {
@@ -108,6 +138,21 @@ final class OutboxFeedTests: XCTestCase {
         fixture.trips.markDeleted(trip.id)
         feed.deletedTripsChanged()
         XCTAssertEqual(feed.listing?.groups.map(\.active.count), [0])
+        XCTAssertEqual(feed.listing?.groups.map(\.sent.count), [1])
+        XCTAssertEqual(feed.listing?.pendingCount, 0)
+    }
+
+    func testATripMarkedDeletedBehindAnotherTab() {
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: true)
+        store.create(type: .note, text: "Tea house")
+        fixture.trips.endTrip()
+        let feed = OutboxFeed()
+        feed.follow(store, isOnScreen: true)
+        feed.follow(store, isOnScreen: false)
+
+        fixture.trips.markDeleted(trip.id)
+        feed.deletedTripsChanged()
+        feed.follow(store, isOnScreen: true)
         XCTAssertEqual(feed.listing?.groups.map(\.sent.count), [1])
         XCTAssertEqual(feed.listing?.pendingCount, 0)
     }
